@@ -6,7 +6,8 @@
 //!   when a folder is pinned, Open Folder…, Hosts…, hidden and ignored files,
 //!   the sort, Refresh); **⋯** acts on the folder (New Tab Here, cd Here over a
 //!   terminal, Split Here, Pin as Root unless it is the pinned root, Copy Path,
-//!   Share…, Select); **+** makes something (New File, New Folder, Paste).
+//!   Share…, Select); **+** makes something (New File, New Folder, Upload
+//!   files, Paste).
 //! - **The long press** lifts the row: the page dims and blurs under a preview
 //!   (a file's head with its changes marked, a folder's first entries) and the
 //!   whole menu (`div.fb-lift`), a medium impact as it lifts.
@@ -316,7 +317,7 @@ pub fn folder_menu(app: &mut Tern, anchor: NodeId) {
 	menus::toggle_below(app, anchor, items);
 }
 
-/// +: New File · New Folder · Paste.
+/// +: New File · New Folder · Upload files · Paste.
 pub(super) fn plus_menu(app: &mut Tern, anchor: NodeId) {
 	let host = app.session.files.root().map(|r| r.key.host);
 	let paste = super::super::ops::has_copied(app, host);
@@ -328,6 +329,17 @@ pub(super) fn plus_menu(app: &mut Tern, anchor: NodeId) {
 			.lead(Icon::FolderPlus)
 			.on_click(|doc| crate::view::defer(doc, |app| new_sheet(app, true))),
 	];
+	if super::super::ops::upload_dir(app, super::super::ops::Destination::Root).is_some() {
+		items.push(
+			MenuItem::new(stencil_i18n::tr!("files_carly.files_menu.upload_files"))
+				.lead(Icon::ArrowUp)
+				.on_click(|doc| {
+					crate::view::defer(doc, |app| {
+						super::super::ops::upload_files(app, super::super::ops::Destination::Root);
+					});
+				}),
+		);
+	}
 	if paste {
 		items.push(MenuItem::separator());
 		items.push(
@@ -353,6 +365,7 @@ pub enum PickAct {
 	Insert,
 	CopyPaths,
 	Share,
+	Download,
 	Move,
 	Delete,
 }
@@ -379,6 +392,7 @@ pub(super) fn run_pick_act(app: &mut Tern, act: PickAct) {
 				share(app, &paths, host);
 			}
 		},
+		PickAct::Download => super::super::ops::download(app),
 		PickAct::Move => {
 			let rels = picked_rels(app);
 			move_picker(app, rels);
@@ -969,16 +983,17 @@ fn lift_items(app: &Tern, target: &Target) -> Vec<Item> {
 					}
 				},
 			));
-			#[cfg(wasm)]
+			#[cfg(not(desktop))]
 			if let Some(root) = app.session.files.root()
 				&& super::is_downloadable(root, rel)
 			{
 				let target = FileRef { host, path: root.abs(rel) };
-				v.push(item(
-					&stencil_i18n::tr!("files_carly.files_menu.download"),
-					Icon::Download,
-					move |app| crate::view::web_download::enqueue(app, vec![target.clone()]),
-				));
+				v.push(item(&super::super::ops::download_label(), Icon::Download, move |app| {
+					#[cfg(wasm)]
+					crate::view::web_download::enqueue(app, vec![target.clone()]);
+					#[cfg(native)]
+					crate::view::mobile_download::start(app, target.clone());
+				}));
 			}
 			v.push(
 				item(

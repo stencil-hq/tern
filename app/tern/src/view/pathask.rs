@@ -78,7 +78,7 @@ pub fn ask(app: &mut Tern, ask: PathAsk, reply: impl FnOnce(&mut Tern, Option<Fi
 		let path = match result {
 			DialogResult::Open { files, .. } => files.into_iter().next(),
 			DialogResult::Save(path) => path,
-			DialogResult::Written(_) | DialogResult::Message { .. } | DialogResult::Unshown => None,
+			_ => None,
 		};
 		reply(app, path.map(|path| FileRef { host, path }));
 	};

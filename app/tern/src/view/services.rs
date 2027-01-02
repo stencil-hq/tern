@@ -52,7 +52,6 @@ pub(crate) enum Capability {
 	Picture,
 	#[cfg(native)]
 	Scan,
-	#[cfg(native)]
 	Upload,
 	#[cfg(native)]
 	Push,
@@ -442,10 +441,11 @@ pub(super) fn session(app: &mut Tern) {
 	use Capability::{Caps, Carly, Files, Git, Plugins, Runs, Session};
 	let stage = app.stage.root();
 	let window = app.ui.root();
+	#[cfg(wasm)]
+	app.subscribe(stage, &[Capability::Upload], super::web_upload::poll);
 	#[cfg(native)]
 	{
 		app.subscribe(stage, &[Capability::Upload], super::upload::poll);
-		#[cfg(desktop)]
 		app.subscribe(stage, &[Capability::Upload], super::transfer::poll);
 		// Every output delivery reaches it. It only settles awaitables; their
 		// continuations run, and render, in `plugin_events`.

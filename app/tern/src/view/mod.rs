@@ -129,6 +129,8 @@ pub mod managed;
 #[cfg(desktop)]
 mod manual;
 pub mod menus;
+#[cfg(any(target_os = "ios", target_os = "android"))]
+mod mobile_download;
 pub mod monochrome;
 #[cfg(native)]
 pub mod navworld;
@@ -242,8 +244,9 @@ pub mod touch;
 #[cfg(unix)]
 pub mod tour;
 mod transcript;
-#[cfg(desktop)]
+#[cfg(native)]
 pub mod transfer;
+mod transfer_names;
 #[cfg(desktop)]
 pub mod update;
 #[cfg(native)]
@@ -251,6 +254,8 @@ pub mod upload;
 pub mod vtabs;
 #[cfg(wasm)]
 mod web_download;
+#[cfg(wasm)]
+mod web_upload;
 pub mod webdata;
 #[cfg(target_os = "macos")]
 mod webext;
@@ -649,6 +654,12 @@ pub struct Tern {
 	/// ([`upload`]).
 	#[cfg(native)]
 	pub uploads:              upload::Uploads,
+	/// Files being copied between this device and a remote host.
+	#[cfg(native)]
+	pub transfers:            transfer::Transfers,
+	/// Files the browser is uploading.
+	#[cfg(wasm)]
+	web_upload:               web_upload::Queue,
 	/// The searches Google predicts for what is typed into browser blocks'
 	/// address fields ([`browser::Predictions`]).
 	#[cfg(native)]
@@ -747,8 +758,6 @@ pub struct Desktop {
 	/// Session, pane and tab links being looked up in the daemon
 	/// ([`session_link`]).
 	pub session_links: session_link::Lookups,
-	/// Files moved between this machine and a remote host ([`transfer`]).
-	pub transfers:     transfer::Transfers,
 }
 
 /// Input under way: taps, pastes waiting for the host,
@@ -1031,6 +1040,10 @@ impl Tern {
 			windows: windows::Window::default(),
 			#[cfg(native)]
 			uploads: upload::Uploads::default(),
+			#[cfg(native)]
+			transfers: transfer::Transfers::default(),
+			#[cfg(wasm)]
+			web_upload: web_upload::Queue::default(),
 			#[cfg(native)]
 			predictions: browser::Predictions::default(),
 			#[cfg(native)]

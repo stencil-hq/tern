@@ -53,6 +53,9 @@ pub struct OpsState {
 	/// Files waiting for the browser, ordered across download actions.
 	#[cfg(wasm)]
 	pub(in crate::view) downloads: crate::view::web_download::Queue,
+	/// Last progress shown for the mobile download or save picker under way.
+	#[cfg(any(target_os = "ios", target_os = "android"))]
+	pub(in crate::view) export_progress: Option<f64>,
 }
 
 impl OpsState {
@@ -202,7 +205,7 @@ pub fn undo(app: &mut Tern, redo: bool) {
 
 /// Auto-reveal or a pending rename may select a row while a menu is open.
 #[derive(Clone, Copy)]
-pub(super) enum Destination {
+pub(in crate::view) enum Destination {
 	/// The displayed root, regardless of the selection.
 	Root,
 	/// The selected folder or file's parent, falling back to the root.
@@ -1149,53 +1152,62 @@ pub fn reveal_in_finder(app: &mut Tern) {
 	}
 }
 
-/// The remote folder Upload Files… uploads into: with `at_cursor` the
-/// cursor folder or a cursor file's folder, else the root; `None` on this
-/// machine's tree.
-#[cfg(desktop)]
-pub fn upload_dir(app: &Tern, at_cursor: bool) -> Option<(hosts::HostId, String)> {
+/// The folder Upload files… targets, including the folder shown on the phone.
+pub(in crate::view) fn upload_dir(
+	app: &Tern,
+	dest: Destination,
+) -> Option<(hosts::HostId, PathBuf)> {
 	let root = app.session.files.root()?;
-	if hosts::on_this_machine(root.key.host) {
+	let host = root.key.host;
+	if hosts::on_this_machine(host) {
 		return None;
 	}
-	let cursor = at_cursor
-		.then(|| input::cursor(app).and_then(|i| super::row_path(app, i)))
-		.flatten();
+	if super::super::phone::on(app) {
+		return super::phone::shown_folder(app);
+	}
+	let cursor = match dest {
+		Destination::Root => None,
+		Destination::Cursor => input::cursor(app).and_then(|i| super::row_path(app, i)),
+	};
 	let dir = match cursor {
 		Some((_, path, true)) => path,
-		Some((_, path, false)) => path
-			.parent()
-			.map_or_else(|| root.key.path.clone(), Path::to_path_buf),
+		Some((_, path, false)) => FileRef { host, path }.dir(),
 		None => root.key.path.clone(),
 	};
-	Some((root.key.host, dir.to_string_lossy().into_owned()))
+	Some((host, dir))
 }
 
-/// Upload Files…: asks for files and folders of this machine and uploads
-/// them into [`upload_dir`] (the root's unless `at_cursor`; a local tree
-/// beeps).
-#[cfg(desktop)]
-pub fn upload_files(app: &mut Tern, at_cursor: bool) {
-	match upload_dir(app, at_cursor) {
-		Some((host, dir)) => crate::view::transfer::pick_upload(app, host, dir, None),
-		None => app.system.beep(),
-	}
+/// Opens the device's picker for the chosen remote folder.
+pub(in crate::view) fn upload_files(app: &mut Tern, dest: Destination) {
+	let Some((host, dir)) = upload_dir(app, dest) else {
+		app.system.beep();
+		return;
+	};
+	let dir = dir.to_string_lossy().into_owned();
+	#[cfg(native)]
+	crate::view::transfer::pick_upload(app, host, dir, None);
+	#[cfg(wasm)]
+	crate::view::web_upload::pick(app, host, dir);
 }
 
 /// Whether the tree has a selection the current platform can download.
-#[cfg(any(desktop, wasm))]
 pub fn can_download(app: &Tern) -> bool {
 	#[cfg(desktop)]
 	{
 		download_selection(app).is_some()
 	}
-	#[cfg(wasm)]
+	#[cfg(not(desktop))]
 	{
-		if super::super::phone::on(app) {
-			super::phone::download_selection(app).is_some()
-		} else {
-			web_download_rows(app).is_some()
+		#[cfg(native)]
+		if !crate::view::mobile_download::ready(app) {
+			return false;
 		}
+		let count = if super::super::phone::on(app) {
+			super::phone::download_selection(app).map(|(_, rows)| rows.len())
+		} else {
+			download_rows(app).map(|rows| rows.len())
+		};
+		count.is_some_and(|count| cfg!(wasm) || count == 1)
 	}
 }
 
@@ -1234,19 +1246,20 @@ pub fn download(app: &mut Tern) {
 	}
 }
 
-/// Whether the browser can save a tree row listed as `kind`: a file or a
-/// link to one, never a folder, socket or device.
-#[cfg(wasm)]
-pub(super) const fn web_downloadable(kind: stencil_files::listing::Kind) -> bool {
+/// Whether download on web or mobile can save this entry.
+#[cfg(not(desktop))]
+pub(super) const fn regular_downloadable(kind: stencil_files::listing::Kind) -> bool {
 	use stencil_files::listing::Kind;
 	matches!(kind, Kind::File | Kind::SymlinkFile)
 }
 
-/// The rows Download takes on the web: the whole selection, only when every
-/// row of it is a file.
-#[cfg(wasm)]
-fn web_download_rows(app: &Tern) -> Option<Vec<usize>> {
+/// Downloadable rows in the wide Files tree, only when every row is a file.
+#[cfg(not(desktop))]
+fn download_rows(app: &Tern) -> Option<Vec<usize>> {
 	let root = app.session.files.root()?;
+	if hosts::on_this_machine(root.key.host) {
+		return None;
+	}
 	let (tree, flat, _) = root.shown();
 	let mut rows = filetree::top_most(root);
 	if rows.is_empty() {
@@ -1257,15 +1270,15 @@ fn web_download_rows(app: &Tern) -> Option<Vec<usize>> {
 		.all(|&i| {
 			flat
 				.get(i)
-				.is_some_and(|row| web_downloadable(tree.kind(row.tail)))
+				.is_some_and(|row| regular_downloadable(tree.kind(row.tail)))
 		})
 		.then_some(rows)
 }
 
-/// Gives the selected files to the browser's Downloads flow.
-#[cfg(wasm)]
+/// Downloads the selected regular files to the browser or the device.
+#[cfg(not(desktop))]
 pub fn download(app: &mut Tern) {
-	let files = if super::super::phone::on(app) {
+	let files: Vec<_> = if super::super::phone::on(app) {
 		let Some((root, picked)) = super::phone::download_selection(app) else {
 			app.system.beep();
 			return;
@@ -1275,7 +1288,7 @@ pub fn download(app: &mut Tern) {
 			.map(|rel| FileRef { host: root.key.host, path: root.abs(rel) })
 			.collect()
 	} else {
-		let Some(rows) = web_download_rows(app) else {
+		let Some(rows) = download_rows(app) else {
 			app.system.beep();
 			return;
 		};
@@ -1285,7 +1298,22 @@ pub fn download(app: &mut Tern) {
 			.map(|(host, path, _)| FileRef { host, path })
 			.collect()
 	};
+	#[cfg(wasm)]
 	crate::view::web_download::enqueue(app, files);
+	#[cfg(native)]
+	if let [file] = files.as_slice() {
+		crate::view::mobile_download::start(app, file.clone());
+	} else {
+		app.system.beep();
+	}
+}
+
+/// The device-specific label for the Files menu's download action.
+pub(super) fn download_label() -> std::borrow::Cow<'static, str> {
+	#[cfg(any(target_os = "ios", target_os = "android"))]
+	return stencil_i18n::tr!("files_carly.files_menu.download_to_this_device");
+	#[cfg(not(any(target_os = "ios", target_os = "android")))]
+	stencil_i18n::tr!("files_carly.files_menu.download")
 }
 
 /// Space: a file glimpses (focus stays) and Space again on it closes the

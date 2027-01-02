@@ -348,6 +348,9 @@ enum Dialog {
 	Save(SaveDialog),
 	/// [`System::save_file_then`].
 	SaveFile(SaveDialog, Contents),
+	/// [`System::export_file_then`].
+	#[cfg(any(target_os = "ios", target_os = "android"))]
+	ExportFile(PathBuf),
 	/// [`System::message_box_then`].
 	Message(MessageBox),
 }
@@ -753,6 +756,17 @@ impl System {
 		then: impl FnOnce(&mut A, DialogResult) + 'static,
 	) -> DialogId {
 		self.dialog(Dialog::SaveFile(dialog, contents), Then::new(then))
+	}
+
+	/// Exports an existing local file through the system's document picker.
+	/// Keep the source alive until `then` receives [`DialogResult::Written`].
+	#[cfg(any(target_os = "ios", target_os = "android"))]
+	pub fn export_file_then<A: 'static>(
+		&mut self,
+		path: PathBuf,
+		then: impl FnOnce(&mut A, DialogResult) + 'static,
+	) -> DialogId {
+		self.dialog(Dialog::ExportFile(path), Then::new(then))
 	}
 
 	/// Shows a message box; the chosen button runs `then` on the document (an
@@ -1382,6 +1396,8 @@ impl System {
 						Dialog::Open(dialog) => host.open_dialog(dialog),
 						Dialog::Save(dialog) => host.save_dialog(dialog),
 						Dialog::SaveFile(dialog, contents) => host.save_file(dialog, contents.clone()),
+						#[cfg(any(target_os = "ios", target_os = "android"))]
+						Dialog::ExportFile(path) => host.export_file(path),
 						Dialog::Message(message) => host.message_box(message),
 					};
 					self.host_dialogs.push((shown, id));
@@ -1977,6 +1993,8 @@ impl Dialog {
 			Self::Open(_) => "open",
 			Self::Save(_) => "save",
 			Self::SaveFile(..) => "save-file",
+			#[cfg(any(target_os = "ios", target_os = "android"))]
+			Self::ExportFile(_) => "export-file",
 			Self::Message(_) => "message",
 		}
 	}
@@ -1986,6 +2004,8 @@ impl Dialog {
 		match self {
 			Self::Open(_) => stencil_i18n::tr!("error.dialog_open_answers"),
 			Self::Save(_) | Self::SaveFile(..) => stencil_i18n::tr!("error.dialog_save_answers"),
+			#[cfg(any(target_os = "ios", target_os = "android"))]
+			Self::ExportFile(_) => stencil_i18n::tr!("error.dialog_save_answers"),
 			Self::Message(_) => stencil_i18n::tr!("error.dialog_message_answers"),
 		}
 	}
@@ -2019,6 +2039,8 @@ impl Dialog {
 			},
 			(_, DialogAnswer::Cancel)
 			| (Self::Save(_) | Self::SaveFile(..), DialogAnswer::Save(_)) => {},
+			#[cfg(any(target_os = "ios", target_os = "android"))]
+			(Self::ExportFile(_), DialogAnswer::Save(_)) => {},
 			(dialog, _) => {
 				return Err(stencil_i18n::tr!(
 					"error.dialog_answer_kind",
@@ -2050,6 +2072,14 @@ impl Dialog {
 					.map_err(|e| e.to_string()),
 			),
 			(Self::SaveFile(..), DialogAnswer::Cancel) => DialogResult::Written(Ok(false)),
+			#[cfg(any(target_os = "ios", target_os = "android"))]
+			(Self::ExportFile(source), DialogAnswer::Save(path)) => DialogResult::Written(
+				fs::copy(source, path)
+					.map(|_| true)
+					.map_err(|e| e.to_string()),
+			),
+			#[cfg(any(target_os = "ios", target_os = "android"))]
+			(Self::ExportFile(_), DialogAnswer::Cancel) => DialogResult::Written(Ok(false)),
 			(Self::Message(message), DialogAnswer::Button { index, checked }) => {
 				let initial = message.checkbox.as_ref().is_some_and(|(_, on)| *on);
 				DialogResult::Message { button: *index, checked: checked.unwrap_or(initial) }
@@ -2103,6 +2133,8 @@ impl Dialog {
 				"filters": filters_json(&d.filters),
 				"showHidden": d.show_hidden,
 			}),
+			#[cfg(any(target_os = "ios", target_os = "android"))]
+			Self::ExportFile(path) => json!({ "name": path.file_name().map(|name| name.to_string_lossy()) }),
 			Self::Message(m) => json!({
 				"type": match m.kind {
 					platform::MessageKind::None => "none",

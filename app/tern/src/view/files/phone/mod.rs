@@ -195,7 +195,7 @@ enum ListMode {
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum BarMode {
 	Hidden,
-	Select { count: usize },
+	Select { count: usize, export: bool },
 	Search { query: String },
 	Branches { query: String },
 	Folder { here: String, staged: Option<usize> },
@@ -524,10 +524,10 @@ impl RetainedComponent for PhonePage {
 					hidden={matches!(props.bar, BarMode::Hidden).then_some(true)}>
 					match &props.bar {
 						BarMode::Hidden => {},
-						BarMode::Select { count } => {
+						BarMode::Select { count, export } => {
 							<div class="fb-selbar" role="toolbar"
 								aria-label={stencil_i18n::tr!("files_carly.files_phone_acts.selection")}>
-								for (idx, (label, icon, act)) in select_acts().into_iter().enumerate(), key = idx {
+								for (idx, (label, icon, act)) in select_acts(*export).into_iter().enumerate(), key = idx {
 									<button class="fb-sa tp-press tp-btn"
 										class:bad={matches!(act, acts::PickAct::Delete)}
 										type="button"
@@ -627,7 +627,7 @@ impl RetainedComponent for PhonePage {
 	}
 }
 
-fn select_acts() -> [(Cow<'static, str>, Icon, acts::PickAct); 5] {
+fn select_acts(export: bool) -> [(Cow<'static, str>, Icon, acts::PickAct); 5] {
 	[
 		(
 			stencil_i18n::tr!("files_carly.files_phone_acts.insert"),
@@ -639,11 +639,19 @@ fn select_acts() -> [(Cow<'static, str>, Icon, acts::PickAct); 5] {
 			Icon::Copy,
 			acts::PickAct::CopyPaths,
 		),
-		(
-			stencil_i18n::tr!("files_carly.files_phone_acts.share_2"),
-			Icon::Share,
-			acts::PickAct::Share,
-		),
+		if export {
+			(
+				stencil_i18n::tr!("files_carly.files_menu.download"),
+				Icon::Download,
+				acts::PickAct::Download,
+			)
+		} else {
+			(
+				stencil_i18n::tr!("files_carly.files_phone_acts.share_2"),
+				Icon::Share,
+				acts::PickAct::Share,
+			)
+		},
 		(
 			stencil_i18n::tr!("files_carly.files_phone_acts.move_2"),
 			Icon::FolderGo,
@@ -1046,8 +1054,16 @@ fn abs(app: &Tern, rel: &[u8]) -> Option<(hosts::HostId, PathBuf)> {
 	Some((root.key.host, root.abs(rel)))
 }
 
-/// The phone's selected files for the web client's Download command.
-#[cfg(wasm)]
+/// The phone's currently displayed folder, not the root's current selection.
+pub(super) fn shown_folder(app: &Tern) -> Option<(hosts::HostId, PathBuf)> {
+	let page = &app.tree.phone;
+	(page.over == Over::Folder)
+		.then(|| abs(app, &page.dir))
+		.flatten()
+}
+
+/// The phone's selected regular files on a host the device can download from.
+#[cfg(not(desktop))]
 pub(super) fn download_selection(app: &Tern) -> Option<(&filetree::Root, &[Vec<u8>])> {
 	let root = app.session.files.root()?;
 	let picked = app.tree.phone.picked.as_deref()?;
@@ -1055,12 +1071,13 @@ pub(super) fn download_selection(app: &Tern) -> Option<(&filetree::Root, &[Vec<u
 		.then_some((root, picked))
 }
 
-#[cfg(wasm)]
+#[cfg(not(desktop))]
 fn is_downloadable(root: &filetree::Root, rel: &[u8]) -> bool {
-	root
-		.tree
-		.resolve(rel)
-		.is_some_and(|node| super::ops::web_downloadable(root.tree.kind(node)))
+	!hosts::on_this_machine(root.key.host)
+		&& root
+			.tree
+			.resolve(rel)
+			.is_some_and(|node| super::ops::regular_downloadable(root.tree.kind(node)))
 }
 
 /// The repository the page follows ([`crate::view::git::focused_root`]),
@@ -1413,7 +1430,11 @@ fn phone_props(app: &Tern, repo: Option<&Place>) -> PhoneProps {
 	} else if renaming.is_some() {
 		BarMode::Hidden
 	} else if let Some(picked) = &p.picked {
-		BarMode::Select { count: picked.len() }
+		#[cfg(any(target_os = "ios", target_os = "android"))]
+		let export = picked.len() == 1 && download_selection(app).is_some();
+		#[cfg(not(any(target_os = "ios", target_os = "android")))]
+		let export = false;
+		BarMode::Select { count: picked.len(), export }
 	} else if matches!(p.over, Over::Branches(_)) {
 		BarMode::Branches { query: p.refs_q.clone() }
 	} else {

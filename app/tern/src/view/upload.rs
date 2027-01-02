@@ -29,7 +29,7 @@ use stencil_i18n::tr;
 use stencil_kit::ToastLevel;
 use stencil_ui::{Blob, NodeId};
 
-use super::Tern;
+use super::{Tern, transfer_names::remote_path};
 use crate::{
 	browse::Entry,
 	daemon::{
@@ -500,22 +500,6 @@ fn hash_file(path: &Path) -> io::Result<u64> {
 			Err(e) => return Err(e),
 		}
 	}
-}
-
-/// `rel` (`/`-separated) in folder `root` on the host, with the separator
-/// its path uses (a Windows host's may have only `\`).
-pub(super) fn remote_path(root: &str, rel: &str) -> PathBuf {
-	let sep = if root.contains('/') || !root.contains('\\') {
-		'/'
-	} else {
-		'\\'
-	};
-	let rel = if sep == '/' {
-		rel.to_owned()
-	} else {
-		rel.replace('/', "\\")
-	};
-	PathBuf::from(format!("{}{sep}{rel}", root.trim_end_matches(sep)))
 }
 
 #[cfg(test)]

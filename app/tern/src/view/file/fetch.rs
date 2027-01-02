@@ -107,6 +107,8 @@ pub(crate) fn stream_copy(
 ) {
 	let key = match owner {
 		ReadOwner::Document(id) | ReadOwner::Viewer(id) => id,
+		#[cfg(any(target_os = "ios", target_os = "android"))]
+		ReadOwner::Export => 0,
 	};
 	let target = file.clone();
 	let path = file.clone();
@@ -152,6 +154,15 @@ fn copy_more(
 			Err(err) => return reply(app, Err(err)),
 		};
 		let next = at + bytes.len() as u64;
+		#[cfg(any(target_os = "ios", target_os = "android"))]
+		if owner == ReadOwner::Export && (size != actual_size || next != end) {
+			return reply(
+				app,
+				Err(wire::Error::Io(
+					stencil_i18n::tr!("blocks.notebook.file_changed_on_disk").into_owned(),
+				)),
+			);
+		}
 		worker_io(
 			app,
 			owner,
@@ -160,7 +171,13 @@ fn copy_more(
 				out.write_all(&bytes).map(|()| out)
 			},
 			move |app, result| match result {
-				Ok(out) => copy_more(app, owner, target, out, copy, next, size.min(actual_size), reply),
+				Ok(out) => {
+					#[cfg(any(target_os = "ios", target_os = "android"))]
+					if owner == ReadOwner::Export {
+						crate::view::mobile_download::progress(app, &target, next, size);
+					}
+					copy_more(app, owner, target, out, copy, next, size.min(actual_size), reply);
+				},
 				Err(err) => reply(app, Err(wire::Error::Io(err.to_string()))),
 			},
 		);
@@ -170,7 +187,7 @@ fn copy_more(
 /// Streams `file` for download `job` ([`crate::view::transfer::piece`] writes
 /// each piece where it goes, [`crate::view::transfer::unread`] hears why not);
 /// the hub's ticket.
-#[cfg(desktop)]
+#[cfg(native)]
 pub fn fetch_download(app: &mut Tern, job: u64, file: &FileRef) -> u64 {
 	let ticket = app.files.client.bytes(file, 0..u64::MAX);
 	app.files.fetches.push(Fetch {
@@ -365,7 +382,7 @@ pub(super) fn fetched(app: &mut Tern, fetch: Fetch) {
 		// Parsed as its pieces came (`profiler::piece`).
 		Fetching::Profile(_) => {},
 		// Written as its pieces came (`transfer::piece`).
-		#[cfg(desktop)]
+		#[cfg(native)]
 		Fetching::Download(_) => {},
 		#[cfg(wasm)]
 		Fetching::WebDownload(_) => {},

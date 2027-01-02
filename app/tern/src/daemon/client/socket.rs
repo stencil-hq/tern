@@ -28,6 +28,11 @@ pub(in crate::daemon) trait Transport: Send + Sync {
 	}
 	/// Ends the connection; the daemon keeps every program running.
 	fn close(&self);
+	/// Whether the browser socket still accepts requests.
+	#[cfg(wasm)]
+	fn is_open(&self) -> bool {
+		false
+	}
 	/// Whether a daemon answers what it sends: not a replayed recording's
 	/// ([`Silent`]), whose questions fail at once.
 	fn answers(&self) -> bool {

@@ -556,11 +556,11 @@ impl Host {
 	pub const fn set_drop_operation(&mut self, _op: Option<DropOp>) {}
 
 	/// Opens the system picker of the dialog's [`source`](OpenDialog::source)
-	/// (`picker`), answering with what was chosen as blobs, never paths: the
-	/// photo picker's pictures, the one picture the system's camera app took
-	/// (a JPEG, upright), or the document picker's files as they are, of the
-	/// types `filters` name when each extension has a MIME type. Opening
-	/// another answers one still open with nothing. Picking directories
+	/// (`picker`), answering with what was chosen as blobs, or staged cache
+	/// files for file-backed document requests. The document picker shows
+	/// the types `filters` name when each extension has a MIME type.
+	/// Opening another ordinary picker answers one still open with nothing.
+	/// Picking directories
 	/// ([`Pick::Directories`] from [`PickSource::Files`]) answers
 	/// [`DialogResult::Open`] with nothing at once: the system's folder
 	/// picker is not reached yet.
@@ -570,6 +570,14 @@ impl Host {
 		}
 		let id = DialogId::next();
 		super::picker::open(&self.state.activity, id, dialog);
+		id
+	}
+
+	/// Exports a source file through Android's document creator. The caller
+	/// retains the source until the [`DialogResult::Written`] reply.
+	pub fn export_file(&mut self, path: &Path) -> DialogId {
+		let id = DialogId::next();
+		super::picker::export(&self.state.activity, id, path);
 		id
 	}
 

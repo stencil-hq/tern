@@ -616,6 +616,78 @@ fn a_wire_client_over_the_websocket_is_a_window() {
 	}
 }
 
+#[test]
+fn the_web_connection_uploads_named_files_in_acknowledged_chunks() {
+	let d = daemon("files-upload");
+	let _window = connect(&d.socket);
+	let w = web(&d.socket);
+	let mut browser = Socket::open(&w.addr, &format!("/wire?token={TOKEN}"), "").expect("upgrades");
+	browser.send_wire(&Request::Hello {
+		version:  wire::VERSION,
+		identity: None,
+		kind:     ClientKind::Window,
+		window:   String::new(),
+		fresh:    false,
+		every:    false,
+		native:   false,
+	});
+	assert!(matches!(browser.next_reply(), Reply::Welcome { .. }));
+
+	let tmp = tempfile::tempdir().expect("a destination");
+	let hidden = ".keep";
+	std::fs::write(tmp.path().join(hidden), "existing").unwrap();
+	browser.send_wire(&Request::ListDir {
+		id:        1,
+		path:      tmp.path().display().to_string(),
+		depth:     wire::Depth::Children { hidden: true },
+		dirs_only: false,
+	});
+	let mut found = false;
+	let root = loop {
+		if let Reply::Dir { id: 1, root, entries, done, error } = browser.next_reply() {
+			assert_eq!(error, None);
+			found |= entries.iter().any(|entry| entry.rel == hidden);
+			if done {
+				break PathBuf::from(root);
+			}
+		}
+	};
+	assert!(found, "the destination listing includes hidden names");
+
+	let path = root.join("résumé 1.bin");
+	let empty = root.join("empty");
+	let chunk = bytes::Bytes::from(vec![42; wire::PUT_CHUNK]);
+	for (id, path, offset, bytes, done) in [
+		(2, &path, 0, chunk.clone(), false),
+		(3, &path, wire::PUT_CHUNK as u64, bytes::Bytes::from_static(b"tail"), true),
+		(4, &empty, 0, bytes::Bytes::new(), true),
+	] {
+		browser.send_wire(&Request::Put {
+			id,
+			path: path.display().to_string(),
+			offset,
+			bytes,
+			done,
+			mode: None,
+		});
+		loop {
+			match browser.next_reply() {
+				Reply::Put { id: answered } if answered == id => break,
+				Reply::Error { id: answered, error } if answered == id => panic!("{error}"),
+				_ => {},
+			}
+		}
+		if !done {
+			assert!(!path.exists(), "an incomplete transfer must not appear at the final name");
+		}
+	}
+	let bytes = std::fs::read(path).unwrap();
+	assert_eq!(&bytes[..wire::PUT_CHUNK], chunk.as_ref());
+	assert_eq!(&bytes[wire::PUT_CHUNK..], b"tail");
+	assert_eq!(std::fs::metadata(empty).unwrap().len(), 0);
+	assert_eq!(std::fs::read(tmp.path().join(hidden)).unwrap(), b"existing");
+}
+
 /// A tab in a phone's or tablet's browser asks for every window: through
 /// the WebSocket it is welcomed with every window's sessions together.
 #[test]
