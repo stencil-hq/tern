@@ -13,6 +13,12 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Fixed
+
+#### macOS
+
+- Choosing **Move to Applications** on first launch could freeze Tern until the move finished
+
 ## 1.1.0
 
 ### Added

@@ -185,7 +185,8 @@ pub mod read;
 pub mod received;
 pub(crate) mod reconnect;
 pub mod record;
-#[cfg(target_os = "macos")]
+// Tested on every desktop; only macOS asks.
+#[cfg(any(target_os = "macos", all(test, desktop)))]
 pub mod relocate;
 #[cfg(native)]
 pub mod remoteworld;
