@@ -151,6 +151,27 @@ fn a_double_click_edits_without_selecting_a_word() {
 }
 
 #[test]
+fn the_caret_past_a_block_that_ends_the_doc_shows() {
+	for block in ["```\ncode\n```", "<div>\nhtml\n</div>"] {
+		let mut pane = Pane::new();
+		show(&mut pane, json!({"text": format!("Hello world\n\n{block}"), "edit": true}));
+		start_editing(&mut pane);
+		let caret = part(&pane, "sf-doc-caret");
+		let drawn = |pane: &mut Pane| {
+			pane.sync();
+			assert!(pane.app.ui.has_class(caret, "on"), "the caret shows by {block:?}");
+			pane.app.ui.rect(caret).raw()
+		};
+		command(&mut pane, EditCommand::MoveDocEnd { extend: false });
+		let text = drawn(&mut pane);
+		command(&mut pane, EditCommand::MoveRight { extend: false });
+		let gap = drawn(&mut pane);
+		assert!(text.h > text.w && gap.w > gap.h, "{text:?}, then across {gap:?}");
+		assert!(gap.bottom() >= text.bottom(), "{gap:?} is under {text:?}");
+	}
+}
+
+#[test]
 fn a_mermaid_fence_draws_its_diagram_and_its_source_while_editing() {
 	let mut pane = Pane::new();
 	let text = "Flow\n\n```mermaid\ngraph LR\n  A --> B\n```\n";

@@ -1196,7 +1196,7 @@ pub(super) fn follows(prev: &Node, next: &Node) -> bool {
 			let last = text.lines().last().unwrap_or("");
 			match HtmlBlock::start(first) {
 				Some(HtmlBlock::Tag) => last.trim_end().ends_with('>') && !continues_html(next),
-				Some(kind) => !kind.ends_at_blank() && kind.ends_at(last),
+				Some(kind) => !kind.ends_at_blank() && HtmlBlock::is_closed(&text),
 				None => false,
 			}
 		},

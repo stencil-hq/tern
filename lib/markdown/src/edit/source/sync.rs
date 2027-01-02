@@ -1662,19 +1662,32 @@ impl Source {
 			});
 		}
 		let (_, map, anchors) = parse_anchored(text, &self.defs);
-		debug_assert_eq!(anchors.len(), tree.len(), "one anchor per textblock of {node:?}");
-		tree
+		// An empty paragraph that ends a list item is a blank line, which can
+		// read as none: its caret is where the text before it ends.
+		let mut unread = tree.len().saturating_sub(anchors.len());
+		let mut anchors = anchors.into_iter().peekable();
+		let mut end = 0;
+		let blocks = tree
 			.into_iter()
-			.enumerate()
-			.map(|(k, (tb, start))| {
+			.map(|(tb, start)| {
 				let size = tb.content().size();
-				let (segs, extent) = match anchors.get(k) {
-					Some(anchor) => segments(text, &map, anchor, &tb),
-					None => (Vec::new(), text.len()..text.len()),
+				let blank =
+					unread > 0 && is_empty(&tb) && !matches!(anchors.peek(), Some(Anchor::Empty(_)));
+				let (segs, extent) = if blank {
+					unread -= 1;
+					(Vec::new(), end..end)
+				} else if let Some(anchor) = anchors.next() {
+					segments(text, &map, &anchor, &tb)
+				} else {
+					debug_assert!(false, "one anchor per textblock of {node:?}");
+					(Vec::new(), text.len()..text.len())
 				};
+				end = extent.end;
 				Textblock { start, size, segs, extent }
 			})
-			.collect()
+			.collect();
+		debug_assert_eq!(anchors.len(), 0, "one anchor per textblock of {node:?}");
+		blocks
 	}
 }
 

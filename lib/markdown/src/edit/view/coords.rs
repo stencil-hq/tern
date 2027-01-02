@@ -154,13 +154,26 @@ pub(super) fn caret(tree: &Tree, root: &Node, doc: &Document, pos: usize, side: 
 		.desc_at(tree.root, resolved.before(resolved.depth()))
 		.and_then(|d| tree.get(d).content_dom)
 		.unwrap_or(dp.node);
-	if dp.atom.is_none() && offset > 0 && (side < 0 || offset == kids.len()) {
+	// At the end of the line's content before `offset`, unless that is a
+	// break.
+	let after_child = || {
 		let before = kids[offset - 1];
 		if let Some(len) = text_len(doc, before) {
-			return Caret::Text(before, len, 1);
-		} else if !is_break(doc, before) {
-			return unit_caret(tree, doc, block, before, false);
+			Some(Caret::Text(before, len, 1))
+		} else if tree.get_desc(before).is_some_and(|d| tree.is_mark(d)) {
+			// A link's or other mark's box spans every line it wraps over: the
+			// caret is at the end of what it holds.
+			Some(caret(tree, root, doc, pos, -1))
+		} else {
+			(!is_break(doc, before)).then(|| unit_caret(tree, doc, block, before, false))
 		}
+	};
+	if dp.atom.is_none()
+		&& offset > 0
+		&& (side < 0 || offset == kids.len())
+		&& let Some(caret) = after_child()
+	{
+		return caret;
 	}
 	if dp.atom.is_none() && offset < kids.len() {
 		let after = kids[offset];
@@ -168,15 +181,12 @@ pub(super) fn caret(tree: &Tree, root: &Node, doc: &Document, pos: usize, side: 
 			return Caret::Text(after, 0, 1);
 		} else if !is_break(doc, after) {
 			return unit_caret(tree, doc, block, after, true);
-		} else if offset > 0 {
+		} else if offset > 0
 			// A break's box is the line ending, not a place on the line: the
 			// end of what precedes it.
-			let before = kids[offset - 1];
-			if let Some(len) = text_len(doc, before) {
-				return Caret::Text(before, len, 1);
-			} else if !is_break(doc, before) {
-				return unit_caret(tree, doc, block, before, false);
-			}
+			&& let Some(caret) = after_child()
+		{
+			return caret;
 		}
 	}
 	Caret::Edge(dp.node, side >= 0)
@@ -551,14 +561,15 @@ fn find_offset_in_text(doc: &Document, node: NodeId, at: Vec2) -> (NodeId, usize
 	(node, 0)
 }
 
-/// Whether motion from `pos` in `dir` leaves its textblock
-/// (`endOfTextblock`): vertically when no line of the block lies that way
-/// (by layout), horizontally at the block's start or end.
+/// Whether motion from `pos`, shown on `side` of a soft wrap, in `dir`
+/// leaves its textblock (`endOfTextblock`): vertically when no line of the
+/// block lies that way (by layout), horizontally at the block's start or
+/// end.
 pub(super) fn end_of_textblock(
 	tree: &Tree,
 	root: &Node,
 	doc: &Document,
-	pos: usize,
+	(pos, side): (usize, i8),
 	dir: Dir,
 ) -> bool {
 	let up = match dir {
@@ -577,7 +588,7 @@ pub(super) fn end_of_textblock(
 			};
 		},
 	};
-	let Some(coords) = coords_at_pos(tree, root, doc, pos, 1) else {
+	let Some(coords) = coords_at_pos(tree, root, doc, pos, side) else {
 		return true;
 	};
 	let mut dom = tree

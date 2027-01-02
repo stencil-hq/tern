@@ -294,7 +294,7 @@ pub fn code_block_arrow_down(cx: &mut Cx<'_>) -> bool {
 		return false;
 	};
 	if !cx.dry {
-		cx.tr.set_selection(to);
+		cx.tr.set_selection(to).scroll_into_view();
 	}
 	true
 }

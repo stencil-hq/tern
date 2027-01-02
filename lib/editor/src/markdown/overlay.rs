@@ -10,8 +10,8 @@
 //! glide to each new place with `stencil_kit::caret`'s trails and pulses
 //! drawn under it, all in the column's px. A gap cursor (between blocks
 //! where no text is) is a short horizontal line; a selected node gets a
-//! ring. An IME composition shows its marked text at the caret
-//! (`span.mde-preedit`), the caret after it.
+//! ring; both dim without focus. An IME composition shows its marked text
+//! at the caret (`span.mde-preedit`), the caret after it.
 //!
 //! It also paints the git change marks in the column's left margin: a bar
 //! beside each added or modified block, a wedge above a block where lines
@@ -208,20 +208,21 @@ impl Painted for OverlayPainted {
 				&gfx::Paint::Solid(sel),
 			);
 		}
+		// The ring and the gap cursor dim with the selection.
+		let ink = if o.unfocused {
+			o.colors[2]
+		} else {
+			o.colors[0]
+		};
 		if let Some(r) = o.ring {
 			let (w, out) = RING;
 			let rect = r.outset(out) + gfx::Vec2::new(x0, y0);
-			let ink = if o.unfocused {
-				o.colors[2]
-			} else {
-				o.colors[0]
-			};
 			outline(cx.scene, rect, w, &gfx::Paint::Solid(ink));
 		}
 		if let Some(g) = o.gap
 			&& o.blink < 1.0
 		{
-			let ink = o.colors[0].fade(1.0 - o.blink);
+			let ink = ink.fade(1.0 - o.blink);
 			let rect = gfx::Rect::new(x0 + g.x, y0 + g.y - 0.5, GAP_W, 1.0);
 			cx.scene
 				.fill(rect, gfx::Radii::ZERO, &gfx::Paint::Solid(ink));

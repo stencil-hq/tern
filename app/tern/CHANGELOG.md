@@ -13,6 +13,17 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Fixed
+
+- In rendered Markdown, the cursor could show on the wrong line after a link that wraps, and ↑ ↓ and the page keys could skip lines or get stuck
+- In rendered Markdown, the cursor got lost in figures and diagrams, and typing or deleting there changed their hidden source
+- In rendered Markdown, a selection ending in a figure did not show it, and replacing or deleting it left the figure broken
+- In rendered Markdown, text from an input method typed over a selected block or list went into the text after it
+
+#### Plugins
+
+- While editing a program's `doc`, the cursor disappeared past a code block that starts or ends the text
+
 ## 1.1.0
 
 ### Added

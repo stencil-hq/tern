@@ -24,7 +24,8 @@ use super::DocView;
 use crate::edit::{
 	commands::{Dir, Layout},
 	model::{Node, NodeType, ResolvedPos},
-	state::Selection,
+	state::{EditorState, Selection, Transaction, gap_cursor_valid},
+	transform::Mappable,
 };
 
 /// What an inline leaf other than a hard break reads as in [`block_text`]:
@@ -50,12 +51,15 @@ pub struct ViewLayout<'a> {
 	view: &'a DocView,
 	/// The stencil-ui document it is drawn in.
 	doc:  &'a Document,
+	/// The side of a soft wrap the caret shows on.
+	side: i8,
 }
 
 impl<'a> ViewLayout<'a> {
-	/// The layout of `view`, drawn in `doc`.
-	pub const fn new(view: &'a DocView, doc: &'a Document) -> Self {
-		Self { view, doc }
+	/// The layout of `view`, drawn in `doc`, its caret on `side` of a soft
+	/// wrap (< 0: at the end of the line before).
+	pub const fn new(view: &'a DocView, doc: &'a Document, side: i8) -> Self {
+		Self { view, doc, side }
 	}
 }
 
@@ -78,7 +82,7 @@ impl Layout for ViewLayout<'_> {
 				},
 			);
 		}
-		self.view.end_of_textblock(self.doc, pos, dir)
+		self.view.end_of_textblock(self.doc, pos, self.side, dir)
 	}
 }
 
@@ -119,9 +123,144 @@ fn side_node(r: &ResolvedPos, dir: i8) -> Option<Node> {
 	}
 }
 
+/// The block drawn as one unit ([`DocView::is_unit`]) that `r` is inside,
+/// selected: a figure's source stays text in the document (code or HTML),
+/// where no caret shows.
+pub fn unit_holding(view: &DocView, r: &ResolvedPos) -> Option<Selection> {
+	let d = r.depth();
+	(r.parent().kind().is_code() && view.is_unit(r.before(d)))
+		.then(|| Selection::Node { from: r.before(d), to: r.after(d) })
+}
+
+/// The unit that all of `sel`, a caret or a range, is lost in, selected.
+fn lost_in(view: &DocView, doc: &Node, sel: Selection) -> Option<Selection> {
+	unit_holding(view, &sel.rfrom(doc)).filter(|unit| sel.to() < unit.to())
+}
+
+/// `sel`, or what shows in place of a selection lost in a unit.
+///
+/// For a caret at the start or end of the unit's source that is the gap
+/// cursor on that side, where one may be: typing there adds to the
+/// document, where it would replace a selected unit. Else it is the unit,
+/// selected.
+pub fn beside_unit(view: &DocView, doc: &Node, sel: Selection) -> Selection {
+	let Some(unit) = lost_in(view, doc, sel) else {
+		return sel;
+	};
+	[(unit.to() - 1, unit.to()), (unit.from() + 1, unit.from())]
+		.into_iter()
+		.find(|&(at, gap)| sel.cursor() == Some(at) && gap_cursor_valid(&doc.resolve(gap)))
+		.map_or(unit, |(_, gap)| Selection::gap(gap))
+}
+
+/// `sel`, or where a caret that an edit left lost in a unit goes.
+///
+/// That is beside the unit ([`beside_unit`]), or in the text right before it
+/// unless the caret is at its end, else in the nearest text or gap cursor
+/// after it, else before it. The next key then adds to the document. It would
+/// replace the unit if that were selected, as nobody did.
+pub fn beside_unit_to_type(view: &DocView, doc: &Node, sel: Selection) -> Selection {
+	let shown = beside_unit(view, doc, sel);
+	let (from, to) = match shown {
+		Selection::Node { from, to } if shown != sel => (from, to),
+		_ => return shown,
+	};
+	let before = Selection::find_from(&doc.resolve(from), -1, false).filter(|&text| {
+		sel.cursor() != Some(to - 1) && text.is_text() && lost_in(view, doc, text).is_none()
+	});
+	let past = |edge, dir| {
+		caret_from(view, doc, edge, dir, false)
+			.map(Selection::cursor_at)
+			.or_else(|| gap_cursor_valid(&doc.resolve(edge)).then(|| Selection::gap(edge)))
+	};
+	before
+		.or_else(|| past(to, 1))
+		.or_else(|| past(from, -1))
+		.unwrap_or(shown)
+}
+
+/// `tr`, a deletion in `state`, or, where it would join the caret's block
+/// with a unit beside it, the selection of that unit.
+///
+/// Joined, the text would be in the unit's source, or the source in the
+/// text. The next deletion takes the selected unit.
+pub fn spare_unit(view: &DocView, state: &EditorState, tr: Transaction) -> Transaction {
+	let doc = &state.doc;
+	let Some(caret) = state.selection.cursor().filter(|_| tr.doc_changed()) else {
+		return tr;
+	};
+	let r = doc.resolve(caret);
+	let d = r.depth();
+	if d == 0 {
+		// A range with an end between blocks collapses to there.
+		return tr;
+	}
+	// The caret's own block is the unit where the host put the caret in it.
+	let own = unit_holding(view, &r);
+	// The unit, when the block beside the caret's is not as it was.
+	let joined = |(edge, dir): (usize, i8)| {
+		let beside = Selection::find_from(&doc.resolve(edge), dir, true)?;
+		let unit = lost_in(view, doc, beside).or(own)?;
+		let now = tr.doc().resolve(tr.mapping().map(beside.head(), -dir));
+		(now.parent() != beside.rhead(doc).parent()).then_some(unit)
+	};
+	let Some(unit) = joined((r.before(d), -1)).or_else(|| joined((r.after(d), 1))) else {
+		return tr;
+	};
+	let mut select = state.tr();
+	select.set_selection(unit).scroll_into_view();
+	select
+}
+
+/// `sel` with its ends out of the units' sources they are in: all of the unit
+/// is in the range, or none where the range only reaches its near edge.
+///
+/// Else text typed over a figure and the lines after it goes in the figure's
+/// source, and ⌫ leaves the rest of that source. Part of one unit's source,
+/// which only the host selects, is as it is.
+pub fn whole_units(view: &DocView, doc: &Node, sel: Selection) -> Selection {
+	let (from, to) = (sel.from(), sel.to());
+	let [first, last] = [sel.rfrom(doc), sel.rto(doc)].map(|r| unit_holding(view, &r));
+	// The caret positions at the ends of a unit's source.
+	let ends = |unit: Selection| (unit.from() + 1, unit.to() - 1);
+	if first == last && first.is_none_or(|unit| from == to || ends(unit) != (from, to)) {
+		return sel;
+	}
+	let from = first.map_or(from, |unit| match ends(unit) {
+		(start, end) if start < end && from == end => unit.to(),
+		_ => unit.from(),
+	});
+	let to = last.map_or(to, |unit| match ends(unit) {
+		(start, end) if start < end && to == start => unit.from(),
+		_ => unit.to(),
+	});
+	Selection::text(from, to)
+}
+
+/// The end of `sel` that stays when a motion in direction `dir` extends it
+/// ([`Selection::between`]): a selected node stays selected.
+pub const fn anchor(sel: Selection, dir: i8) -> usize {
+	match sel {
+		Selection::Node { to, .. } if dir < 0 => to,
+		_ => sel.anchor(),
+	}
+}
+
+/// The selection a click at `pos` makes: a caret in inline content, a gap
+/// cursor where one may be, else the nearest selection, first in direction
+/// `dir`.
+pub fn caret_near(doc: &Node, pos: usize, dir: i8) -> Selection {
+	let r = doc.resolve(pos);
+	if gap_cursor_valid(&r) {
+		Selection::gap(pos)
+	} else {
+		Selection::near(&r, dir)
+	}
+}
+
 /// The next selection past the selected block or the textblock of the
 /// selection's side in direction `dir` (`moveSelectionBlock`).
-fn move_selection_block(doc: &Node, sel: Selection, dir: i8) -> Option<Selection> {
+fn move_selection_block(view: &DocView, doc: &Node, sel: Selection, dir: i8) -> Option<Selection> {
 	let side = doc.resolve(if dir > 0 { sel.to() } else { sel.from() });
 	let start = if !side.parent().inline_content() {
 		side
@@ -135,23 +274,63 @@ fn move_selection_block(doc: &Node, sel: Selection, dir: i8) -> Option<Selection
 	} else {
 		return None;
 	};
-	Selection::find_from(&start, dir, false)
+	let next = Selection::find_from(&start, dir, false)?;
+	Some(lost_in(view, doc, next).unwrap_or(next))
+}
+
+/// The caret position nearest `edge` (between blocks) in direction `dir`,
+/// past the leaves and units in between.
+///
+/// Where there is none, the end of a range (`extend`) goes to the far end of
+/// the last unit, which it takes in.
+pub fn caret_from(
+	view: &DocView,
+	doc: &Node,
+	mut edge: usize,
+	dir: i8,
+	extend: bool,
+) -> Option<usize> {
+	let mut last = None;
+	while let Some(next) = Selection::find_from(&doc.resolve(edge), dir, true) {
+		let Some(unit) = unit_holding(view, &next.rhead(doc)) else {
+			return Some(next.head());
+		};
+		(edge, last) = if dir < 0 {
+			(unit.from(), Some(unit.from() + 1))
+		} else {
+			(unit.to(), Some(unit.to() - 1))
+		};
+	}
+	last.filter(|_| extend)
 }
 
 /// The caret position past `r`'s textblock in direction `dir`: the near
 /// edge of the next textblock, as a browser's caret crosses blocks.
-fn cross_block(doc: &Node, r: &ResolvedPos, dir: i8) -> Option<usize> {
+fn cross_block(
+	view: &DocView,
+	doc: &Node,
+	r: &ResolvedPos,
+	dir: i8,
+	extend: bool,
+) -> Option<usize> {
 	let d = r.depth();
 	if d == 0 {
 		return None;
 	}
-	let edge = doc.resolve(if dir < 0 { r.before(d) } else { r.after(d) });
-	Selection::find_from(&edge, dir, true).map(|s| s.head())
+	caret_from(view, doc, if dir < 0 { r.before(d) } else { r.after(d) }, dir, extend)
 }
 
 /// The caret position a grapheme or word from `head` (in inline content)
-/// in direction `dir`, crossing into the next textblock at an edge.
-fn step(doc: &Node, head: usize, dir: i8, unit: Unit) -> Option<usize> {
+/// in direction `dir`, crossing into the next textblock at an edge and out
+/// of a unit's source, where a range (`extend`) can end.
+fn step(
+	view: &DocView,
+	doc: &Node,
+	head: usize,
+	dir: i8,
+	unit: Unit,
+	extend: bool,
+) -> Option<usize> {
 	let r = doc.resolve(head);
 	let start = r.start(r.depth());
 	let text = block_text(r.parent());
@@ -162,8 +341,8 @@ fn step(doc: &Node, head: usize, dir: i8, unit: Unit) -> Option<usize> {
 		(_, true) => segment::prev_grapheme(text.as_str(), off),
 		(_, false) => segment::next_grapheme(text.as_str(), off),
 	};
-	if next == off {
-		cross_block(doc, &r, dir)
+	if next == off || unit_holding(view, &r).is_some() {
+		cross_block(view, doc, &r, dir, extend)
 	} else {
 		Some(start + next)
 	}
@@ -175,8 +354,10 @@ fn step(doc: &Node, head: usize, dir: i8, unit: Unit) -> Option<usize> {
 ///
 /// A caret next to an atom (or a node drawn as a unit) selects it, a
 /// selected inline node collapses to its side, a block selection moves to
-/// the next selection; at a textblock's edge a selectable leaf block
-/// beyond is selected, else the caret crosses to the next textblock.
+/// the next selection; at a textblock's edge a selectable leaf block or
+/// unit beyond is selected, else the caret crosses to the next textblock. A
+/// caret lost in a unit (the host put it there) selects it. Extended, a
+/// selected unit stays selected.
 pub fn horizontal(
 	view: &DocView,
 	doc: &Node,
@@ -185,6 +366,9 @@ pub fn horizontal(
 	unit: Unit,
 	extend: bool,
 ) -> Option<Selection> {
+	if !extend && let Some(unit) = lost_in(view, doc, sel) {
+		return Some(unit);
+	}
 	match sel {
 		Selection::Text { anchor, head } => {
 			if extend {
@@ -194,18 +378,20 @@ pub fn horizontal(
 					let head = if dir < 0 { head - size } else { head + size };
 					return Some(Selection::text(anchor, head));
 				}
-				return step(doc, head, dir, unit).map(|h| Selection::text(anchor, h));
+				return step(view, doc, head, dir, unit, extend).map(|h| Selection::text(anchor, h));
 			}
 			if !sel.empty() {
-				// The browser collapses a range to its side first.
-				return Some(Selection::cursor_at(if dir < 0 { sel.from() } else { sel.to() }));
+				// The browser collapses a range to its side first (between
+				// blocks where it was extended from a selected one).
+				let side = if dir < 0 { sel.from() } else { sel.to() };
+				return Some(caret_near(doc, side, dir));
 			}
 			let r = doc.resolve(head);
 			if at_block_edge(&r, dir) {
-				if let Some(next @ Selection::Node { .. }) = move_selection_block(doc, sel, dir) {
+				if let Some(next @ Selection::Node { .. }) = move_selection_block(view, doc, sel, dir) {
 					return Some(next);
 				}
-				return cross_block(doc, &r, dir).map(Selection::cursor_at);
+				return cross_block(view, doc, &r, dir, extend).map(Selection::cursor_at);
 			}
 			if unit == Unit::Char
 				&& let Some(node) = side_node(&r, dir).filter(|n| !n.is_text())
@@ -220,12 +406,20 @@ pub fn horizontal(
 					return Some(Selection::cursor_at(if dir < 0 { node_pos } else { node_pos + size }));
 				}
 			}
-			step(doc, head, dir, unit).map(Selection::cursor_at)
+			step(view, doc, head, dir, unit, extend).map(Selection::cursor_at)
 		},
 		Selection::Node { from, to } if sel.selected_node(doc).is_some_and(|n| n.is_inline()) => {
 			Some(Selection::cursor_at(if dir > 0 { to } else { from }))
 		},
-		_ => move_selection_block(doc, sel, dir),
+		Selection::Node { from, .. }
+			if extend
+				&& let source = doc.resolve(from + 1)
+				&& unit_holding(view, &source).is_some() =>
+		{
+			let head = cross_block(view, doc, &source, dir, extend)?;
+			Some(Selection::between(doc, anchor(sel, dir), head, None))
+		},
+		_ => move_selection_block(view, doc, sel, dir),
 	}
 }
 
@@ -254,8 +448,12 @@ pub(in crate::edit) fn reveal_target(
 	let r = doc.resolve(pos);
 	let target = if r.depth() > 0 && r.parent().inline_content() {
 		r.before(r.depth())
+	} else if r.node_after().is_none()
+		&& let Some(last) = r.node_before()
+	{
+		pos - last.node_size()
 	} else {
-		pos.min(doc.content().size())
+		pos
 	};
 	view.node_dom(target).map(|d| {
 		if ui.node(d).is_text() {
@@ -325,25 +523,28 @@ pub fn line_edge(
 	}
 }
 
-/// A vertical motion's result: the selection and the goal column (viewport
-/// x) later vertical motions keep.
+/// A vertical motion's result: the selection, and the goal column (viewport
+/// x) and caret side later vertical motions keep.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Vertical {
 	/// The new selection.
 	pub selection: Selection,
 	/// The goal column.
 	pub goal:      Option<f32>,
+	/// The side of a soft wrap the caret shows on.
+	pub assoc:     i8,
 }
 
 /// The selection a line up (`dir` < 0) or down from `sel`, extending it
 /// with `extend` (`selectVertically`, then the browser's own motion).
 ///
 /// From a block selection or gap cursor, or at a textblock's first or last
-/// line with a selectable leaf block beyond, the next selection; else the
+/// line with a selectable leaf block or unit beyond, the next selection
+/// (with `extend`, only from a gap cursor to the unit beside it); else the
 /// caret goes to the position at the goal column (`goal`, else the caret's
 /// x) on the next line: in its textblock, or the next textblock's nearest
-/// line. Past the first or last line of the document it goes to that
-/// line's start or end.
+/// line. Past the first or last line of the document it goes to that line's
+/// start or end. A caret lost in a unit selects it, as in [`horizontal`].
 pub fn vertical(
 	view: &DocView,
 	ui: &mut Document,
@@ -352,23 +553,26 @@ pub fn vertical(
 	(dir, extend): (i8, bool),
 	(assoc, goal): (i8, Option<f32>),
 ) -> Option<Vertical> {
+	if !extend && let Some(selection) = lost_in(view, doc, sel) {
+		return Some(Vertical { selection, goal, assoc: 1 });
+	}
 	let ud = if dir < 0 { Dir::Up } else { Dir::Down };
 	let rf = sel.rfrom(doc);
 	let inline = rf.parent().inline_content();
-	if (!sel.is_text() || sel.empty()) && !extend {
-		if (!inline || view.end_of_textblock(ui, sel.head(), ud))
-			&& let Some(next @ Selection::Node { .. }) = move_selection_block(doc, sel, dir)
+	if (!sel.is_text() || sel.empty()) && (!extend || sel.is_gap()) {
+		if (!inline || view.end_of_textblock(ui, sel.head(), assoc, ud))
+			&& let Some(next @ Selection::Node { .. }) = move_selection_block(view, doc, sel, dir)
 		{
-			return Some(Vertical { selection: next, goal });
+			return Some(Vertical { selection: next, goal, assoc: 1 });
 		}
-		if !inline {
+		if !inline && !extend {
 			let side = if dir < 0 { rf } else { sel.rto(doc) };
 			let beyond = if sel.is_all() {
 				Some(Selection::near(&side, dir))
 			} else {
 				Selection::find_from(&side, dir, false)
 			};
-			return beyond.map(|selection| Vertical { selection, goal });
+			return beyond.map(|selection| Vertical { selection, goal, assoc: 1 });
 		}
 	}
 	let from = if extend {
@@ -384,21 +588,31 @@ pub fn vertical(
 	}
 	let caret = caret_coords(view, ui, doc, from, assoc)?;
 	let x = goal.unwrap_or(caret.x);
-	let target = if view.end_of_textblock(ui, from, ud) {
-		if let Some(p) = cross_block(doc, &r, dir) {
+	// The position nearest the goal column on the line at `y` of the textblock
+	// at `block`, and the caret side that shows it there.
+	let on_line = |ui: &Document, block: usize, y: f32| {
+		// The column may be beside the block: quotes and lists are indented,
+		// and a table's cells share their lines.
+		let r = ui.rect_now(view.node_dom(block)?).raw();
+		let x = x.min(r.right() - 1.0).max(r.x + 1.0);
+		let pos = view.pos_at_coords(ui, x, y)?.pos;
+		// The end of a line before a soft wrap is the start of the next, too.
+		let next = view.coords_at_pos(ui, pos, 1).is_some_and(|c| c.y > y);
+		in_textblock(doc, block, pos).then_some((pos, if next { -1 } else { 1 }))
+	};
+	let leaves = view.end_of_textblock(ui, from, assoc, ud) || unit_holding(view, &r).is_some();
+	let (target, assoc) = if leaves {
+		if let Some(p) = cross_block(view, doc, &r, dir, extend) {
 			let side = if dir < 0 { -1 } else { 1 };
 			let line = caret_coords(view, ui, doc, p, side);
 			let rp = doc.resolve(p);
-			let block = rp.before(rp.depth());
 			line
-				.and_then(|l| view.pos_at_coords(ui, x, l.y + l.h / 2.0))
-				.map(|hit| hit.pos)
-				.filter(|&q| in_textblock(doc, block, q))
-				.unwrap_or(p)
+				.and_then(|l| on_line(ui, rp.before(rp.depth()), l.y + l.h / 2.0))
+				.unwrap_or((p, 1))
 		} else {
 			// The first or last line of the document: its start or end.
 			let d = r.depth();
-			if dir < 0 { r.start(d) } else { r.end(d) }
+			(if dir < 0 { r.start(d) } else { r.end(d) }, 1)
 		}
 	} else {
 		let y = if dir < 0 {
@@ -406,19 +620,14 @@ pub fn vertical(
 		} else {
 			caret.bottom() + 1.0
 		};
-		let block = r.before(r.depth());
-		view
-			.pos_at_coords(ui, x, y)
-			.map(|hit| hit.pos)
-			.filter(|&q| in_textblock(doc, block, q))
-			.unwrap_or(from)
+		on_line(ui, r.before(r.depth()), y).unwrap_or((from, assoc))
 	};
 	let selection = if extend {
 		Selection::between(doc, sel.anchor(), target, None)
 	} else {
 		Selection::between(doc, target, target, Some(dir))
 	};
-	Some(Vertical { selection, goal: Some(x) })
+	Some(Vertical { selection, goal: Some(x), assoc })
 }
 
 /// Whether `pos` is inside the textblock that starts at `before`.
@@ -623,39 +832,84 @@ pub fn autoscroll(ui: &mut Document, s: NodeId, x: f32, y: f32) -> Vec2 {
 	Vec2::new(x.clamp(view.x, view.right() - 1.0), y.clamp(view.y, view.bottom() - 1.0))
 }
 
-/// The caret position a page up (`dir` < 0) or down from caret `head`
-/// gives, and the goal column.
+/// The selection a page up (`dir` < 0) or down from `sel` (drawn with caret
+/// side `assoc`) gives, extending it with `extend`, and the goal column.
 ///
 /// The scroll container `s` scrolls by its visible height and the caret
 /// goes where it was on screen, at the goal column; at the scroll's end,
-/// to the document's start or end.
+/// to the document's start or end. Where a unit is, it goes to the nearest
+/// caret on the page instead, first in direction `dir`; a unit that leaves
+/// room for none is selected, and the next page goes on from there.
+/// Extending goes on past the unit.
 pub fn page(
 	view: &DocView,
 	ui: &mut Document,
 	doc: &Node,
 	s: Option<NodeId>,
-	(head, assoc): (usize, i8),
-	(dir, goal): (i8, Option<f32>),
-) -> Option<(usize, Option<f32>)> {
+	(sel, assoc): (Selection, i8),
+	(dir, extend): (i8, bool),
+	goal: Option<f32>,
+) -> Option<(Selection, Option<f32>)> {
+	let to = |pos: usize| {
+		let anchor = if extend { anchor(sel, dir) } else { pos };
+		Selection::between(doc, anchor, pos, Some(dir))
+	};
 	let edge = || {
-		if dir < 0 {
+		to(if dir < 0 {
 			Selection::at_start(doc).from()
 		} else {
 			Selection::at_end(doc).to()
-		}
+		})
 	};
 	let Some(s) = s else {
 		return Some((edge(), goal));
 	};
-	let caret = caret_coords(view, ui, doc, head, assoc)?;
+	let node = sel.is_node();
+	let caret = caret_coords(view, ui, doc, sel.head(), if node { -1 } else { assoc })?;
 	let x = goal.unwrap_or(caret.x);
-	let h = ui.client_size(s).h;
-	let moved = scroll_by(ui, s, f32::from(dir) * h);
-	if moved.abs() < 1.0 {
-		return Some((edge(), Some(x)));
+	let page = visible_rect(ui, s);
+	let mut y = caret.y + caret.h / 2.0;
+	if node || caret.h > page.h {
+		// Its end or middle may be past the page.
+		y = y.clamp(page.y, page.bottom() - 1.0);
 	}
-	let pos = view
-		.pos_at_coords(ui, x, caret.y + caret.h / 2.0)
-		.map_or_else(edge, |hit| hit.pos);
-	Some((pos, Some(x)))
+	let moved = scroll_by(ui, s, f32::from(dir) * page.h);
+	// The last line or two count as the end: showing the caret's line could
+	// scroll back over them, and every further page do the same. An image
+	// makes its line as tall as a page.
+	let hit = if moved.abs() < (2.0 * caret.h).min(page.h / 2.0).max(1.0) {
+		None
+	} else {
+		view.pos_at_coords(ui, x, y)
+	};
+	let Some(hit) = hit else {
+		return Some((edge(), Some(x)));
+	};
+	let next = to(hit.pos);
+	let unit = hit
+		.inside
+		.and_then(|at| unit_holding(view, &doc.resolve(at + 1)))
+		.or_else(|| unit_holding(view, &next.rhead(doc)));
+	let Some(unit) = unit else {
+		return Some((next, Some(x)));
+	};
+	let past = |dir: i8| {
+		let edge = if dir < 0 { unit.from() } else { unit.to() };
+		caret_from(view, doc, edge, dir, extend)
+	};
+	let on_page = |&pos: &usize| {
+		view
+			.coords_at_pos(ui, pos, 1)
+			.is_some_and(|c| c.y >= page.y && c.bottom() <= page.bottom())
+	};
+	let next = if extend {
+		// All of the unit, never part of its source.
+		past(dir).map_or_else(edge, to)
+	} else {
+		let beside = past(dir)
+			.filter(on_page)
+			.or_else(|| past(-dir).filter(on_page));
+		beside.map_or(unit, to)
+	};
+	Some((next, Some(x)))
 }

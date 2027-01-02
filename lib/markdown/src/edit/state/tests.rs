@@ -8,7 +8,8 @@ use super::{
 };
 use crate::edit::{
 	builder::{
-		Built, a, blockquote, br, doc_, em, h1, hr, img, li, p, pre, strong, table, td, tr, ul,
+		Built, a, blockquote, br, doc_, em, h1, hr, html_block, img, li, p, pre, strong, table, td,
+		tr, ul,
 	},
 	model::{Attrs, Fragment, Mark, MarkSet, MarkType, Node, NodeType},
 	transform::Transform,
@@ -380,17 +381,40 @@ fn gap_cursor_is_valid_between_leaf_blocks_only() {
 
 #[test]
 fn gap_cursor_is_valid_beside_a_code_block_at_its_parents_edge() {
-	// Before the first code block and after the last; not between a code
-	// block and a paragraph.
-	let d = doc_![pre!["a"], p!["b"], pre!["c"]];
-	assert!(gap_cursor_valid(&d.node().resolve(0)));
-	assert!(!gap_cursor_valid(&d.node().resolve(3)));
-	assert!(!gap_cursor_valid(&d.node().resolve(6)));
-	assert!(gap_cursor_valid(&d.node().resolve(9)));
+	// Before the first code or HTML block and after the last; not between
+	// one and a paragraph.
+	for d in [doc_![pre!["a"], p!["b"], pre!["c"]], doc_![html_block("a"), p!["b"], html_block("c")]]
+	{
+		assert!(gap_cursor_valid(&d.node().resolve(0)));
+		assert!(!gap_cursor_valid(&d.node().resolve(3)));
+		assert!(!gap_cursor_valid(&d.node().resolve(6)));
+		assert!(gap_cursor_valid(&d.node().resolve(9)));
+	}
 	// The same at a quote's edges.
 	let q = doc_![p!["x"], blockquote![pre!["a"]]];
 	assert!(gap_cursor_valid(&q.node().resolve(4)));
 	assert!(gap_cursor_valid(&q.node().resolve(7)));
+}
+
+#[test]
+fn no_gap_cursor_follows_html_left_open() {
+	// Text after it would read back as part of it.
+	for (html, closed) in [
+		("<!-- a", false),
+		("<!-- a\n-->", true),
+		("<script>\na", false),
+		("<script>\na</script>", true),
+		("<?a", false),
+		("<![CDATA[a", false),
+		// A blank line ends these.
+		("<div>\na", true),
+		("<b>", true),
+	] {
+		let d = doc_![html_block(html)];
+		let end = d.node().content().size();
+		assert!(gap_cursor_valid(&d.node().resolve(0)), "before {html:?}");
+		assert_eq!(gap_cursor_valid(&d.node().resolve(end)), closed, "after {html:?}");
+	}
 }
 
 #[test]

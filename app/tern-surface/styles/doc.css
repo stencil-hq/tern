@@ -136,6 +136,10 @@
 			display: block;
 			animation: sf-doc-blink 1.06s steps(2) infinite;
 		}
+		&.gap {
+			width: 20px;
+			margin-left: 0;
+		}
 	}
 	/* editing: a 2px bar down the text's left edge */
 	.sf-doc.editing .sf-doc-text::before {

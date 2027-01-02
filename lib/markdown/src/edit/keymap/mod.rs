@@ -471,7 +471,9 @@ pub fn gap_arrow(vertical: bool, dir: i8) -> impl Fn(&mut Cx<'_>) -> bool + Send
 			return false;
 		};
 		if !cx.dry {
-			cx.tr.set_selection(Selection::gap(found));
+			cx.tr
+				.set_selection(Selection::gap(found))
+				.scroll_into_view();
 		}
 		true
 	}

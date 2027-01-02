@@ -935,6 +935,22 @@ mod find {
 	}
 
 	#[test]
+	fn steps_through_the_matches_in_a_diagrams_source() {
+		let src = "go\n\n```mermaid\ngraph TD\n  go --> stop\n  go --> end\n```\n\ngo\n";
+		let matches: Vec<_> = src
+			.match_indices("go")
+			.map(|(at, m)| (at, at + m.len()))
+			.collect();
+		let mut app = app(src);
+		find(&mut app, "go");
+		for &at in matches.iter().chain(&matches[..1]) {
+			assert_eq!(selected(&mut app), at, "of {matches:?}");
+			assert_eq!(app.md().editor.copy_text().as_deref(), Some("go"), "at {at:?}");
+			cmd(&mut app, Key::Char('g'), false);
+		}
+	}
+
+	#[test]
 	fn markup_alone_finds_nothing() {
 		let mut app = app(SRC);
 		let before = selected(&mut app);
@@ -990,6 +1006,23 @@ mod find {
 		let second = first.replacen("[bold]", "[very bold]", 1);
 		assert_eq!(app.text(), second, "the link keeps its target");
 		assert_eq!(app.told_text(), second, "the host was told of each edit");
+	}
+
+	#[test]
+	fn what_replaces_a_match_in_a_diagrams_source_stays_selected() {
+		let src = "Some text\n\n```mermaid\ngraph TD\n  go --> stop\n```\n";
+		let at = src.find("go").expect("a match");
+		for moved in [false, true] {
+			let mut app = app(src);
+			replacing(&mut app, "go", "run");
+			if moved {
+				// It is still the current match with the caret elsewhere.
+				goto(&mut app, 0);
+			}
+			app.key(Key::Enter);
+			assert_eq!(app.text(), src.replace("go", "run"), "caret moved: {moved}");
+			assert_eq!(selected(&mut app), (at, at + 3), "caret moved: {moved}");
+		}
 	}
 
 	#[test]

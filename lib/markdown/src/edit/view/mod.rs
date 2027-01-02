@@ -242,9 +242,10 @@ impl DocView {
 	}
 
 	/// Whether motion from `pos` in `dir` leaves its textblock
-	/// (`endOfTextblock`): up and down by the laid-out lines, the others at
-	/// the block's start or end.
-	pub fn end_of_textblock(&self, doc: &Document, pos: usize, dir: Dir) -> bool {
-		coords::end_of_textblock(&self.tree, &self.doc, doc, pos, dir)
+	/// (`endOfTextblock`): up and down by the laid-out lines (from the line
+	/// before a soft wrap with `side` < 0), the others at the block's start
+	/// or end.
+	pub fn end_of_textblock(&self, doc: &Document, pos: usize, side: i8, dir: Dir) -> bool {
+		coords::end_of_textblock(&self.tree, &self.doc, doc, (pos, side), dir)
 	}
 }

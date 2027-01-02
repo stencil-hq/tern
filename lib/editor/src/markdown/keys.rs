@@ -23,7 +23,7 @@
 //! | ⏎ | split the block (lists continue, an empty item outdents or ends the list); in a table, the cell below (a new row past the last); on a selected atom, its source |
 //! | ⇧⏎ | a hard break |
 //! | Tab / ⇧Tab (on touch, the key strip's ⇥ / ⇤) | nest / lift a list item; in a table, the next / previous cell (a new row past the last) |
-//! | ⌫ at a block's start | a heading, list item or quote becomes text; text joins the block before |
+//! | ⌫ at a block's start | a heading, list item or quote becomes text; text joins the block before, or selects it when it is a figure |
 //! | ⌘F (⌥⌘F too) | find in the drawn text (no replace) |
 //! | ⌘G / ⇧⌘G, ⏎ / ⇧⏎ in the find field | next / previous match |
 //! | Esc | one layer: menu or popover, the slash menu, the find bar, then block selection; with nothing open, select the block |
