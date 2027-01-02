@@ -1946,10 +1946,8 @@ fn invoke<R>(
 pub fn load(app: &mut Tern, installed: Option<Installed>) {
 	let wake = app.plugins.host.wake.clone();
 	let version = app.plugins.registry.version;
-	// Headless runs stay deterministic: their windows start without
-	// plugins, and load them only when asked (world command `plugins
-	// fixtures`).
 	let read_before = installed.is_some();
+	// Headless runs load plugins only on `plugins load` or `plugins fixtures`.
 	let mut found = if app.session.ephemeral() {
 		None
 	} else {
@@ -2122,7 +2120,7 @@ fn start(
 		let half = found.halves.remove(package.id());
 		start_package(app, &mut window, package, half, &found.paths, &mut toasts);
 	}
-	crate::syntaxes::plugins(crate::syntaxes::enabled(&found.installed, &found.switches));
+	crate::syntaxes::plugins(app, &found.installed, &found.switches);
 	if window.registry.failed != prior {
 		app.session.out.toast_all(toasts);
 	}
@@ -2212,7 +2210,7 @@ fn land_only(app: &mut Tern, ids: &[String], mut found: Option<Found>) {
 		replace(app, &mut window, id, found.as_mut());
 	}
 	if let Some(found) = &found {
-		crate::syntaxes::plugins(crate::syntaxes::enabled(&found.installed, &found.switches));
+		crate::syntaxes::plugins(app, &found.installed, &found.switches);
 	}
 	window.registry.entries.sort_by(|a, b| a.id.cmp(&b.id));
 	window

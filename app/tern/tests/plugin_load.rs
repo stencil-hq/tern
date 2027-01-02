@@ -95,6 +95,22 @@ fn plugins_load_runs_a_package_directory_headless() {
 }
 
 #[test]
+fn plugin_grammars_apply_to_the_current_scenario_only() {
+	let dir = tempfile::tempdir().expect("shots");
+	let mut run = session(dir.path());
+	let package = checkout::crate_dir().join("../../sdk/plugins/examples/zed-syntax");
+	let zed = || stencil_highlight::language("sample.zed");
+	assert!(zed().is_none());
+	run.control(&load(&package)).0.expect("load the grammar");
+	assert_eq!(zed().expect("the plugin highlights .zed files").name(), "Zed");
+
+	let viewport = Viewport { width: 900.0, height: 600.0, scale: 1.0 };
+	run.open("next", dir.path().to_path_buf(), viewport, false, "")
+		.expect("next scenario");
+	assert!(zed().is_none(), "the next scenario starts with built-in grammars");
+}
+
+#[test]
 fn plugins_load_fails_a_directory_without_a_loadable_package() {
 	let dir = tempfile::tempdir().expect("directories and shots");
 	let mut session = session(&dir.path().join("shots"));

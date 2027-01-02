@@ -1915,9 +1915,9 @@ pub fn boot(args: &[String], mode: Mode) -> Result<Tern, String> {
 		Settings::load()
 	};
 	stencil_window::perf::launch_mark("settings");
-	// Headless runs (shots, goldens) highlight with the built-in grammars
-	// only, whatever the machine has in its syntax folder and plugins.
 	let installed = if headless {
+		// Scenarios share a process. Drop any grammars the last one loaded.
+		stencil_highlight::user_syntaxes(Vec::new());
 		None
 	} else {
 		// What is wrong with a plugin is said in the interface's language.

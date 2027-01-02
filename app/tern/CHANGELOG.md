@@ -13,6 +13,10 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Fixed
+
+- Custom syntax highlighting was missing when testing a plugin with `plugins load` or `tern plugin test`
+
 ## 1.1.0
 
 ### Added

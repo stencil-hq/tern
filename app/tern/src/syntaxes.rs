@@ -42,9 +42,8 @@ const SETTLE: Duration = Duration::from_millis(400);
 /// network volume, Linux out of watches).
 const POLL: (Duration, Duration) = (Duration::from_secs(30), Duration::from_secs(2));
 
-/// The worker's inbox for the enabled plugins' grammars ([`plugins`]); set
-/// by [`install`], so headless runs (which never install) keep the built-in
-/// grammars alone.
+/// The worker's inbox for the enabled plugins' grammars ([`plugins`]),
+/// set by [`install`] outside headless runs.
 static WORKER: OnceLock<flume::Sender<Vec<PathBuf>>> = OnceLock::new();
 
 /// The open windows' wakes by [`Listener`] slot.
@@ -105,11 +104,13 @@ pub fn install(settings: &Settings) -> Option<Installed> {
 	installed
 }
 
-/// The enabled plugins' grammars ([`enabled`]) as a window just loaded its
-/// plugins: the worker loads them unless they are the grammars it has. Does
-/// nothing before [`install`] (headless runs).
-pub fn plugins(sources: Vec<PathBuf>) {
-	if let Some(worker) = WORKER.get() {
+/// Applies the enabled plugins' grammars. Headless runs have no folder
+/// watcher and must finish loading before the next script command.
+pub fn plugins(app: &Tern, installed: &Installed, switches: &Switches) {
+	let sources = enabled(installed, switches);
+	if app.session.ephemeral() {
+		load(&sources, None);
+	} else if let Some(worker) = WORKER.get() {
 		let _ = worker.send(sources);
 	}
 }

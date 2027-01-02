@@ -34,10 +34,16 @@ temporary directory), and so does `ctl` outside a Tern pane. `tern help dev`
 prints the same summary with every command family. Every reply is one JSON line:
 `{"ok":true,…}` or `{"ok":false,"error":"…"}`.
 
-Headless runs (`shot`, `serve`) are deterministic: default settings that are
-never saved, pinned clocks, no restored sessions, no plugins unless
-`plugins fixtures` loads Tern's test plugins, and a synthetic test pattern
-instead of the real screen.
+`tern shot` and `tern serve` start with default settings and keep changes
+in memory. They pin the clock, restore no sessions and use a synthetic test
+pattern for screen capture. Set options in the script itself. For example,
+`font 16` sets the terminal font size to 16 pixels.
+
+Headless runs skip installed plugins and `<config>/syntaxes`. To test a
+[custom grammar](../guides/syntaxes.md#shipping-syntaxes-in-a-plugin), list
+it under `syntaxes` in `plugin.toml` and load the package with
+`plugins load "<dir>"` before `file open`. Use `plugins fixtures` to load
+Tern's test plugins.
 
 ## Syntax
 
