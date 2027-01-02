@@ -361,6 +361,20 @@ def test_hour12_follows_the_hello_and_defaults_to_24_hour(term: Term) -> None:
     assert session_mod.Capabilities.from_reply(reply).hour12 is False
 
 
+def test_gone_node_does_not_close_another_surface(connected: Session, term: Term) -> None:
+    owner = connected.open("owner")
+    other = connected.open("main.row")
+    term.event(ev="gone", sf=owner.id, ids=[other.id])
+    event = connected.poll(10.0)
+    assert isinstance(event, GoneEvent) and event.sf == owner.id
+    other.render(ui.text("still open"))
+    assert [m.body["sf"] for m in term.messages() if m.verb == "f"] == [other.id]
+
+    term.event(ev="gone", ids=[other.id])
+    assert isinstance(connected.poll(10.0), GoneEvent)
+    assert other.closed and not owner.closed
+
+
 def test_gone_closes_the_surface(connected: Session, term: Term) -> None:
     surface = connected.open()
     term.read()

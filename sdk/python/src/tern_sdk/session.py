@@ -915,6 +915,9 @@ class Session:
             self.caps.features = event.features
         elif isinstance(event, GoneEvent):
             for id in event.ids:
+                # A retained node can share its id with a different surface.
+                if event.sf is not None and event.sf != id:
+                    continue
                 gone = self._surfaces.pop(id, None)
                 if gone is not None:
                     gone._closed = True

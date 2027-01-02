@@ -437,6 +437,23 @@ describe('surfaces', () => {
       await session.close();
    });
 
+   test('a dropped node does not close another surface with the same id', async () => {
+      const { term, session } = await connected();
+      const owner = session.open({ id: 'owner' });
+      const other = session.open({ id: 'main.row' });
+      term.event({ ev: 'gone', sf: owner.id, ids: [other.id] });
+      const input = await session.next();
+      expect(input?.type === 'event' && input.event.ev).toBe('gone');
+      other.render([ui.text('still open')]);
+      expect(term.output.bodies('f')).toMatchObject([{ sf: other.id }]);
+
+      term.event({ ev: 'gone', ids: [other.id] });
+      await term.settle();
+      expect(other.closed).toBe(true);
+      expect(owner.closed).toBe(false);
+      await session.close();
+   });
+
    test('a gone for the surface closes it', async () => {
       const { term, session } = await connected();
       const surface = session.open();

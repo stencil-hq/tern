@@ -617,7 +617,10 @@ export class Session implements AsyncIterable<SessionInput>, AsyncDisposable {
             this.#caps = { ...this.#caps, features: event.features };
             break;
          case 'gone':
-            for (const id of event.ids) this.#surfaces.get(id)?.gone();
+            // A retained node can share its id with a different surface.
+            for (const id of event.ids) {
+               if (event.sf === undefined || event.sf === id) this.#surfaces.get(id)?.gone();
+            }
             break;
          default: {
             const sf = 'sf' in event ? event.sf : undefined;

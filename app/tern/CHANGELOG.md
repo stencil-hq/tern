@@ -340,6 +340,7 @@ versions (`src/changelog.rs`).
 - Avatar and attachment pictures stayed missing in windows opened after they were sent, and avatars went back to initials when anything else about them changed, such as status
 - Text typed in a remote plugin block as the connection dropped could disappear after reconnecting (update the host too)
 - A web page in a plugin's block could load again and lose its work when a phone or remote window caught up with its host
+- Python and TypeScript SDK programs could lose a surface when Tern dropped a node with the same ID from another surface
 - Disabling or reloading a plugin with stylesheets could leave scrolling and toggling slow until Tern restarted
 - On long lists, plugin styles could stay out of date after a class or attribute changed, and many rows changing at once could freeze the window when stylesheets had many rules for what is inside a row
 - SDK programs on Windows no longer crash reading non-ASCII input into small buffers, and Tern and Rust SDK apps no longer stall sending large messages with very long unbroken words
