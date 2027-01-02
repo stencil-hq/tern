@@ -190,6 +190,8 @@ pub fn render(cx: &mut Cx<'_>, node: &Node, m: &mut Mounted, pass: Pass) {
 	{
 		look.text = label;
 		look.icon = None;
+		// Worded answers stay neutral; `common` drops the deck's tone too.
+		look.variant = "default";
 		None
 	} else {
 		tooltip(&look, p.str("title"), disabled(p))

@@ -653,7 +653,11 @@ fn common(cx: &mut Cx<'_>, node: &Node, m: &mut Mounted) {
 	// A thought still streaming: Expand thoughts leaves its head
 	// (omp-transcript.css).
 	set_attr_opt(ui, el, "data-live", (is_thought(node) && part::live(node)).then_some("true"));
-	set_attr_opt(ui, el, "data-tone", p.tone());
+	// A plain ask's worded answers stay neutral (kinds/button.rs).
+	let tone = p.tone().filter(|_| {
+		!(plain && node.kind() == Kind::Button && crate::ask_deck::button_label(doc, node).is_some())
+	});
+	set_attr_opt(ui, el, "data-tone", tone);
 	set_attr_opt(ui, el, "data-mark", p.str("mark"));
 	// Like an `href` span: ⌘-click opens it, and sheets can tell URLs from
 	// paths (`[data-href^="http"]`).

@@ -2576,6 +2576,11 @@
 	.sf-col[data-role='omp.ask.deck.done'] {
 		align-items: start;
 	}
+	.sf-row:has(> .sf-text[data-role='omp.ask.deck.pips']),
+	.sf-col > .sf-text[data-role='omp.ask.deck.pips'] {
+		align-self: start;
+		text-align: start;
+	}
 	.sf-row[data-role='omp.ask.deck.buttons'] {
 		gap: 6px;
 		flex-wrap: wrap;
@@ -3083,7 +3088,7 @@
 
 /* a dot per card: decided ones in their answer's color, the current one in the accent */
 @scope (.sf-region) {
-	.sf-text[data-role='omp.swipe.pips'] {
+	.sf-text:is([data-role='omp.swipe.pips'], [data-role='omp.ask.deck.pips']) {
 		align-self: center;
 		font: 8px/12px var(--sans);
 		letter-spacing: 6px;
@@ -3095,15 +3100,18 @@
 			font-size: 11px;
 		}
 	}
-	/* a row of them, a text per dot: wrapped onto centered lines as the card's width needs, spaced
-	   by the gap (letter-spacing would pad each dot's right side and push every line off center) */
-	.sf-row:has(> .sf-text[data-role='omp.swipe.pips']) {
+	/* a row of them, a text per dot: wrapped as the card's width needs (the deck's onto centered
+	   lines), spaced by the gap (letter-spacing would pad each dot's right side and push every
+	   centered line off center) */
+	.sf-row:has(> .sf-text:is([data-role='omp.swipe.pips'], [data-role='omp.ask.deck.pips'])) {
 		flex-wrap: wrap;
-		justify-content: center;
 		column-gap: 12px;
 		> .sf-text {
 			letter-spacing: 0;
 		}
+	}
+	.sf-row:has(> .sf-text[data-role='omp.swipe.pips']) {
+		justify-content: center;
 	}
 	/* round buttons under the stack: ✕ and ♥ big, ↺ and ↷ small, each glyph in its tone on the
 	   card's face */

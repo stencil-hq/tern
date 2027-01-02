@@ -18,6 +18,7 @@ pub(crate) fn plain_role(role: &str) -> Option<&str> {
 		"omp.swipe.done.tally" => Some("omp.ask.summary"),
 		"omp.swipe.buttons" => Some("omp.ask.deck.buttons"),
 		"omp.swipe.media" => Some("omp.ask.deck.media"),
+		"omp.swipe.pips" => Some("omp.ask.deck.pips"),
 		"omp.swipe.copy" => None,
 		_ => Some(role),
 	}
