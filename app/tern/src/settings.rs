@@ -880,6 +880,9 @@ pub struct Settings {
 	/// outlined or divided.
 	#[serde(deserialize_with = "crate::widgets::look_lenient")]
 	pub widget_look:             crate::widgets::Look,
+	/// Whether the usage widgets and their cards show what is left of each
+	/// limit rather than what is spent (Settings › Appearance › Panes).
+	pub usage_remaining:         bool,
 	/// Whether new windows start with their widget bar hidden.
 	pub widgets_hidden:          bool,
 	/// tmux running in a pane has its status line drawn as Tern's own, in

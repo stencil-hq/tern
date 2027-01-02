@@ -1,0 +1,20 @@
+# Widget bar: the AI usage widget showing what is left of each limit instead of what is spent
+# (`widgets remaining on`), from the same fixed data as `widgets-skin-usage`: Claude's 5h 86% left,
+# 7d 19% left resetting in 1h21m, Fable 31% left, in Windows, Accounts, Rings and Text styles, then
+# the usage card pinned above its widget showing the same readings.
+size 1280 800
+ready
+widgets fixture
+widgets remaining on
+widgets set cwd spacer usage:anthropic@stack clock
+shot widgets-remaining-usage-stack
+widgets set cwd spacer usage:anthropic@bar clock
+shot widgets-remaining-usage-bar
+widgets set cwd spacer usage:anthropic@ring clock
+shot widgets-remaining-usage-ring
+widgets set cwd spacer usage:anthropic@text clock
+shot widgets-remaining-usage-text
+widgets set cwd git spacer cpu memory usage:anthropic usage:openai-codex clock
+widgets card usage:anthropic
+wait 400
+shot widgets-remaining-usage-card

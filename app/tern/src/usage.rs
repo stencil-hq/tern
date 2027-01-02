@@ -129,9 +129,13 @@ impl Provider {
 			.collect()
 	}
 
-	/// The fullest headline window's share (0 without one).
-	pub fn peak(&self) -> f32 {
-		self.headline().iter().map(|w| w.used).fold(0.0, f32::max)
+	/// The headline window that stops the provider first, spent before full.
+	pub fn peak(&self) -> Option<&Window> {
+		self
+			.columns()
+			.into_iter()
+			.map(|i| &self.windows[i])
+			.min_by(|a, b| b.pressure().total_cmp(&a.pressure()))
 	}
 
 	/// What a widget or card calls window `w`: its model's name (`Flash
@@ -176,24 +180,80 @@ const MONTH: &str = "30d";
 #[derive(Clone, Debug, PartialEq)]
 pub struct Window {
 	/// Its compact name: `5h`, `7d`, `30d`, `Epoch`.
-	pub label:    String,
+	pub label:     String,
 	/// How long it runs, when it is timed.
-	pub duration: Option<Duration>,
+	pub duration:  Option<Duration>,
 	/// The model- or product-specific meter it counts (`fable`, `chat`,
 	/// `gemini-4-neon`), if any.
-	pub meter:    Option<String>,
+	pub meter:     Option<String>,
 	/// What omp calls the model (`Hydrogen`) when `meter` is a model's id:
 	/// the window is that model's own allowance.
-	pub model:    Option<String>,
+	pub model:     Option<String>,
 	/// The share spent, 0–1, pooled over the accounts.
-	pub used:     f32,
+	pub used:      f32,
+	/// The share still usable. An exhausted account can have spent less
+	/// than its full allowance, so this need not be `1 - used`.
+	pub remaining: f32,
 	/// The soonest future reset among the window's limits.
-	pub resets:   Option<Timestamp>,
+	pub resets:    Option<Timestamp>,
 	/// How many accounts it pools.
-	pub accounts: u32,
+	pub accounts:  u32,
 }
 
 impl Window {
+	/// A provider can stop serving a limit before it reports 100% used.
+	pub fn exhausted(&self) -> bool {
+		self.remaining == 0.0
+	}
+
+	/// Rank a spent window first and give it the alarm color, without
+	/// changing the amount the provider says was used.
+	pub fn pressure(&self) -> f32 {
+		if self.exhausted() { 1.0 } else { self.used }
+	}
+
+	/// The fraction to draw in a widget or its card.
+	pub const fn share(&self, side: Side) -> f32 {
+		match side {
+			Side::Used => self.used,
+			Side::Left => self.remaining,
+		}
+	}
+
+	/// Compact widgets round tiny usage down to zero. Only an exhausted
+	/// limit can read zero left.
+	pub fn widget_pct(&self, side: Side) -> String {
+		let share = self.share(side);
+		let whole = (share * 100.0).round();
+		let whole = match side {
+			Side::Used if share < 1.0 => whole.min(99.0),
+			Side::Left if share > 0.0 && share < 1.0 => whole.clamp(1.0, 99.0),
+			_ => whole,
+		};
+		format!("{whole:.0}%")
+	}
+
+	/// Use omp's pooled reading unless it counts unused but inaccessible
+	/// capacity. Only recompute from cells when every account is present.
+	fn account_for_exhaustion(&mut self, accounts: &[Account], index: usize) {
+		if self.exhausted() {
+			return;
+		}
+		let cells = accounts.iter().filter_map(|a| a.cells[index].as_ref());
+		if !cells.clone().any(|c| c.exhausted && c.used < 1.0) {
+			return;
+		}
+		let mut count = 0;
+		let mut left = 0.0;
+		for c in cells {
+			count += 1;
+			left += f64::from(Side::Left.share(c.used, c.exhausted));
+		}
+		if count == self.accounts {
+			self.remaining = share(left / f64::from(count));
+		}
+	}
+
 	/// How long it recurs: its duration, else 30 days for omp's untimed
 	/// calendar month, so a monthly limit heads beside 5h and 7d.
 	pub fn period(&self) -> Option<Duration> {
@@ -423,11 +483,19 @@ pub fn read(doc: &Value) -> Result<Report, UsageError> {
 					account(reports[i].as_object(), cells)
 				})
 				.collect();
+			let windows = windows
+				.into_iter()
+				.enumerate()
+				.map(|(i, (mut window, _))| {
+					window.account_for_exhaustion(&accounts, i);
+					window
+				})
+				.collect();
 			let quiet = quiet(doc, id, &accounts);
 			Some(Provider {
 				id: id.to_owned(),
 				name: display_name(id),
-				windows: windows.into_iter().map(|(w, _)| w).collect(),
+				windows,
 				accounts,
 				quiet,
 				held: None,
@@ -447,6 +515,39 @@ pub fn read(doc: &Value) -> Result<Report, UsageError> {
 	silent.sort_unstable();
 	silent.dedup();
 	Ok(Report { providers, generated: now, silent })
+}
+
+/// Which side of a usage limit a widget or card shows
+/// (`Settings::usage_remaining`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Side {
+	/// The share spent.
+	#[default]
+	Used,
+	/// The share left.
+	Left,
+}
+
+impl Side {
+	/// The side `remaining` selects.
+	pub const fn of(remaining: bool) -> Self {
+		if remaining { Self::Left } else { Self::Used }
+	}
+
+	/// The share of a limit `used` spent (0–1) to draw: the share spent, or
+	/// what is left; `exhausted` when omp says it is spent (nothing left).
+	pub fn share(self, used: f32, exhausted: bool) -> f32 {
+		match self {
+			Self::Used => used.clamp(0.0, 1.0),
+			Self::Left if exhausted || used >= 1.0 => 0.0,
+			Self::Left => (1.0 - used).clamp(0.0, 1.0),
+		}
+	}
+}
+
+/// A named limit's remaining percentage in a tooltip or account summary.
+pub fn remaining_label(name: &str, value: &str) -> String {
+	stencil_i18n::tr!("widgets.usage.remaining", name = name, value = value)
 }
 
 /// Time until `at` from `now`, as widgets and cards say it.
@@ -783,12 +884,14 @@ fn pooled(
 				.and_then(|l| l.name.or(l.model))
 				.map(str::to_owned);
 			let resets = soonest(members.iter().map(|&i| own[i]), now);
+			let used = share(spent / accounts as f64);
 			let window = Window {
 				label: compact(duration, word),
 				duration: duration.map(Duration::from_millis),
 				meter: meter.map(str::to_owned),
 				model,
-				used: share(spent / accounts as f64),
+				used,
+				remaining: 1.0 - used,
 				resets,
 				accounts: u32::try_from(accounts).unwrap_or(u32::MAX),
 			};
@@ -838,13 +941,15 @@ fn derived(own: &[&Limit<'_>], now: Option<Timestamp>) -> Vec<(Window, Vec<usize
 				.filter_map(|&i| own[i].used)
 				.map(f64::from)
 				.sum();
+			let used = share(total / members.len() as f64);
 			let window = Window {
-				label:    compact(duration, name),
+				label: compact(duration, name),
 				duration: duration.map(Duration::from_millis),
-				meter:    None,
-				model:    None,
-				used:     share(total / members.len() as f64),
-				resets:   soonest(members.iter().map(|&i| own[i]), now),
+				meter: None,
+				model: None,
+				used,
+				remaining: 1.0 - used,
+				resets: soonest(members.iter().map(|&i| own[i]), now),
 				accounts: u32::try_from(members.len()).unwrap_or(u32::MAX),
 			};
 			(window, members)
@@ -1439,6 +1544,31 @@ mod tests {
 	}
 
 	#[test]
+	fn pooled_limits_count_only_usable_capacity_as_remaining() {
+		let account = |used: f64, status: &str| {
+			json!({
+				"provider": "acme", "limits": [{
+					"window": {"id": "5h"}, "amount": {"usedFraction": used}, "status": status,
+				}]
+			})
+		};
+		for (status, left) in [("ok", 0.3), ("exhausted", 0.0)] {
+			let capacity = json!({"acme": [{"window": "5h", "accounts": 2, "usedAccounts": 1.37}]});
+			for capacity in [capacity, Value::Null] {
+				let report = read(&json!({
+					"reports": [account(0.97, "exhausted"), account(0.4, status)],
+					"capacity": capacity,
+				}))
+				.unwrap();
+				let w = &report.providers[0].windows[0];
+				assert!((w.used - 0.685).abs() < 1e-6);
+				assert!((w.remaining - left).abs() < 1e-6);
+				assert_eq!(w.exhausted(), status == "exhausted");
+			}
+		}
+	}
+
+	#[test]
 	fn resets_are_the_soonest_future_one_of_the_matching_tier() {
 		let report = report();
 		let claude = report.provider("anthropic").expect("claude");
@@ -1459,7 +1589,7 @@ mod tests {
 		let claude = report.provider("anthropic").expect("claude");
 		assert_eq!(claude.columns(), [0, 1, 2]);
 		assert_eq!(labels(&claude.headline()), ["5h", "7d", "7d"]);
-		assert!((claude.peak() - 1.0).abs() < f32::EPSILON);
+		assert!(claude.peak().unwrap().exhausted());
 		// A meter is named apart only beside plain windows.
 		let names: Vec<String> = claude
 			.windows
@@ -1474,7 +1604,7 @@ mod tests {
 		let codex = report.provider("openai-codex").expect("codex");
 		assert_eq!(labels(&codex.headline()), ["7d"]);
 		assert_eq!(codex.window_name(&codex.windows[0], true), "7d");
-		assert!((codex.peak() - 0.4).abs() < 1e-6);
+		assert!((codex.peak().unwrap().used - 0.4).abs() < 1e-6);
 	}
 
 	#[test]
@@ -1621,7 +1751,7 @@ mod tests {
 		let stencil = report.provider("stencil").expect("stencil");
 		assert_eq!(stencil.name, "Stencil");
 		assert_eq!(labels(&stencil.headline()), ["5h", "7d"]);
-		assert!((stencil.peak() - 0.93).abs() < 1e-6);
+		assert!((stencil.peak().unwrap().used - 0.93).abs() < 1e-6);
 		let account = &stencil.accounts[0];
 		assert_eq!(account.who.as_deref(), Some("ada@example.com"));
 		// A display name stays as omp gives it, not sentence-cased.

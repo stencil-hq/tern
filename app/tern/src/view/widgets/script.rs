@@ -33,6 +33,9 @@ pub enum Script {
 	/// Sets how the bar sets its widgets apart.
 	#[op("widgets look {look}")]
 	Look(Look),
+	/// Shows what is left of each usage limit instead of what is spent.
+	#[op("widgets remaining {on}")]
+	Remaining(OnOff),
 	/// Pins the card of the bar's first widget `ID` (`cpu`,
 	/// `usage:anthropic`), as a click on it does, settling once what it
 	/// reads in the background arrived; bare: hides the card.
@@ -60,6 +63,10 @@ impl Script {
 				app.widgets.feeds.fixture(stencil_time::clock::now());
 			},
 			Self::Look(look) => app.session.set_widget_look(*look),
+			Self::Remaining(on) => {
+				app.session.settings.usage_remaining = on.on();
+				app.session.save_settings();
+			},
 			Self::Card(None) => super::cards::close(app),
 			Self::Card(Some(id)) => {
 				if !super::cards::open(app, id) {

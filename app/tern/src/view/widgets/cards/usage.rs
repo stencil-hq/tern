@@ -6,16 +6,15 @@
 //!   is, and the refresh button (spinning while omp answers), which replaces
 //!   the widget's own.
 //! - Pooled: each window (`5h`, `7d`, a meter such as `Fable`) with its time to
-//!   the next reset and the share of every account's limit spent, its bar
-//!   carrying one quiet mark: the share of the account that resets first, what
-//!   the pool gets back next.
+//!   the next reset and the share spent or left, as in the widget. A mark on
+//!   its bar shows that same share for the account that resets first.
 //! - Accounts (two or more): one row per account, its email's local part over
-//!   its `@domain`, then a cell per window: label, share (tinted as it fills,
-//!   red when spent), a thin meter and the time to its reset; the cell that
-//!   stops the account first is set off on a soft tint. A window spent faster
-//!   than an even spread tells when it runs out instead, behind a flame, and
-//!   leaves its reset to the tooltip. (A single account's windows say beside
-//!   the share whether they are over, on or under pace.)
+//!   its `@domain`, then a cell per window: label, share (tinted by usage, red
+//!   when spent), a thin meter and the time to its reset; the cell that stops
+//!   the account first is set off on a soft tint. A window spent faster than an
+//!   even spread tells when it runs out instead, behind a flame, and leaves its
+//!   reset to the tooltip. (A single account's windows say beside the share
+//!   whether they are over, on or under pace.)
 //! - Other accounts: those without a window of the widget (extra usage only),
 //!   and those omp has no usage for or signed out, one line each.
 //!
@@ -37,7 +36,9 @@ use super::{
 	},
 	Card, Cx,
 };
-use crate::usage::{Account, Amount, Cell, Provider, Quiet, Stage, Window, left};
+use crate::usage::{
+	Account, Amount, Cell, Provider, Quiet, Side, Stage, Window, left, remaining_label,
+};
 
 /// Provider `provider`'s usage widget's card.
 pub fn card(provider: &str) -> Box<dyn Card> {
@@ -60,6 +61,8 @@ struct UsageCard {
 	/// No omp is installed: nothing failed.
 	missing:   bool,
 	now:       Option<Timestamp>,
+	/// Whether it shows what is left or what is spent.
+	side:      Side,
 }
 
 /// The card's body.
@@ -99,8 +102,8 @@ struct Win {
 	pace:   Option<PaceView>,
 	/// `69%`.
 	pct:    String,
-	/// The share spent, 0–1.
-	used:   f32,
+	/// The share its bar draws, 0–1.
+	fill:   f32,
 	/// `data-level`.
 	level:  &'static str,
 	/// The share of the account that resets first (pooled windows only),
@@ -126,8 +129,8 @@ struct Row {
 struct CellView {
 	/// `13%`.
 	pct:   String,
-	/// The share spent, 0–1.
-	used:  f32,
+	/// The share its meter draws, 0–1.
+	fill:  f32,
 	/// `data-level`.
 	level: &'static str,
 	/// Time until it runs out ([`Self::out`]), else to its reset, or `—`.
@@ -230,11 +233,13 @@ impl Card for UsageCard {
 		let busy = feeds.busy(source);
 		let failed = feeds.failure(source);
 		let missing = feeds.missing();
+		let side = Side::of(cx.app.session.settings.usage_remaining);
 		let mut changed = self.chat != chat
 			|| self.busy != busy
 			|| self.report != report
 			|| self.missing != missing
-			|| self.generated != generated;
+			|| self.generated != generated
+			|| self.side != side;
 		if self.provider.as_ref() != provider {
 			self.provider = provider.cloned();
 			changed = true;
@@ -252,6 +257,7 @@ impl Card for UsageCard {
 		self.generated = generated;
 		self.busy = busy;
 		self.now = Some(cx.now);
+		self.side = side;
 		true
 	}
 
@@ -291,7 +297,7 @@ impl Card for UsageCard {
 				);
 				(Body::Empty(say, None), String::new())
 			},
-			(true, Some(p)) => usage(p, now),
+			(true, Some(p)) => usage(p, now, self.side),
 		};
 		let failed = self.failed.as_deref().filter(|_| self.report);
 		doc.memo::<Refresh, _>(body, (), |doc, body| {
@@ -327,7 +333,7 @@ impl Card for UsageCard {
 }
 
 /// Provider `p`'s usage at `now`, and what the head says under its name.
-fn usage(p: &Provider, now: Timestamp) -> (Body, String) {
+fn usage(p: &Provider, now: Timestamp, side: Side) -> (Body, String) {
 	let columns = p.columns();
 	let has_column = |a: &Account| {
 		columns
@@ -356,29 +362,31 @@ fn usage(p: &Provider, now: Timestamp) -> (Body, String) {
 						.iter()
 						.filter(|c| c.resets.is_some())
 						.min_by_key(|c| c.resets)
-						.map(|c| c.used)
+						.map(|c| side.share(c.used, c.exhausted))
 				})
 				.flatten();
 			let own = single.and_then(|a| a.cells.get(i)?.as_ref());
-			let amount = own.and_then(|c| c.amount.as_ref()).map_or_default(amount);
+			let amount = own
+				.and_then(|c| c.amount.as_ref().map(|a| amount(a, side, c.exhausted)))
+				.unwrap_or_default();
 			let pace = own.and_then(|c| pace(c, now));
 			let spent = cells.iter().filter(|c| c.exhausted).count();
-			let share = pct(w.used, w.used >= 1.0);
-			// The window's label only where the name doesn't already say the
-			// window.
-			let mut title = if name.ends_with(&w.label) || w.model.is_some() {
-				tr!(
-					"widgets.cards_usage.used_2",
-					name = stencil_i18n::Arg::display(&name),
-					value = stencil_i18n::Arg::display(&share),
-				)
-			} else {
-				tr!(
+			let fill = w.share(side);
+			let share = pct(fill, w.exhausted());
+			// Add the window label only when the name doesn't already say it.
+			let label = !name.ends_with(&w.label) && w.model.is_none();
+			let mut title = match side {
+				Side::Used if label => tr!(
 					"widgets.cards_usage.used",
-					name = stencil_i18n::Arg::display(&name),
-					value1 = stencil_i18n::Arg::display(&w.label),
-					value2 = stencil_i18n::Arg::display(&share),
-				)
+					name = name.as_str(),
+					value1 = w.label.as_str(),
+					value2 = share.as_str(),
+				),
+				Side::Used => {
+					tr!("widgets.cards_usage.used_2", name = name.as_str(), value = share.as_str())
+				},
+				Side::Left if label => remaining_label(&format!("{name} ({})", w.label), &share),
+				Side::Left => remaining_label(&name, &share),
 			};
 			if w.accounts > 1 {
 				title.push_str(&tr!("widgets.cards_usage.across_accounts", n = w.accounts));
@@ -395,8 +403,8 @@ fn usage(p: &Provider, now: Timestamp) -> (Body, String) {
 				amount,
 				pace,
 				pct: share,
-				used: w.used,
-				level: level(w.used, false),
+				fill,
+				level: level(w.used, w.exhausted()),
 				mark,
 				title,
 			}
@@ -410,7 +418,7 @@ fn usage(p: &Provider, now: Timestamp) -> (Body, String) {
 		let rows = counted
 			.iter()
 			.enumerate()
-			.map(|(n, a)| row(a, n, &columns, &labels, now))
+			.map(|(n, a)| row(a, n, &columns, &labels, now, side))
 			.collect();
 		(labels, rows)
 	} else {
@@ -421,7 +429,7 @@ fn usage(p: &Provider, now: Timestamp) -> (Body, String) {
 		.iter()
 		.enumerate()
 		.filter(|(_, a)| !has_column(a))
-		.map(|(n, a)| other(p, a, n))
+		.map(|(n, a)| other(p, a, n, side))
 		.collect();
 	others.extend(p.quiet.iter().map(quiet));
 	let spent = counted.iter().filter(|a| a.exhausted(&columns)).count();
@@ -456,7 +464,14 @@ fn usage(p: &Provider, now: Timestamp) -> (Body, String) {
 
 /// Account `a` (the `n`th) as a row of cells for windows `columns`, named
 /// `labels`.
-fn row(a: &Account, n: usize, columns: &[usize], labels: &[String], now: Timestamp) -> Row {
+fn row(
+	a: &Account,
+	n: usize,
+	columns: &[usize],
+	labels: &[String],
+	now: Timestamp,
+	side: Side,
+) -> Row {
 	let (local, domain) = who(a.who.as_deref(), n);
 	let bind = a.binding(columns);
 	let mut title = a.who.clone().unwrap_or_else(|| {
@@ -473,8 +488,15 @@ fn row(a: &Account, n: usize, columns: &[usize], labels: &[String], now: Timesta
 			let reset = c
 				.resets
 				.map_or_else(|| String::from("—"), |at| left(at, now));
-			let pct = pct(c.used, c.exhausted);
-			let _ = write!(title, " · {label} {pct}");
+			let fill = side.share(c.used, c.exhausted);
+			let pct = pct(fill, c.exhausted);
+			title.push_str(" · ");
+			match side {
+				Side::Used => {
+					let _ = write!(title, "{label} {pct}");
+				},
+				Side::Left => title.push_str(&remaining_label(label, &pct)),
+			}
 			if c.resets.is_some() {
 				title.push_str(&tr!("widgets.cards_usage.resets_in", reset = reset.as_str()));
 			}
@@ -486,7 +508,7 @@ fn row(a: &Account, n: usize, columns: &[usize], labels: &[String], now: Timesta
 			let out = over.and_then(|p| p.out);
 			Some(CellView {
 				pct,
-				used: c.used,
+				fill,
 				level: level(c.used, c.exhausted),
 				out: out.is_some(),
 				time: out.unwrap_or(reset),
@@ -541,7 +563,7 @@ fn window_name(p: &Provider, w: &Window, short: bool) -> String {
 
 /// Account `a` (the `n`th) of provider `p`, which has no headline window:
 /// what it has instead.
-fn other(p: &Provider, a: &Account, n: usize) -> Other {
+fn other(p: &Provider, a: &Account, n: usize, side: Side) -> Other {
 	let (local, domain) = who(a.who.as_deref(), n);
 	let have: Vec<String> = p
 		.windows
@@ -549,10 +571,15 @@ fn other(p: &Provider, a: &Account, n: usize) -> Other {
 		.zip(&a.cells)
 		.filter_map(|(w, c)| {
 			let c = c.as_ref()?;
-			let name = window_name(p, w, false).to_lowercase();
-			Some(match &c.amount {
-				Some(spent) => format!("{} {name}", amount(spent)),
-				None => format!("{} {name}", pct(c.used, c.exhausted)),
+			let name = window_name(p, w, false);
+			let value = match &c.amount {
+				Some(a) => amount(a, side, c.exhausted),
+				None => pct(side.share(c.used, c.exhausted), c.exhausted),
+			};
+			Some(match side {
+				Side::Used => format!("{value} {}", name.to_lowercase()),
+				Side::Left if c.amount.is_some() => format!("{name}: {value}"),
+				Side::Left => remaining_label(&name, &value),
 			})
 		})
 		.collect();
@@ -637,39 +664,47 @@ fn level(used: f32, exhausted: bool) -> &'static str {
 	}
 }
 
-/// A share as a whole percentage; one not spent never reads `100%`.
-fn pct(used: f32, exhausted: bool) -> String {
-	let whole = (used.clamp(0.0, 1.0) * 100.0).round();
-	let whole = if exhausted {
-		whole
-	} else if used > 0.0 {
+/// The card distinguishes a partly used limit from both an untouched
+/// one and a spent one, even when rounding would hide the difference.
+fn pct(share: f32, exhausted: bool) -> String {
+	let whole = (share * 100.0).round();
+	let whole = if !exhausted && share > 0.0 && share < 1.0 {
 		whole.clamp(1.0, 99.0)
 	} else {
-		0.0
+		whole
 	};
 	format!("{whole:.0}%")
 }
 
 /// An amount as people say it: `$1,009 of $10,000`, `412 of 1,500
-/// requests`.
-fn amount(a: &Amount) -> String {
-	match a.unit.as_deref() {
+/// requests`; on the left side, what remains: `$8,991 of $10,000 left`.
+fn amount(a: &Amount, side: Side, exhausted: bool) -> String {
+	let shown = match side {
+		Side::Used => a.used,
+		Side::Left if exhausted => 0.0,
+		Side::Left => (a.limit - a.used).max(0.0),
+	};
+	let value = match a.unit.as_deref() {
 		Some("usd") => tr!(
 			"widgets.cards_usage.of_3",
-			value1 = stencil_i18n::Arg::display(&(grouped(a.used))),
+			value1 = stencil_i18n::Arg::display(&(grouped(shown))),
 			value2 = stencil_i18n::Arg::display(&(grouped(a.limit))),
 		),
 		Some(unit) => tr!(
 			"widgets.cards_usage.of_2",
-			value1 = stencil_i18n::Arg::display(&(grouped(a.used))),
+			value1 = stencil_i18n::Arg::display(&(grouped(shown))),
 			value2 = stencil_i18n::Arg::display(&(grouped(a.limit))),
 			unit = stencil_i18n::Arg::display(&unit),
 		),
 		None => tr!(
 			"widgets.cards_usage.of",
-			value1 = stencil_i18n::Arg::display(&(grouped(a.used))),
+			value1 = stencil_i18n::Arg::display(&(grouped(shown))),
 			value2 = stencil_i18n::Arg::display(&(grouped(a.limit))),
 		),
+	};
+	match side {
+		Side::Used => value,
+		Side::Left => tr!("widgets.usage.amount_left", value = value.as_str()),
 	}
 }
 
@@ -753,7 +788,7 @@ fn sections(doc: &mut Document, parent: NodeId, body: &Body) -> NodeId {
 									<span class="wgc-usage-wp">{w.pct.as_str()}</span>
 								</div>
 								<div class="wgc-usage-track">
-									<div class="wgc-usage-fill" style:--v={w.used.clamp(0.0, 1.0)}/>
+									<div class="wgc-usage-fill" style:--v={w.fill.clamp(0.0, 1.0)}/>
 									if let Some(mark) = w.mark {
 										<span class="wgc-usage-tick" style:--v={mark.clamp(0.0, 1.0)}/>
 									}
@@ -778,7 +813,7 @@ fn sections(doc: &mut Document, parent: NodeId, body: &Body) -> NodeId {
 												<span class="wgc-usage-cp">{cell.as_ref().map(|c| c.pct.as_str())}</span>
 											</div>
 											if let Some(c) = cell {
-												<div class="wgc-meter"><div class="wgc-fill" style:--v={c.used.clamp(0.0, 1.0)}/></div>
+												<div class="wgc-meter"><div class="wgc-fill" style:--v={c.fill.clamp(0.0, 1.0)}/></div>
 												<span class="wgc-usage-cr" data-tone={c.tone}>
 													if c.out { <i:flame/> }
 													<span>{c.time.as_str()}</span>
@@ -823,15 +858,31 @@ mod tests {
 		assert_eq!(pct(0.996, false), "99%");
 		assert_eq!(pct(0.97, true), "97%");
 		assert_eq!(pct(1.0, true), "100%");
+		assert_eq!(pct(1.0, false), "100%");
+		assert_eq!(pct(0.0, true), "0%");
 	}
 
 	#[test]
 	fn amounts_group_thousands_and_name_their_unit() {
 		let a =
 			|used, limit, unit: Option<&str>| Amount { used, limit, unit: unit.map(str::to_owned) };
-		assert_eq!(amount(&a(1009.45, 10_000.0, Some("usd"))), "$1,009 of $10,000");
-		assert_eq!(amount(&a(412.0, 1500.0, Some("requests"))), "412 of 1,500 requests");
-		assert_eq!(amount(&a(0.0, 2_500_000.0, None)), "0 of 2,500,000");
+		assert_eq!(
+			amount(&a(1009.45, 10_000.0, Some("usd")), Side::Used, false),
+			"$1,009 of $10,000"
+		);
+		assert_eq!(
+			amount(&a(412.0, 1500.0, Some("requests")), Side::Used, false),
+			"412 of 1,500 requests"
+		);
+		assert_eq!(amount(&a(0.0, 2_500_000.0, None), Side::Used, false), "0 of 2,500,000");
+		assert_eq!(
+			amount(&a(1009.45, 10_000.0, Some("usd")), Side::Left, false),
+			"$8,991 of $10,000 left"
+		);
+		assert_eq!(
+			amount(&a(412.0, 1500.0, Some("requests")), Side::Left, false),
+			"1,088 of 1,500 requests left"
+		);
 	}
 
 	/// The pace texts the card shows at `later` minutes past the report, each
@@ -857,9 +908,9 @@ mod tests {
 			.collect()
 	}
 
-	/// The card `later` milliseconds past the report, for accounts with a
+	/// The report and time `later` milliseconds past it, for accounts with a
 	/// 10-hour window each, measured four hours in.
-	fn card_at(used: &[f64], later: i64) -> Document {
+	fn report_at(used: &[f64], later: i64) -> (crate::usage::Report, Timestamp) {
 		const MINUTE: i64 = 60_000;
 		const NOW: i64 = 1_800_000_000_000;
 		let reports: Vec<_> = used
@@ -875,11 +926,22 @@ mod tests {
 		let doc = serde_json::json!({"generatedAt": NOW, "reports": reports});
 		let report = crate::usage::parse(doc.to_string().as_bytes()).expect("the report reads");
 		let now = Timestamp::from_millisecond(NOW + later).expect("a valid time");
-		let (body, _) = usage(&report.providers[0], now);
+		(report, now)
+	}
+
+	/// The card `later` milliseconds past the report, in `side`.
+	fn card_with(used: &[f64], later: i64, side: Side) -> Document {
+		let (report, now) = report_at(used, later);
+		let (body, _) = usage(&report.providers[0], now, side);
 		let mut doc = Document::new();
 		let root = doc.root();
 		sections(&mut doc, root, &body);
 		doc
+	}
+
+	/// The card `later` milliseconds past the report.
+	fn card_at(used: &[f64], later: i64) -> Document {
+		card_with(used, later, Side::Used)
 	}
 
 	fn quiet_pace(text: &str) -> (String, Option<String>) {
@@ -888,6 +950,76 @@ mod tests {
 
 	fn warned(text: &str) -> (String, Option<String>) {
 		(text.to_owned(), Some("warn".to_owned()))
+	}
+
+	#[test]
+	fn remaining_usage_reads_what_is_left_in_the_card() {
+		let (report, now) = report_at(&[0.8, 0.25], 0);
+		let (Body::Usage(u), _) = usage(&report.providers[0], now, Side::Left) else {
+			panic!("the card has usage");
+		};
+		assert_eq!(u.windows[0].pct, "48%");
+		assert!(u.windows[0].title.starts_with("10h: 48% left"), "{}", u.windows[0].title);
+		assert!((u.windows[0].fill - 0.475).abs() < 1e-6, "{}", u.windows[0].fill);
+		assert!((u.windows[0].mark.unwrap() - 0.2).abs() < 1e-6);
+		let cells: Vec<&CellView> = u
+			.accounts
+			.iter()
+			.map(|a| a.cells[0].as_ref().unwrap())
+			.collect();
+		assert_eq!(cells.iter().map(|c| c.pct.as_str()).collect::<Vec<_>>(), ["20%", "75%"]);
+		assert!((cells[0].fill - 0.2).abs() < 1e-6);
+		assert!((cells[1].fill - 0.75).abs() < 1e-6);
+		let doc = card_with(&[0.8, 0.25], 0, Side::Left);
+		let pcts: Vec<String> = doc
+			.query_all(".wgc-usage-wp")
+			.unwrap()
+			.into_iter()
+			.map(|node| doc.text_content(node))
+			.collect();
+		assert_eq!(pcts, ["48%"]);
+	}
+
+	#[test]
+	fn a_spent_dollar_limit_has_no_balance_even_below_100_percent() {
+		let report = crate::usage::read(&serde_json::json!({
+			"reports": [{"provider": "acme", "limits": [{
+				"window": {"id": "5h"}, "status": "exhausted",
+				"amount": {"usedFraction": 0.97, "used": 970, "limit": 1000, "unit": "usd"}
+			}]}]
+		}))
+		.unwrap();
+		let card = |side| {
+			let (Body::Usage(u), _) = usage(&report.providers[0], Timestamp::UNIX_EPOCH, side) else {
+				panic!("expected usage");
+			};
+			u
+		};
+		let left = &card(Side::Left).windows[0];
+		assert_eq!(left.title, "5h: 0% left");
+		assert_eq!(left.amount, "$0 of $1,000 left");
+		assert_eq!(left.fill, 0.0);
+		assert_eq!(left.level, "bad");
+		let used = &card(Side::Used).windows[0];
+		assert_eq!(used.title, "5h: 97% used");
+		assert_eq!(used.amount, "$970 of $1,000");
+	}
+
+	#[test]
+	fn account_readings_name_the_remaining_share() {
+		let report = crate::usage::read(&serde_json::json!({
+			"reports": [
+				{"provider": "acme", "limits": [{"window": {"id": "5h", "durationMs": 18000000}, "amount": {"usedFraction": 0.8}}]},
+				{"provider": "acme", "limits": [{"window": {"id": "5h", "durationMs": 18000000}, "amount": {"usedFraction": 0.2}}]},
+				{"provider": "acme", "limits": [{"window": {"id": "extra"}, "amount": {"usedFraction": 0.4}}]}
+			]
+		})).unwrap();
+		let (Body::Usage(u), _) = usage(&report.providers[0], Timestamp::UNIX_EPOCH, Side::Left)
+		else {
+			panic!("expected usage");
+		};
+		assert!(u.accounts[0].title.contains("5h: 20% left"), "{}", u.accounts[0].title);
+		assert_eq!(u.others[0].note, "Extra usage: 60% left");
 	}
 
 	#[test]

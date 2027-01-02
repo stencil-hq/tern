@@ -937,6 +937,90 @@ mod tests {
 	}
 
 	#[test]
+	fn remaining_usage_shows_what_is_left_in_the_widget() {
+		let mut app = app(&["usage:anthropic"]);
+		let now = stencil_time::clock::now();
+		app.widgets.feeds.fixture(now);
+		for (style, left) in [
+			("stack", &["86%", "19%", "31%"][..]),
+			("bar", &["19%"][..]),
+			("ring", &["19%"][..]),
+			("text", &["86%", "19%", "31%"][..]),
+		] {
+			app.session.settings.widgets =
+				vec![Placed { id: String::from("usage:anthropic"), style: Some(style.to_owned()) }];
+			sync(&mut app);
+			let slot = slot_at(&app, 0).expect("usage widget");
+			let used = app.ui.text_content(slot);
+			assert!(used.contains("81%"), "{style}: {used}");
+			app.session.settings.usage_remaining = true;
+			sync(&mut app);
+			let shown = app.ui.text_content(slot);
+			for expected in left {
+				assert!(shown.contains(expected), "{style}: {shown}");
+			}
+			app.session.settings.usage_remaining = false;
+		}
+	}
+
+	#[test]
+	fn compact_usage_and_its_tooltip_agree_at_both_ends_of_a_limit() {
+		let mut app = app(&["usage:anthropic"]);
+		app.widgets.feeds.fixture(stencil_time::clock::now());
+		for (used, status, remaining, reading, label) in [
+			(0.004, "ok", false, "0%", "0% used"),
+			(0.97, "exhausted", true, "0%", "0% left"),
+			(0.97, "exhausted", false, "97%", "97% used"),
+		] {
+			app.widgets.feeds.usage = Some(
+				crate::usage::read(&serde_json::json!({
+					"reports": [{"provider": "anthropic", "limits": [{
+						"window": {"id": "5h"}, "status": status, "amount": {"usedFraction": used}
+					}]}]
+				}))
+				.unwrap(),
+			);
+			app.session.settings.usage_remaining = remaining;
+			for style in ["stack", "bar", "ring", "text"] {
+				app.session.settings.widgets[0].style = Some(style.to_owned());
+				sync(&mut app);
+				let slot = slot_at(&app, 0).unwrap();
+				let text = app.ui.text_content(slot);
+				// The hidden sizing row also contains "100%".
+				assert!(text.replace("100%", "").contains(reading), "{style}: {text}");
+				let title = app.ui.attr(slot, "title").unwrap().text().unwrap();
+				assert!(title.contains(&format!("5h: {label}")), "{style}: {title}");
+				if status == "exhausted" {
+					let level = app.ui.attr(slot, "data-level").unwrap().text();
+					assert_eq!(level.as_deref(), Some("bad"), "{style}: {text}");
+				}
+			}
+		}
+	}
+
+	#[test]
+	fn a_usage_card_follows_the_remaining_setting_while_open() {
+		let mut app = app(&["usage:anthropic"]);
+		let now = stencil_time::clock::now();
+		app.widgets.feeds.fixture(now);
+		sync(&mut app);
+		assert!(cards::open(&mut app, "usage:anthropic"));
+		app.render();
+		let pcts = |app: &Tern| -> Vec<String> {
+			app.ui
+				.query_all(".wgc-usage-wp")
+				.unwrap()
+				.into_iter()
+				.map(|node| app.ui.text_content(node))
+				.collect()
+		};
+		assert!(pcts(&app).iter().any(|p| p == "81%"), "{:?}", pcts(&app));
+		app.session.settings.usage_remaining = true;
+		sync(&mut app);
+		assert!(pcts(&app).iter().any(|p| p == "19%"), "{:?}", pcts(&app));
+	}
+
+	#[test]
 	fn a_newer_usage_report_patches_the_drawn_meters_in_place() {
 		let mut app = app(&["usage:anthropic"]);
 		let now = stencil_time::clock::now();

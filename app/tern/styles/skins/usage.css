@@ -135,7 +135,7 @@
 		transition: clip-path 0.4s spring(400ms, 0);
 	}
 	/* an account's mark, riding the bar by transform (no layout): a
-	   pool-wide box whose right end draws the mark, slid left by the unspent
+	   pool-wide box whose right end draws the mark at the displayed
 	   share (--v, 0–1) */
 	.wg-usage-tick {
 		position: absolute;
