@@ -1413,6 +1413,20 @@ impl Transcript {
 		}
 	}
 
+	/// How often the open session's conversation was compacted.
+	pub fn compacted(&self) -> usize {
+		let done = |loc: &&Loc| {
+			let (Some(Entry::Turn(turn)), Slot::Block(block)) =
+				(self.items.get(loc.entry).map(|item| &item.entry), &loc.slot)
+			else {
+				return false;
+			};
+			loc.entry >= self.session_start
+				&& matches!(turn.blocks.get(*block), Some(Block::Compaction(c)) if c.status == CompactionStatus::Done)
+		};
+		self.compactions.values().filter(done).count()
+	}
+
 	/// The user folded (`collapsed`) or unfolded the tool node `key`.
 	pub fn toggle(&mut self, key: &str, collapsed: bool) {
 		self.folds.overrides.insert(key.to_owned(), collapsed);

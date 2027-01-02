@@ -13,6 +13,12 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Added
+
+#### omp & agent chats
+
+- The context meter in agent chats shows how often the conversation was compacted (`1M ×2`), as in omp chats
+
 ## 1.1.0
 
 ### Added

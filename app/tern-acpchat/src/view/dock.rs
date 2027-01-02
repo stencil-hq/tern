@@ -6,7 +6,7 @@
 //! Roles match omp's so
 //! Tern's composer styles apply.
 
-use std::path::PathBuf;
+use std::{fmt::Write as _, path::PathBuf};
 
 use serde_json::Value;
 use stencil_acp::{
@@ -451,6 +451,19 @@ fn composer(cx: &Dock<'_>) -> Node<Msg> {
 	if let Some((used, size)) = cx.context.filter(|(_, size)| *size > 0) {
 		let share = used as f64 / size as f64;
 		let percent = (share * 100.0).round();
+		let mut title = stencil_i18n::tr!(
+			"view_dock.context_used",
+			percent = percent,
+			used = compact(used),
+			total = compact(size)
+		);
+		// How often it was compacted follows its size, as omp's does.
+		let mut total = vec![ui::span(compact(size))];
+		let compacted = cx.transcript.compacted();
+		if compacted > 0 {
+			total.push(ui::span(format!(" ×{compacted}")).style("dim"));
+			let _ = write!(title, "\n{} ×{compacted}", stencil_i18n::tr!("view_transcript.compacted"));
+		}
 		col = col.child(
 			ui::meter()
 				.key("context")
@@ -458,17 +471,9 @@ fn composer(cx: &Dock<'_>) -> Node<Msg> {
 				.style("bar")
 				.prop("value", share)
 				.label(format!("{percent}%"))
-				.total(compact(size))
+				.total(total)
 				.prop("thresholds", serde_json::json!({"warn": 0.6, "bad": 0.85}))
-				.prop(
-					"title",
-					stencil_i18n::tr!(
-						"view_dock.context_used",
-						percent = percent,
-						used = compact(used),
-						total = compact(size)
-					),
-				),
+				.prop("title", title),
 		);
 	}
 	let attachments = cx.composer.attachments();
@@ -862,7 +867,7 @@ mod tests {
 			model: "Model",
 			effort: None,
 			mode: None,
-			context: None,
+			context: Some((325_000, 1_048_576)),
 			cost: None,
 			ghost: "",
 			folded: false,
@@ -882,6 +887,38 @@ mod tests {
 			"rawInput": {"command": command, "description": format!("Run {command}"),
 				"run_in_background": background},
 			"_meta": {"claudeCode": {"toolName": "Bash"}}})
+	}
+
+	#[test]
+	fn the_context_says_how_often_it_was_compacted() {
+		let mut t = Transcript::new();
+		let composer = Composer::new(crate::history::History::default());
+		let total = |t: &Transcript| {
+			let nodes = dock_nodes(t, &composer);
+			let meter = nodes
+				.iter()
+				.flat_map(|n| with_role(n, "omp.composer.context"))
+				.next();
+			meter.expect("the context").props()["total"].clone()
+		};
+		assert_eq!(total(&t), serde_json::json!([{"t": "1M"}]));
+		let compact = |t: &mut Transcript, id: &str, status: &str| {
+			let update = serde_json::json!({"sessionUpdate": "compaction_update",
+				"compactionId": id, "status": status});
+			apply(t, update, 2_000);
+		};
+		t.submit("/compact", 0, 1_000);
+		for (id, status) in [("one", "completed"), ("two", "failed"), ("three", "completed")] {
+			compact(&mut t, id, status);
+		}
+		assert_eq!(total(&t), serde_json::json!([{"t": "1M"}, {"t": " ×2", "s": "dim"}]));
+		// A fresh session below the kept entries: nothing of it was compacted
+		// yet.
+		t.start_session(t.items().len());
+		assert_eq!(total(&t), serde_json::json!([{"t": "1M"}]));
+		t.submit("go on", 0, 3_000);
+		compact(&mut t, "four", "completed");
+		assert_eq!(total(&t), serde_json::json!([{"t": "1M"}, {"t": " ×1", "s": "dim"}]));
 	}
 
 	#[test]
