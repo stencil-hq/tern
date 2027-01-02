@@ -49,6 +49,7 @@ impl Transcript {
 				error:   None,
 				started: now,
 				took:    None,
+				tokens:  (0, 0),
 			};
 			let at = self.with_turn(now, |turn, index| {
 				end_thinking(turn, now);

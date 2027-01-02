@@ -601,7 +601,15 @@ fn compaction(transcript: &Transcript, c: &Compaction, cx: &Context<'_>) -> Node
 				.style("muted")
 		},
 		CompactionStatus::Done => {
-			Span::new(stencil_i18n::tr!("view_transcript.compacted").into_owned()).style("muted")
+			let label = match c.tokens {
+				(0, _) | (_, 0) => stencil_i18n::tr!("view_transcript.compacted").into_owned(),
+				(before, after) => stencil_i18n::tr!(
+					"view_transcript.compacted_tokens",
+					before = compact(before),
+					after = compact(after)
+				),
+			};
+			Span::new(label).style("muted")
 		},
 		CompactionStatus::Failed => {
 			Span::new(stencil_i18n::tr!("view_transcript.compaction_failed").into_owned())

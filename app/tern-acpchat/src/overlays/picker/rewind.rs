@@ -6,11 +6,14 @@ use super::{Pick, Picker, Row};
 use crate::{model::Entry, transcript::Transcript};
 
 impl Picker {
+	/// The overlay key of the picker of a prompt to rewind to.
+	pub const REWIND: &str = "rewind";
+
 	/// Lists every prompt, newest first.
 	pub fn rewind(transcript: &Transcript) -> Option<Self> {
 		let zone = TimeZone::system();
 		let mut picker = Self::new(
-			"rewind",
+			Self::REWIND,
 			stencil_i18n::tr!("overlays_picker.title_rewind").into_owned(),
 			"history",
 			"overlays_picker.noun_prompts",

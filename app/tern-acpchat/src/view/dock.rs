@@ -301,6 +301,24 @@ fn counters(agents: Option<usize>, job: Option<&crate::model::Tool>, jobs: usize
 		.into()
 }
 
+/// The newest line of `output` that says something, without its colors. What a
+/// progress bar drew last is a line of its own.
+fn newest(output: &str) -> Option<String> {
+	output
+		.rsplit(['\n', '\r'])
+		.map(|line| {
+			let bare = stencil_notebook::ansi::strip(line);
+			let words = bare
+				.split(|c: char| c.is_whitespace() || c.is_control())
+				.filter(|word| !word.is_empty());
+			let mut line = words.collect::<Vec<_>>().join(" ");
+			line.truncate(line.floor_char_boundary(240));
+			line
+		})
+		.find(|line| !line.is_empty())
+}
+
+/// A running command: what it is for, the newest line it printed, its clock.
 fn job_row(tool: &crate::model::Tool, now: u64, hook: bool) -> Node<Msg> {
 	let mut row = ui::row()
 		.key(super::tools::key(&tool.id))
@@ -326,6 +344,13 @@ fn job_row(tool: &crate::model::Tool, now: u64, hook: bool) -> Node<Msg> {
 				.truncate("end")
 				.wrap("none"),
 		)
+		.children(tool.streamed_output().and_then(newest).map(|line| {
+			ui::text(line)
+				.key("tail")
+				.role("omp.hud.job.tail")
+				.truncate("end")
+				.wrap("none")
+		}))
 		.child(
 			ui::elapsed()
 				.key("time")
@@ -811,6 +836,16 @@ mod tests {
 	/// A five-hour limit with `status` and `utilization`.
 	fn limit(status: LimitStatus, utilization: Option<f64>) -> RateLimit {
 		RateLimit { status, window: Some("five_hour".into()), utilization, resets_at: None }
+	}
+
+	#[test]
+	fn a_running_command_shows_the_newest_line_it_printed() {
+		assert_eq!(newest("fold 1\r\nfold 2\r\n\r\n").as_deref(), Some("fold 2"));
+		assert_eq!(
+			newest("\u{1b}[32m10%\u{1b}[0m\r\u{1b}[32m20%\u{1b}[0m\r").as_deref(),
+			Some("20%")
+		);
+		assert_eq!(newest(" \r\n"), None);
 	}
 
 	#[test]

@@ -4,6 +4,29 @@
 use super::*;
 
 impl Transcript {
+	/// Show a piece of the command log, including the final read after a
+	/// status-only completion. Once there is a result it takes precedence.
+	#[cfg(any(target_os = "macos", target_os = "linux", windows))]
+	pub(crate) fn printed(&mut self, id: &str, text: &str) -> bool {
+		let show = self.tool(id).is_some_and(|tool| {
+			!tool.status.settled() || (tool.raw_output.is_none() && tool.content.is_empty())
+		});
+		if show {
+			use crate::agy::live::TAIL_BYTES;
+
+			let text = &text[text.ceil_char_boundary(text.len().saturating_sub(TAIL_BYTES))..];
+			self.with_tool(id, |tool| {
+				let output = tool.live_output.get_or_insert_default();
+				let excess = (output.len() + text.len()).saturating_sub(TAIL_BYTES);
+				if excess > 0 {
+					drop(output.drain(..output.ceil_char_boundary(excess)));
+				}
+				output.push_str(text);
+			});
+		}
+		show
+	}
+
 	/// Runs `f` on call `id`, bumping its entry's revision (and its
 	/// ancestors' entries').
 	pub(crate) fn with_tool<R>(&mut self, id: &str, f: impl FnOnce(&mut Tool) -> R) -> Option<R> {
@@ -163,6 +186,9 @@ impl Transcript {
 				if tool.status.settled() && tool.took.is_none() {
 					tool.took = Some(now.saturating_sub(tool.started));
 				}
+			}
+			if tool.status.settled() && (tool.raw_output.is_some() || !tool.content.is_empty()) {
+				tool.live_output = None;
 			}
 			merge_meta(tool, update.meta.as_ref());
 			tool.resolve();

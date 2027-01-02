@@ -10,7 +10,7 @@
 //! `stderr`, …), else Antigravity's `rawOutput {output, exit_code}`, else
 //! the result text.
 
-use std::path::Path;
+use std::{borrow::Cow, path::Path};
 
 use serde_json::Value;
 use stencil_acp::acp;
@@ -89,7 +89,7 @@ pub(super) fn bash(tool: &Tool, cx: &Cx<'_>) -> Card {
 	}
 	let run = run(tool, cx);
 	card.exit = run.exit;
-	let mut output = run.output.as_str();
+	let mut output = run.output.as_ref();
 	// Claude leads a failure's output with `Exit code N`; the foot says it.
 	if let Some(code) = run.exit.filter(|&c| c != 0)
 		&& let Some(rest) = output.strip_prefix(&format!("Exit code {code}"))
@@ -440,9 +440,9 @@ fn preview(text: &str) -> Node<Msg> {
 
 /// What a shell call printed, how it exited, whether it still runs, and
 /// whether its result is images instead (Claude's image output).
-struct Run {
+struct Run<'a> {
 	/// The output.
-	output:  String,
+	output:  Cow<'a, str>,
 	/// The exit code, once it exited.
 	exit:    Option<i32>,
 	/// Still running (the output follows its tail).
@@ -451,23 +451,23 @@ struct Run {
 	images:  bool,
 }
 
-/// The call's output: a client terminal's, else the `_meta` terminal
-/// channel's, else Claude's `stdout` / `stderr` (joined like its terminal
+/// The call's output: a client terminal's, else the streamed output,
+/// else Claude's `stdout` / `stderr` (joined like its terminal
 /// channel joins them), else Antigravity's ([`command_result`]), else the
 /// result text unless it failed (a failure's text is the error `node`
 /// shows).
-fn run(tool: &Tool, cx: &Cx<'_>) -> Run {
+fn run<'a>(tool: &'a Tool, cx: &Cx<'_>) -> Run<'a> {
 	let running = !tool.status.settled();
 	let client = tool.content.iter().find_map(|c| match c {
 		acp::ToolCallContent::Terminal(t) => (cx.terminal)(&t.terminal_id.0),
 		_ => None,
 	});
 	if let Some((output, exit, running)) = client {
-		return Run { output, exit, running, images: false };
+		return Run { output: output.into(), exit, running, images: false };
 	}
 	let exit = tool.term.as_ref().and_then(|t| t.exit);
-	if let Some(buf) = tool.term.as_ref().filter(|t| !t.output.is_empty()) {
-		return Run { output: buf.output.clone(), exit, running, images: false };
+	if let Some(output) = tool.streamed_output() {
+		return Run { output: output.into(), exit, running, images: false };
 	}
 	if let Some(response) = tool_response(tool) {
 		let part = |key: &str| {
@@ -482,19 +482,19 @@ fn run(tool: &Tool, cx: &Cx<'_>) -> Run {
 			.collect::<Vec<_>>()
 			.join("\n");
 		if !output.is_empty() {
-			return Run { output, exit, running, images: false };
+			return Run { output: output.into(), exit, running, images: false };
 		}
 	}
 	if !tool.images.is_empty() {
-		return Run { output: String::new(), exit, running, images: true };
+		return Run { output: "".into(), exit, running, images: true };
 	}
 	if let Some((output, exit)) = command_result(tool) {
-		return Run { output: output.to_owned(), exit, running, images: false };
+		return Run { output: output.into(), exit, running, images: false };
 	}
 	let output = if tool.term.is_none() && tool.status != ToolStatus::Error {
-		output_text(tool).unwrap_or_default()
+		output_text(tool).unwrap_or_default().into()
 	} else {
-		String::new()
+		"".into()
 	};
 	Run { output, exit, running, images: false }
 }

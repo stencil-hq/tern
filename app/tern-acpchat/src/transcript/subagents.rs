@@ -4,14 +4,13 @@
 use std::{
 	iter,
 	ops::{Deref, Range},
+	path::PathBuf,
 };
 
-use super::*;
-use crate::agy;
+use flume::{Receiver, TryRecvError};
 
-/// About how many bytes of pictures [`Transcript::show_pictures`] reads at a
-/// time. Most subagents looked at less in all, some at over 30 MB.
-const PICTURES_AT_ONCE: usize = 2 << 20;
+use super::*;
+use crate::agy::{self, PICTURES_AT_ONCE};
 
 /// Local logs have their own tools. Native sessions share their tools and
 /// message payloads with the parent card and only index the event order.
@@ -54,8 +53,12 @@ impl Log {
 pub struct LocalLog {
 	transcript: Transcript,
 	deliveries: Vec<Delivery>,
+	unread:     Vec<(String, PathBuf)>,
+	reading:    Option<Receiver<agy::PictureBatch>>,
 	/// Invalidates the view for messages after the last entry.
 	tail_rev:   u64,
+	/// When it ended, once it did.
+	ended:      Option<u64>,
 }
 
 #[derive(Debug)]
@@ -76,7 +79,17 @@ impl Deref for LocalLog {
 }
 
 impl LocalLog {
-	fn step(&mut self, step: agy::Step, parent: &str, child: &str) {
+	fn step(&mut self, mut step: agy::Step, parent: &str, child: &str) {
+		if let agy::Step::Generic { step_index, pictures, .. } = &mut step
+			&& !pictures.is_empty()
+		{
+			let id = format!("agy:{step_index}");
+			self.unread.extend(
+				std::mem::take(pictures)
+					.into_iter()
+					.map(|path| (id.clone(), path)),
+			);
+		}
 		let Some((index, call, text)) = step.delivered(parent) else {
 			let last_delivery = self.deliveries.last().map(|d| (d.entry, d.block));
 			self
@@ -114,6 +127,25 @@ impl LocalLog {
 		} else {
 			self.tail_rev += 1;
 		}
+	}
+
+	fn drain_pictures(&mut self) -> bool {
+		let batch = match self.reading.as_ref().map(Receiver::try_recv) {
+			Some(Ok(batch)) => batch,
+			Some(Err(TryRecvError::Disconnected)) => {
+				self.reading = None;
+				return false;
+			},
+			None | Some(Err(TryRecvError::Empty)) => return false,
+		};
+		self.reading = None;
+		// New paths may have arrived while the earlier batch was read.
+		let mut remaining = batch.remaining;
+		remaining.append(&mut self.unread);
+		self.unread = remaining;
+		let more = !self.unread.is_empty() || !batch.ready.is_empty();
+		self.transcript.pictures.extend(batch.ready);
+		more
 	}
 }
 
@@ -598,6 +630,7 @@ impl Transcript {
 		} else {
 			update.status
 		};
+		log.ended = status.settled().then_some(now);
 		if status.settled() {
 			for item in &mut log.transcript.items {
 				if let Entry::Turn(turn) = &mut item.entry {
@@ -622,6 +655,25 @@ impl Transcript {
 			tool.took = status.settled().then(|| now.saturating_sub(tool.started));
 			tool.said = report.unwrap_or_default();
 		});
+	}
+
+	/// Has the cards of Antigravity's subagents run from their launches to
+	/// their ends. A subagent can be seen to be over before agy's log said when
+	/// it was launched.
+	pub(super) fn time_agents(&mut self) {
+		let ends: Vec<(String, Option<u64>)> = self
+			.agents
+			.iter()
+			.filter_map(|agent| match &agent.log {
+				Log::Local(log) => Some((agent.call.clone(), log.ended)),
+				Log::Native(_) => None,
+			})
+			.collect();
+		for (call, end) in ends {
+			self.with_tool(&call, |tool| {
+				tool.took = end.map(|end| end.saturating_sub(tool.started));
+			});
+		}
 	}
 
 	/// The card of the Antigravity subagent that made call `id`.
@@ -702,34 +754,90 @@ impl Transcript {
 		Some(&mut self.agents.iter_mut().find(|a| a.call == call)?.log)
 	}
 
-	/// Uploads some of the pictures the subagent launched by `call` looked at,
-	/// the latest first, for its transcript on screen; whether more are left.
-	pub(crate) fn show_pictures(
+	/// Takes a completed image batch for the visible child's next frame.
+	pub(crate) fn drain_child_pictures(&mut self, call: &str) -> bool {
+		match self.observed_mut(call) {
+			Some(Log::Local(log)) => log.drain_pictures(),
+			_ => false,
+		}
+	}
+
+	/// Uploads the visible child's prepared images and asks its observer for
+	/// the next batch once there is nothing ready.
+	pub(crate) fn show_child_pictures(
 		&mut self,
 		call: &str,
+		observer: Option<&agy::Observer>,
 		blob: &mut dyn FnMut(Vec<u8>, &str) -> Option<String>,
 	) -> bool {
-		let Some(Log::Local(log)) = self.observed_mut(call) else {
+		let Some(Agent { id, log: Log::Local(log), .. }) =
+			self.agents.iter_mut().find(|agent| agent.call == call)
+		else {
 			return false;
 		};
-		let log = &mut log.transcript;
+		let more = log.transcript.show_pictures(blob);
+		if !more
+			&& log.reading.is_none()
+			&& !log.unread.is_empty()
+			&& let Some(observer) = observer
+		{
+			log.reading = observer.load_pictures(id, std::mem::take(&mut log.unread));
+		}
+		more
+	}
+
+	/// The reads of pictures that a replay from Antigravity only mentions,
+	/// oldest first: each call and the path it read.
+	pub(crate) fn mentioned_pictures(&self) -> Vec<(String, String)> {
+		let blocks = self.items.iter().flat_map(|item| match &item.entry {
+			Entry::Turn(turn) => turn.blocks.as_slice(),
+			_ => &[],
+		});
+		blocks
+			.filter_map(|block| match block {
+				Block::Tool(tool) if mentions_picture(tool) => {
+					let path = tool.raw_input.as_ref()?.get("Path")?.as_str()?;
+					Some((tool.id.clone(), path.to_owned()))
+				},
+				_ => None,
+			})
+			.collect()
+	}
+
+	/// Uploads some of [`Self::pictures`], the latest first; whether more are
+	/// left.
+	pub(crate) fn show_pictures(
+		&mut self,
+		blob: &mut dyn FnMut(Vec<u8>, &str) -> Option<String>,
+	) -> bool {
 		let mut read = 0;
 		while read < PICTURES_AT_ONCE
-			&& let Some((tool, path)) = log.pictures.pop()
+			&& let Some((tool, image)) = self.pictures.pop()
 		{
-			let Some((bytes, mime)) = local_image(&path) else {
-				continue;
-			};
-			// One that Tern doesn't draw took as long to read.
-			read += bytes.len();
-			if drawable(&bytes, mime)
-				&& let Some(id) = blob(bytes, mime)
+			// A new chat or a rewind dropped its call.
+			read += image.bytes.len() as u64;
+			if self.tool(&tool).is_some()
+				&& let Some(id) = blob(image.bytes, image.mime)
 			{
 				// In place of the text saying that agy looked at it.
-				log.with_tool(&tool, |tool| tool.images.insert(0, (0, id)));
+				self.with_tool(&tool, |tool| tool.images.insert(0, (0, id)));
 			}
 		}
-		!log.pictures.is_empty()
+		while read < PICTURES_AT_ONCE
+			&& let Some((entry, image)) = self.asked.pop()
+		{
+			read += image.bytes.len() as u64;
+			let Some(Item { entry: Entry::User(user), rev, .. }) =
+				self.items.iter_mut().find(|item| item.id == entry)
+			else {
+				continue;
+			};
+			if let Some(id) = blob(image.bytes, image.mime) {
+				user.blobs.insert(0, id);
+				*rev += 1;
+			}
+		}
+		!(self.pictures.is_empty() && self.asked.is_empty())
 	}
 
 	/// Stop observing when switching to a different session without a replay.

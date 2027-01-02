@@ -365,9 +365,9 @@ fn result<'a>(
 	}
 	parts.retain(|part| !part.trim().is_empty());
 	if parts.is_empty()
-		&& let Some(term) = tool.term.as_ref().filter(|term| !term.output.is_empty())
+		&& let Some(output) = tool.streamed_output()
 	{
-		return Cow::Borrowed(&term.output);
+		return Cow::Borrowed(output);
 	}
 	if parts.is_empty()
 		&& let Some(output) = tool.raw_output.as_ref().filter(|output| !output.is_null())

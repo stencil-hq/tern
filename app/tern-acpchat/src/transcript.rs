@@ -94,7 +94,7 @@ use std::{
 	collections::{HashMap, HashSet},
 	fmt::Write as _,
 	io::Read as _,
-	path::{Path, PathBuf},
+	path::Path,
 	time::{SystemTime, UNIX_EPOCH},
 };
 
@@ -556,9 +556,13 @@ pub struct Transcript {
 	codex_archive: bool,
 	/// Session-level state the updates carry.
 	pub session:   Session,
-	/// The pictures this Antigravity subagent's calls looked at, by call, until
-	/// its transcript opens ([`Transcript::show_pictures`]).
-	pub pictures:  Vec<(String, PathBuf)>,
+	/// The pictures Antigravity's calls looked at, by call, until they show
+	/// ([`Transcript::show_pictures`]): a subagent's, and those of a reopened
+	/// chat.
+	pub pictures:  crate::agy::Pictures,
+	/// The pictures that went with a reopened Antigravity chat's prompts, by
+	/// entry id, until they show.
+	asked:         Vec<(u64, crate::agy::Picture)>,
 }
 
 impl Transcript {
@@ -2129,11 +2133,11 @@ fn shown(content: Vec<acp::ToolCallContent>) -> Vec<acp::ToolCallContent> {
 }
 
 /// The largest local image a `resource_link` uploads.
-const LINKED_IMAGE_MAX: u64 = 20 << 20;
+pub(crate) const LINKED_IMAGE_MAX: u64 = 20 << 20;
 
 /// How Antigravity's `read_file` answers for an image: the model sees it, the
 /// client only gets `Showing binary file of type image/png (…)`.
-const LOOKED_AT_IMAGE: &str = "Showing binary file of type image/";
+pub const LOOKED_AT_IMAGE: &str = "Showing binary file of type image/";
 
 /// The largest SVG Tern draws (`docs/src/elements/data.md`).
 const DRAWN_SVG_MAX: usize = 256 << 10;
@@ -2173,13 +2177,25 @@ fn upload(
 					}),
 				acp::ContentBlock::ResourceLink(link) => {
 					let path = link.uri.strip_prefix("file://").unwrap_or(&link.uri);
-					local_image(Path::new(path)).and_then(|(bytes, mime)| blob(bytes, mime))
+					local_image(Path::new(path), LINKED_IMAGE_MAX)
+						.and_then(|(bytes, mime)| blob(bytes, mime))
 				},
 				_ => None,
 			}?;
 			Some((i, id))
 		})
 		.collect()
+}
+
+/// Whether Antigravity's result for `tool` only says that it looked at a
+/// picture.
+fn mentions_picture(tool: &Tool) -> bool {
+	let Some(acp::ToolCallContent::Content(content)) = tool.content.first() else {
+		return false;
+	};
+	tool.image(0).is_none()
+		&& matches!(&content.content, acp::ContentBlock::Text(text)
+			if text.text.starts_with(LOOKED_AT_IMAGE))
 }
 
 /// The image file a live `read` call read, by its first location, else its
@@ -2201,33 +2217,35 @@ fn read_image(tool: &Tool, live: bool) -> Option<&Path> {
 	image_mime(path).is_some().then_some(path)
 }
 
-/// The image file at `path` (by [`image_mime`]) and its MIME type, up to
-/// [`LINKED_IMAGE_MAX`].
-fn local_image(path: &Path) -> Option<(Vec<u8>, &'static str)> {
+/// Read an image up to `max` bytes, even if it grows after the size check.
+pub(crate) fn local_image(path: &Path, max: u64) -> Option<(Vec<u8>, &'static str)> {
 	let mime = image_mime(path)?;
-	let size = std::fs::metadata(path).ok()?.len();
-	if size > LINKED_IMAGE_MAX {
-		tracing::warn!(path = %path.display(), size, "local image too large");
+	let file = std::fs::File::open(path).ok()?;
+	let meta = file.metadata().ok()?;
+	let size = meta.len();
+	if !meta.is_file() || size > max {
+		if size > LINKED_IMAGE_MAX {
+			tracing::warn!(path = %path.display(), size, "local image too large");
+		}
 		return None;
 	}
-	match std::fs::read(path) {
-		Ok(bytes) => Some((bytes, mime)),
-		Err(err) => {
-			tracing::warn!(path = %path.display(), %err, "local image unreadable");
-			None
-		},
+	let mut bytes = Vec::with_capacity(size as usize);
+	if let Err(err) = file.take(max + 1).read_to_end(&mut bytes) {
+		tracing::warn!(path = %path.display(), %err, "local image unreadable");
+		return None;
 	}
+	(bytes.len() as u64 <= max).then_some((bytes, mime))
 }
 
 /// The image file at `path`, if Tern draws it ([`local_image`],
 /// [`drawable`]).
 fn drawn_image(path: &Path) -> Option<(Vec<u8>, &'static str)> {
-	local_image(path).filter(|(bytes, mime)| drawable(bytes, mime))
+	local_image(path, LINKED_IMAGE_MAX).filter(|(bytes, mime)| drawable(bytes, mime))
 }
 
 /// Whether Tern draws `bytes` of type `mime`: a raster image it can shrink
 /// ([`Format::shrinks`]), or an SVG of at most [`DRAWN_SVG_MAX`] bytes.
-fn drawable(bytes: &[u8], mime: &str) -> bool {
+pub(crate) fn drawable(bytes: &[u8], mime: &str) -> bool {
 	if mime == FileType::Svg.mime() {
 		return bytes.len() <= DRAWN_SVG_MAX;
 	}

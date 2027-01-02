@@ -576,6 +576,7 @@ impl App {
 		ui.raw(osc::IDLE);
 		if answered {
 			self.refresh_agy(false);
+			self.agy_turn_ended();
 		}
 		if self.sign_in.owed {
 			match self.sign_in.offer.take() {
