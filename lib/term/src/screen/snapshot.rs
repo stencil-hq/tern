@@ -681,7 +681,7 @@ fn grid_code<'a>(lines: impl IntoIterator<Item = &'a Line>) -> Vec<u8> {
 
 /// The most cells a snapshot's grid may have (about 100 MB of them). A few
 /// bytes can describe a grid of any size; no real screen comes near this.
-const MAX_GRID_CELLS: usize = 1 << 22;
+pub const MAX_GRID_CELLS: usize = 1 << 22;
 
 /// `cols` and `rows` as a snapshot gives them, when a screen can be that
 /// large.

@@ -18,7 +18,7 @@ use std::{cell::RefCell, rc::Rc, slice};
 
 use stencil_kit::Theme;
 use stencil_math::Size;
-use stencil_term::{Corrupt, Screen};
+use stencil_term::{Corrupt, MAX_GRID_CELLS, Screen};
 use stencil_ui::{Document, EditCommand, InputEvent, Plugin, Preferences, Sheet, Tag, sheet};
 use stencil_window::{Doc, Event, Host, Wake};
 
@@ -34,6 +34,14 @@ const SHEET: Sheet = sheet!("tern-player.css", "../styles/player.css");
 /// size before it fits again: the cell snaps to device pixels at each
 /// scale, so the natural size moves a little with the zoom itself.
 const DRIFT: f32 = 0.03;
+
+/// Clamps `(cols, rows)` to at least `1×1` and at most [`MAX_GRID_CELLS`]
+/// total cells, matching [`Screen::restore`].
+fn clamp_grid(cols: u16, rows: u16) -> (u16, u16) {
+	let cols = cols.max(1);
+	let max_rows = (MAX_GRID_CELLS / usize::from(cols)).clamp(1, usize::from(u16::MAX)) as u16;
+	(cols, rows.clamp(1, max_rows))
+}
 
 /// What the page asked for, in order.
 enum Command {
@@ -77,7 +85,8 @@ impl Handle {
 
 	/// Replaces the screen with a blank `cols`×`rows` one.
 	pub fn clear(&self, cols: u16, rows: u16) {
-		self.show(Screen::with_config(cols.max(1), rows.max(1), pane::config()));
+		let (cols, rows) = clamp_grid(cols, rows);
+		self.show(Screen::with_config(cols, rows, pane::config()));
 	}
 
 	/// Feeds output the program wrote `at` ms into the recording.
@@ -88,7 +97,7 @@ impl Handle {
 
 	/// The pane resized to `cols`×`rows`.
 	pub fn resize(&self, cols: u16, rows: u16) {
-		let (cols, rows) = (cols.max(1), rows.max(1));
+		let (cols, rows) = clamp_grid(cols, rows);
 		self.0.borrow_mut().size = (cols, rows);
 		self.push(Command::Resize(cols, rows));
 	}
@@ -220,7 +229,7 @@ impl Player {
 		ui.add_class(stage, "tp-stage");
 		let body = ui.body();
 		ui.append(body, stage);
-		let (cols, rows) = (cols.max(1), rows.max(1));
+		let (cols, rows) = clamp_grid(cols, rows);
 		let screen = Screen::with_config(cols, rows, pane::config());
 		let pane = Pane::mount(&mut ui, stage, screen, dark);
 		let shared = Rc::new(RefCell::new(Shared {
@@ -414,5 +423,40 @@ impl Doc for Player {
 
 	fn preferences(&mut self, system: Preferences) -> Preferences {
 		Preferences { dark: self.dark, ..system }
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+
+	#[test]
+	fn clamp_grid_bounds_dimensions_and_total_cells() {
+		assert_eq!(clamp_grid(0, 0), (1, 1));
+		assert_eq!(clamp_grid(80, 24), (80, 24));
+		assert_eq!(clamp_grid(1200, 51), (1200, 51));
+		assert_eq!(clamp_grid(2048, 2048), (2048, 2048));
+		assert_eq!(clamp_grid(2048, 2049), (2048, 2048));
+		let (cols, rows) = clamp_grid(u16::MAX, u16::MAX);
+		assert_eq!((cols, rows), (u16::MAX, 64));
+		assert!(usize::from(cols) * usize::from(rows) <= MAX_GRID_CELLS);
+	}
+
+	#[test]
+	fn player_and_handle_clamp_oversized_grids() {
+		let (mut player, handle) = Player::new(u16::MAX, u16::MAX, true, 1.0);
+		assert_eq!(player.pane.cols_rows(), (u16::MAX, 64));
+
+		handle.clear(u16::MAX, u16::MAX);
+		player.tick(0.0);
+		assert_eq!(player.pane.cols_rows(), (u16::MAX, 64));
+
+		handle.resize(1200, 51);
+		player.tick(0.0);
+		assert_eq!(player.pane.cols_rows(), (1200, 51));
+
+		handle.resize(u16::MAX, u16::MAX);
+		player.tick(0.0);
+		assert_eq!(player.pane.cols_rows(), (u16::MAX, 64));
 	}
 }
