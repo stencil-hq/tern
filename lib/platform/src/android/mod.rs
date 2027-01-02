@@ -111,8 +111,8 @@ use parking_lot::Mutex;
 use stencil_os::device::property;
 
 use crate::{
-	App, AppPhase, DSize, DVec2, DialogResult, Event, PowerEvent, Vec2, WindowOptions,
-	conventions::Press, menu::Entry,
+	App, AppPhase, DSize, DVec2, Event, PowerEvent, Vec2, WindowOptions, conventions::Press,
+	menu::Entry,
 };
 
 /// Whether Android runs in its emulator, by the name of the Vulkan driver.
@@ -1079,8 +1079,7 @@ impl Looper {
 
 	/// Answers the system pickers' requests with what was picked.
 	fn picked(&mut self) {
-		while let Some((id, blobs)) = self.state.picker.next() {
-			let result = DialogResult::Open { files: Vec::new(), blobs };
+		while let Some((id, result)) = self.state.picker.next() {
 			self.dispatch(Event::Dialog { id, result });
 		}
 	}

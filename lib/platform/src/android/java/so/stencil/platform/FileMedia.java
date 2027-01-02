@@ -56,6 +56,11 @@ final class FileMedia {
         return ClipDescription.compareMimeTypes(type, FileMediaCatalog.IMAGE);
     }
 
+    /** Whether an incoming Android declaration offers a video. */
+    static boolean video(String type) {
+        return ClipDescription.compareMimeTypes(type, FileMediaCatalog.VIDEO);
+    }
+
     /** Use a provider's declaration first; a wildcard intent is not a file type. */
     static String offered(String provider, String intent) {
         return provider != null || intent == null || intent.endsWith("/*") ? provider : intent;

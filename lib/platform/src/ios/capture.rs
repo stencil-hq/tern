@@ -109,7 +109,7 @@ impl CaptureDelegate {
 		let target = Arc::clone(&self.ivars().target);
 		CAMERAS.with_borrow_mut(|cameras| cameras.retain(|c| c.ivars().id != id));
 		let Some(image) = image else {
-			photos::dispatch(id, target, Vec::new());
+			photos::dispatch(id, target, Vec::new(), Vec::new());
 			return;
 		};
 		let shot = Shot(image);
@@ -127,7 +127,7 @@ impl CaptureDelegate {
 				})
 				.into_iter()
 				.collect();
-			photos::dispatch(id, target, blobs);
+			photos::dispatch(id, target, Vec::new(), blobs);
 		});
 	}
 }

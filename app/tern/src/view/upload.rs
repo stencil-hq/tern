@@ -8,7 +8,7 @@
 //! go where the files were dropped or pasted: typed or attached in the
 //! pane ([`super::files::drag::paths_text`]), or as Carly's file
 //! attachments. A file a picker handed over whole, with no path here
-//! (Android's documents), goes the same way ([`start_blobs`]). Pictures made
+//! (Android's documents), goes the same way ([`start_picked`]). Pictures made
 //! here for an agent on any host, this one too, are put there without a
 //! word ([`pictures`]). A host
 //! whose Tern predates [`wire::PUT`] takes none ([`client`]). Files moved
@@ -201,10 +201,18 @@ pub fn start(app: &mut Tern, host: HostId, files: Vec<PathBuf>, target: Target) 
 	begin(app, host, files.into_iter().map(Local::Path).collect(), target);
 }
 
-/// [`start`] for files a picker handed over whole (`blobs`: their names
-/// and bytes), which have no path on this machine.
-pub fn start_blobs(app: &mut Tern, host: HostId, blobs: Vec<Blob>, target: Target) {
-	begin(app, host, blobs.into_iter().map(Local::Blob).collect(), target);
+/// [`start`] for what a picker answered: `blobs` it handed over whole
+/// (their names and bytes), which have no path on this machine, then
+/// `files`.
+pub fn start_picked(
+	app: &mut Tern,
+	host: HostId,
+	files: Vec<PathBuf>,
+	blobs: Vec<Blob>,
+	target: Target,
+) {
+	let blobs = blobs.into_iter().map(Local::Blob);
+	begin(app, host, blobs.chain(files.into_iter().map(Local::Path)).collect(), target);
 }
 
 /// Has `make` draw pictures on a worker thread, puts them on host `host` and
@@ -273,7 +281,7 @@ fn settle(app: &mut Tern, ticket: u64, placed: Placed) {
 	}
 }
 
-/// Copies `files` to remote host `host` ([`start`], [`start_blobs`]).
+/// Copies `files` to remote host `host` ([`start`], [`start_picked`]).
 fn begin(app: &mut Tern, host: HostId, files: Vec<Local>, target: Target) {
 	if files.is_empty() {
 		return;

@@ -11,7 +11,7 @@ use stencil_i18n::tr;
 #[cfg(target_os = "android")]
 use stencil_kit::{ToastLevel, prefs::actions};
 #[cfg(target_os = "android")]
-use stencil_ui::{Blob, Document, NodeId, Tag, ui};
+use stencil_ui::{Document, NodeId, Tag, ui};
 #[cfg(target_os = "android")]
 use stencil_window::system::{DialogResult, OpenDialog, PickSource};
 #[cfg(target_os = "android")]
@@ -77,21 +77,27 @@ fn pick(app: &mut Tern) {
 /// says which were added, and why any could not be.
 #[cfg(target_os = "android")]
 fn picked(app: &mut Tern, result: &DialogResult) {
-	let DialogResult::Open { blobs, .. } = result else {
+	let DialogResult::Open { files, blobs } = result else {
 		return;
 	};
-	let Some(folder) = fonts_folder().filter(|_| !blobs.is_empty()) else {
+	let Some(folder) = fonts_folder().filter(|_| !files.is_empty() || !blobs.is_empty()) else {
 		return;
 	};
+	let copies = files
+		.iter()
+		.map(|path| (super::super::upload::name_of(path), add_file(&folder, path)));
+	let whole = blobs
+		.iter()
+		.map(|blob| (blob.name.clone(), add(&folder, &blob.name, &blob.bytes)));
 	let mut added = Vec::new();
-	for blob in blobs {
-		match add(&folder, blob) {
+	for (picked, result) in copies.chain(whole) {
+		match result {
 			Ok(name) => added.push(name),
 			Err(why) => {
 				stencil_kit::toast_level(
 					&mut app.ui,
 					ToastLevel::Error,
-					&tr!("prefs.appearance.couldn_t_add_font", name = blob.name.as_str()),
+					&tr!("prefs.appearance.couldn_t_add_font", name = picked.as_str()),
 					&why,
 				);
 				touch::haptic(app, Haptic::Error);
@@ -112,16 +118,38 @@ fn picked(app: &mut Tern, result: &DialogResult) {
 	super::refresh(app);
 }
 
-/// Writes `blob` into `folder` under [`file_name`]; returns that name.
+/// Copies the file at `path` into `folder` as [`add`] does, reading no more
+/// than its header of one that is no font.
+///
+/// # Errors
+/// [`add`]'s, or the file could not be read.
+#[cfg(target_os = "android")]
+fn add_file(folder: &Path, path: &Path) -> Result<String, String> {
+	use std::io::Read as _;
+	let mut head = Vec::new();
+	std::fs::File::open(path)
+		.and_then(|file| file.take(4).read_to_end(&mut head))
+		.map_err(|error| error.to_string())?;
+	let picked = super::super::upload::name_of(path);
+	let name =
+		file_name(&picked, &head).ok_or_else(|| tr!("prefs.appearance.not_a_font").into_owned())?;
+	std::fs::create_dir_all(folder)
+		.and_then(|()| std::fs::copy(path, folder.join(&name)))
+		.map_err(|error| error.to_string())?;
+	Ok(name)
+}
+
+/// Writes `bytes`, picked as `picked`, into `folder` under [`file_name`];
+/// returns that name.
 ///
 /// # Errors
 /// What the user reads: the file is no font, or it could not be written.
 #[cfg(target_os = "android")]
-fn add(folder: &Path, blob: &Blob) -> Result<String, String> {
-	let name = file_name(&blob.name, &blob.bytes)
-		.ok_or_else(|| tr!("prefs.appearance.not_a_font").into_owned())?;
+fn add(folder: &Path, picked: &str, bytes: &[u8]) -> Result<String, String> {
+	let name =
+		file_name(picked, bytes).ok_or_else(|| tr!("prefs.appearance.not_a_font").into_owned())?;
 	std::fs::create_dir_all(folder)
-		.and_then(|()| std::fs::write(folder.join(&name), &*blob.bytes))
+		.and_then(|()| std::fs::write(folder.join(&name), bytes))
 		.map_err(|error| error.to_string())?;
 	Ok(name)
 }

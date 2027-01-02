@@ -6,12 +6,13 @@
 //! sort by time (Tern's extension:
 //! tools/ios/extensions/shared/Inbox.swift). [`drain`] moves the complete
 //! shares into the app's temporary storage, `Received/<id>`, for the app to
-//! read and leave. A bundle that names no group has no inbox.
+//! read and leave; [`keep`] puts the videos picked there too. A bundle that
+//! names no group has no inbox.
 
 use std::{
 	ffi::OsString,
 	fs,
-	io::ErrorKind,
+	io::{self, ErrorKind},
 	path::{Path, PathBuf},
 	sync::LazyLock,
 	time::{Duration, SystemTime},
@@ -56,15 +57,42 @@ pub(super) fn drain() -> Vec<ShareData> {
 		return Vec::new();
 	}
 	ids.sort_unstable();
-	let received = PathBuf::from(NSTemporaryDirectory().to_string()).join("Received");
-	clear(&received);
-	if let Err(error) = fs::create_dir_all(&received) {
-		tracing::warn!(%error, "cannot make the directory of received shares");
-		return Vec::new();
-	}
+	let received = match received() {
+		Ok(received) => received,
+		Err(error) => {
+			tracing::warn!(%error, "cannot make the directory of received shares");
+			return Vec::new();
+		},
+	};
 	ids.into_iter()
 		.filter_map(|id| take(inbox, &received, id))
 		.collect()
+}
+
+/// Copies `file`, which the system lends for a moment, to
+/// `Received/<id>/<n>/<name>` (a clone, on the same volume) and returns
+/// where: item `n` of the pick `id`, cleared as the received shares are.
+///
+/// # Errors
+/// The copy can't be made.
+pub(super) fn keep(id: &str, n: usize, file: &Path) -> io::Result<PathBuf> {
+	let name = file
+		.file_name()
+		.ok_or_else(|| io::Error::from(ErrorKind::InvalidFilename))?;
+	let dir = received()?.join(id).join(n.to_string());
+	fs::create_dir_all(&dir)?;
+	let kept = dir.join(name);
+	fs::copy(file, &kept)?;
+	Ok(kept)
+}
+
+/// The directory of what the app received, made if needed and cleared of
+/// what is older than [`KEEP`].
+fn received() -> io::Result<PathBuf> {
+	let received = PathBuf::from(NSTemporaryDirectory().to_string()).join("Received");
+	clear(&received);
+	fs::create_dir_all(&received)?;
+	Ok(received)
 }
 
 /// Moves share `id` from `inbox` into `received`, returning what it holds;

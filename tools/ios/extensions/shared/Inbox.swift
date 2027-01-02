@@ -58,19 +58,21 @@ enum Inbox {
 	/// Which of the types an attachment registers (`registeredTypeIdentifiers`,
 	/// its best first) to load, and whether it is transcoded to JPEG: a kept
 	/// type when there is one (Photos offers public.jpeg beside public.heic),
-	/// else the first image type. Nil when it registers no image.
+	/// else the first image type, else the first video type, as it is. Nil
+	/// when it registers neither.
 	static func representation(of types: [String]) -> (type: UTType, transcode: Bool)? {
 		if let kept = kept.first(where: { types.contains($0.identifier) }) {
 			return (kept, false)
 		}
-		guard let image = types.lazy.compactMap(UTType.init).first(where: { $0.conforms(to: .image) }) else {
-			return nil
+		let known = types.compactMap { UTType($0) }
+		if let image = known.first(where: { $0.conforms(to: .image) }) {
+			return (image, true)
 		}
-		return (image, true)
+		return known.first { $0.conforms(to: .movie) }.map { ($0, false) }
 	}
 
 	/// What an attachment registering `types` is taken as when it has no
-	/// image: a link before its text. Nil for anything else (a file's own
+	/// image or video: a link before its text. Nil for anything else (a file's own
 	/// URL is no link).
 	static func words(of types: [String]) -> Words? {
 		let types = types.compactMap(UTType.init)
@@ -102,10 +104,10 @@ enum Inbox {
 
 	private static let links = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.link.rawValue)
 
-	/// The name an image of `type` is shown by: the provider's `suggested`
+	/// The name an image or video of `type` is shown by: the provider's `suggested`
 	/// name without the extension of a known type (IMG_0001.HEIC sent as
 	/// JPEG is IMG_0001.jpeg), made safe for one path component, with
-	/// `type`'s extension; "Image" when nothing is left.
+	/// `type`'s extension; "Image" or "Video" when nothing is left.
 	static func name(suggested: String?, type: UTType) -> String {
 		var base = (suggested ?? "")
 			.replacingOccurrences(of: "/", with: "-")
@@ -118,10 +120,11 @@ enum Inbox {
 			base.trimmingCharacters(in: .whitespacesAndNewlines.union(.controlCharacters))
 				.drop(while: { $0 == "." })
 				.prefix(100))
+		let video = type.conforms(to: .movie)
 		if base.isEmpty {
-			base = "Image"
+			base = video ? "Video" : "Image"
 		}
-		return base + "." + (type.preferredFilenameExtension ?? "jpeg")
+		return base + "." + (type.preferredFilenameExtension ?? (video ? "mov" : "jpeg"))
 	}
 
 	/// `names` with each one taken before (ignoring case) numbered: a second

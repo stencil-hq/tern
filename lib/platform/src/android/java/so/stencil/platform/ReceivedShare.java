@@ -12,8 +12,9 @@ import java.util.Locale;
 import java.util.Set;
 
 /**
- * Where the images other apps share with this one are copied, and what each copy
- * is named: a directory per share under the cache's {@link #DIR}, named by the
+ * Where the images and videos other apps share with this one, and the videos picked
+ * in it, are copied, and what each copy is named: a directory per share (or pick)
+ * under the cache's {@link #DIR}, named by the
  * time it was made so shares sort by age. Plain Java, so the host JVM tests it
  * (tools/android/test-input.sh).
  */

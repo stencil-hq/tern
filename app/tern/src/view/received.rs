@@ -27,6 +27,7 @@
 //! [`SHARE_URL`], which asks for nothing more ([`open_url`]): what it shares
 //! arrives as its own event.
 
+use stencil_filetype::{Class, FileType};
 use stencil_i18n::tr;
 use stencil_kit::{
 	DialogHandle, Listbox, ListboxAction, ListboxHandle, ListboxQuery, ListboxReveal, ListboxRow,
@@ -344,7 +345,16 @@ fn subject(share: &ShareData) -> String {
 			text.lines().next().unwrap_or_default().to_owned()
 		},
 		[one] => super::upload::name_of(one),
-		files => tr!("stage.received.pictures", count = files.len()),
+		files
+			if files
+				.iter()
+				.all(|f| FileType::from_path(f).is_some_and(|kind| kind.class() == Class::Image)) =>
+		{
+			tr!("stage.received.pictures", count = files.len())
+		},
+		files => {
+			tr!("files_carly.files_ops.count_plural_one_item_other_items", count = files.len())
+		},
 	}
 }
 

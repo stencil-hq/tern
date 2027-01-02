@@ -10,11 +10,13 @@
 //! (`nativePicked`); the native loop answers the dialog with it as blobs. A
 //! photo of a type programs don't read (HEIC) comes re-encoded as JPEG, the
 //! camera's picture as a JPEG with its pixels upright, and documents as
-//! they are. One request is open at a time: opening another answers the
-//! one still open with nothing.
+//! they are. Only pictures come whole: anything else may not fit in memory
+//! and comes as the path of a copy in the app's cache. One request is open at a
+//! time: opening another answers the one still open with nothing.
 
 use std::{
 	ffi::c_void,
+	path::PathBuf,
 	sync::{Arc, OnceLock},
 };
 
@@ -29,11 +31,11 @@ use jni::{
 use stencil_filetype::clipboard::{PICTURE_HEAD, sniff_picture};
 
 use super::ime::on_ui_thread;
-use crate::{Blob, DialogId, OpenDialog, PickSource};
+use crate::{Blob, DialogId, DialogResult, OpenDialog, PickSource};
 
 /// Java callbacks only enqueue what was picked; the native loop delivers it.
 struct Bridge {
-	picked: flume::Sender<(DialogId, Vec<Blob>)>,
+	picked: flume::Sender<(DialogId, DialogResult)>,
 	wake:   AndroidAppWaker,
 }
 
@@ -41,7 +43,7 @@ static BRIDGE: OnceLock<Bridge> = OnceLock::new();
 
 /// What the system pickers answered with, by request.
 pub(super) struct Picker {
-	receiver: flume::Receiver<(DialogId, Vec<Blob>)>,
+	receiver: flume::Receiver<(DialogId, DialogResult)>,
 }
 
 impl Picker {
@@ -61,7 +63,7 @@ impl Picker {
 				env.register_native_methods(class, &[
 					NativeMethod::from_raw_parts(
 						jni_str!("nativePicked"),
-						jni_str!("(J[Ljava/lang/String;[Ljava/lang/String;[[B)V"),
+						jni_str!("(J[Ljava/lang/String;[Ljava/lang/String;[[B[Ljava/lang/String;)V"),
 						native_picked as *mut c_void,
 					),
 					NativeMethod::from_raw_parts(
@@ -83,7 +85,7 @@ impl Picker {
 	}
 
 	/// The next request answered, with what was picked (nothing: canceled).
-	pub fn next(&self) -> Option<(DialogId, Vec<Blob>)> {
+	pub fn next(&self) -> Option<(DialogId, DialogResult)> {
 		self.receiver.try_recv().ok()
 	}
 }
@@ -176,7 +178,8 @@ extern "system" fn native_picture_type<'local>(
 
 /// Called only by StencilActivity.nativePicked, on the thread that read
 /// what was picked (the UI thread when that is nothing): request `id`'s
-/// items, each its name, MIME type and bytes (empty arrays: canceled).
+/// items, each its name, MIME type and bytes, or its copy's path (empty
+/// arrays: canceled).
 /// `EnvUnowned` catches Rust panics before they could unwind through the JVM.
 extern "system" fn native_picked<'local>(
 	mut env: EnvUnowned<'local>,
@@ -185,6 +188,7 @@ extern "system" fn native_picked<'local>(
 	names: JObjectArray<'local, JString<'local>>,
 	mimes: JObjectArray<'local, JString<'local>>,
 	data: JObjectArray<'local, JByteArray<'local>>,
+	paths: JObjectArray<'local, JString<'local>>,
 ) {
 	env.with_env(|env| -> jni::errors::Result<()> {
 		let Some(bridge) = BRIDGE.get() else {
@@ -201,9 +205,21 @@ extern "system" fn native_picked<'local>(
 			let bytes = env.convert_byte_array(&bytes)?;
 			blobs.push(Blob { name, mime, bytes: Arc::from(bytes) });
 		}
+		let count = paths.len(env)?;
+		let mut files = Vec::with_capacity(count);
+		for at in 0..count {
+			let path = paths.get_element(env, at)?;
+			files.push(PathBuf::from(path.mutf8_chars(env)?.to_str().into_owned()));
+		}
 		let id = DialogId(u64::try_from(id).unwrap_or_default());
-		tracing::debug!(id = id.0, chosen = blobs.len(), "system picker answered");
-		if bridge.picked.send((id, blobs)).is_ok() {
+		tracing::debug!(
+			id = id.0,
+			blobs = blobs.len(),
+			files = files.len(),
+			"system picker answered"
+		);
+		let result = DialogResult::Open { files, blobs };
+		if bridge.picked.send((id, result)).is_ok() {
 			bridge.wake.wake();
 		}
 		Ok(())

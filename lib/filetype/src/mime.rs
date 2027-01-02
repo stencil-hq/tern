@@ -156,5 +156,6 @@ wire_types! {
 	TEXT_X_RUST = "text/x-rust";
 	TEXT_X_SOURCE = "text/x-source";
 	TEXT_YAML = "text/yaml";
+	VIDEO_ANY = "video/*";
 	VIDEO_MP4 = "video/mp4";
 }

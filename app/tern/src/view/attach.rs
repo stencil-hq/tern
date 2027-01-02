@@ -3,15 +3,16 @@
 //!
 //! Its menu ([`menu`]) offers the photo library, the camera and the file
 //! picker ([`PickSource`]; elsewhere than iOS and Android each is the file
-//! picker). A picture goes to the pane's program as a pasted image
+//! picker). A picture picked alone goes to the pane's program as a pasted image
 //! ([`Tern::paste_into`] with the picture alone as a flavor): a program
 //! that reads pastes itself (mode 5522, as omp does) attaches it to the
 //! prompt, wherever it runs, as it would a screenshot pasted on its own
-//! machine. Any other file goes as a dropped one does: copied to the
-//! pane's host first when that is another machine ([`super::upload`]), then
-//! pasted by its path, which omp attaches. Once a picker is gone the prompt
-//! has the keys again, to type on or to send. The composer offers the +
-//! only to a program that reads pastes ([`super::surface::attaches`]).
+//! machine. Any other file, and several items together, go as dropped ones do:
+//! copied to the pane's host first when that is another machine
+//! ([`super::upload`]), then pasted by its path, which omp attaches. Once a
+//! picker is gone the prompt has the keys again, to type on or to send. The
+//! composer offers the + only to a program that reads pastes
+//! ([`super::surface::attaches`]).
 //!
 //! While no key row rides the keyboard (Settings › Keyboard › Show key row)
 //! the menu also has the two keys a chat needs and a phone's keyboard
@@ -20,9 +21,13 @@
 //! A browser's own chooser already offers the three: on the web client
 //! the + opens it at once, for pictures.
 
+use std::path::PathBuf;
 #[cfg(native)]
-use std::{fs::File, io::Read as _, path::Path};
-use std::{io, path::PathBuf};
+use std::{
+	fs::File,
+	io::{self, Read as _},
+	path::Path,
+};
 
 #[cfg(native)]
 use stencil_filetype::clipboard::PICTURE_HEAD;
@@ -148,9 +153,6 @@ fn pick(app: &mut Tern, pane: u64, source: PickSource) {
 		});
 }
 
-/// Reading one picked item: its type and bytes when it is a picture.
-type PictureRead<'a> = io::Result<Option<(&'a str, Vec<u8>)>>;
-
 /// The picker's answer, attached to pane `pane`'s prompt ([`attach`]).
 fn picked(app: &mut Tern, pane: u64, source: PickSource, result: &DialogResult) {
 	if let DialogResult::Open { files: paths, blobs } = result {
@@ -169,61 +171,57 @@ pub fn shared(app: &mut Tern, pane: u64, paths: &[PathBuf], caption: Option<&str
 	}
 }
 
-/// A photo selection is an ordered series of pastes, not alternative
-/// clipboard flavors of one image. A file selection stays a single drop.
+/// Attaches what was picked to pane `pane`'s prompt. A program may read one
+/// paste at a time and lose another that comes meanwhile (omp does), so
+/// several items go as one drop; the web client, whose files can't be
+/// copied to the host, pastes each picture.
 fn attach(app: &mut Tern, pane: u64, source: PickSource, paths: &[PathBuf], blobs: &[Blob]) {
-	if paths.is_empty() && blobs.is_empty() {
-		return;
-	}
-	if source == PickSource::Files && paths.len() + blobs.len() > 1 {
+	if cfg!(native) && paths.len() + blobs.len() > 1 {
 		return files(app, pane, paths, blobs);
 	}
-	let mut attached = false;
-	let mut paste = |name: &str, picture: PictureRead<'_>| match picture {
-		Ok(Some((mime, bytes))) => {
-			tracing::debug!(pane, mime, bytes = bytes.len(), "picture attached");
-			app.paste_into(pane, "", vec![(String::from(mime), bytes)]);
-			attached = true;
-		},
-		Err(why) => failed(app, name, &why.to_string()),
-		Ok(None) if source != PickSource::Files => {
-			failed(app, name, &tr!("stage.attach.unsupported_picture"));
-		},
-		Ok(None) => files(app, pane, paths, blobs),
-	};
 	for blob in blobs {
-		let picture = sniff_picture(&blob.bytes).map(|kind| (kind.mime(), blob.bytes.to_vec()));
-		paste(&blob.name, Ok(picture));
+		match sniff_picture(&blob.bytes) {
+			Some(kind) => picture(app, pane, kind.mime(), blob.bytes.to_vec()),
+			None if source == PickSource::Files => files(app, pane, &[], blobs),
+			None => failed(app, &blob.name, &tr!("stage.attach.unsupported_picture")),
+		}
 	}
 	#[cfg(native)]
 	for path in paths {
-		paste(&super::upload::name_of(path), picture_at(path));
+		match picture_at(path) {
+			Ok(Some((mime, bytes))) => picture(app, pane, mime, bytes),
+			Ok(None) => files(app, pane, paths, &[]),
+			Err(why) => failed(app, &super::upload::name_of(path), &why.to_string()),
+		}
 	}
-	if attached {
-		super::touch::haptic(app, Haptic::Success);
-	}
+}
+
+/// Pastes a picture's `bytes` into pane `pane`'s prompt.
+fn picture(app: &mut Tern, pane: u64, mime: &str, bytes: Vec<u8>) {
+	tracing::debug!(pane, mime, bytes = bytes.len(), "picture attached");
+	app.paste_into(pane, "", vec![(String::from(mime), bytes)]);
+	super::touch::haptic(app, Haptic::Success);
 }
 
 /// Hands the chosen files to pane `pane` as a drop does: those with a path
 /// here through the pane's paste ([`super::window::paste_files`], which
-/// copies them to another machine's pane first), those a picker handed
-/// over whole (Android's documents) copied to the pane's host and pasted
-/// by their paths there.
+/// copies them to another machine's pane first); with some a picker handed
+/// over whole (pictures, Android's documents), all copied to the pane's
+/// host at once and pasted by their paths there.
 #[cfg(native)]
 fn files(app: &mut Tern, pane: u64, paths: &[PathBuf], blobs: &[Blob]) {
+	let host = hosts::host_of(pane);
+	if let Some(first) = blobs.first() {
+		if !hosts::on_this_machine(host) {
+			let target = super::upload::Target::Pane { pane, paste: true };
+			super::upload::start_picked(app, host, paths.to_vec(), blobs.to_vec(), target);
+			return;
+		}
+		failed(app, &first.name, &tr!("stage.attach.it_has_no_path_on_this_machine"));
+	}
 	if !paths.is_empty() {
 		super::window::paste_files(app, pane, paths.to_vec());
 	}
-	let Some(first) = blobs.first() else {
-		return;
-	};
-	let host = hosts::host_of(pane);
-	if hosts::on_this_machine(host) {
-		failed(app, &first.name, &tr!("stage.attach.it_has_no_path_on_this_machine"));
-		return;
-	}
-	let target = super::upload::Target::Pane { pane, paste: true };
-	super::upload::start_blobs(app, host, blobs.to_vec(), target);
 }
 
 /// The web client attaches pictures alone: a browser's files have no path,
@@ -272,9 +270,17 @@ fn picture_at(path: &Path) -> io::Result<Option<(&'static str, Vec<u8>)>> {
 mod tests {
 	use super::picture_at;
 	#[cfg(desktop)]
-	use super::{Tern, shared};
+	use super::{Blob, PathBuf, PickSource, Tern, attach, shared};
 	#[cfg(desktop)]
-	use crate::{session::Session, settings::Settings};
+	use crate::{
+		daemon::{
+			client::{Welcome, recording},
+			identity::Identity,
+			wire::{self, Reply, Request},
+		},
+		session::Session,
+		settings::Settings,
+	};
 
 	/// What a program's link was handed.
 	#[cfg(desktop)]
@@ -300,9 +306,10 @@ mod tests {
 		}
 	}
 
-	/// A window whose focused pane's program turned `modes` on.
+	/// Has pane `pane` show a program that turned `modes` on, and tells what
+	/// it is sent.
 	#[cfg(desktop)]
-	fn program(modes: &[u8]) -> (Tern, u64, flume::Receiver<Sent>) {
+	fn run(app: &mut Tern, pane: u64, modes: &[u8]) -> flume::Receiver<Sent> {
 		struct Heard(flume::Sender<Sent>);
 		impl stencil_term::Link for Heard {
 			fn write(&mut self, bytes: &[u8]) {
@@ -323,15 +330,104 @@ mod tests {
 			fn clear(&mut self) {}
 		}
 
-		let settings = Settings { shell: String::from("/bin/sh"), ..Settings::default() };
-		let mut app = Tern::new(Session::new(settings, std::env::temp_dir(), true));
-		let pane = app.session.focus_id().expect("a pane");
 		let mut screen = stencil_term::Screen::new(80, 24);
 		screen.feed(modes);
 		let (tx, rx) = flume::unbounded();
 		let term = stencil_term::Terminal::remote(screen, Heard(tx), &stencil_term::Inbox::new());
 		app.session.pane_mut(pane).expect("the pane").term = Some(term);
+		rx
+	}
+
+	/// A window whose focused pane's program turned `modes` on.
+	#[cfg(desktop)]
+	fn program(modes: &[u8]) -> (Tern, u64, flume::Receiver<Sent>) {
+		let settings = Settings { shell: String::from("/bin/sh"), ..Settings::default() };
+		let mut app = Tern::new(Session::new(settings, std::env::temp_dir(), true));
+		let pane = app.session.focus_id().expect("a pane");
+		let rx = run(&mut app, pane, modes);
 		(app, pane, rx)
+	}
+
+	/// A program that reads one paste at a time (omp) loses one that comes
+	/// while it reads another: what is picked together is one paste, of the
+	/// copies' paths on the pane's host, and a picture picked alone its bytes.
+	#[cfg(desktop)]
+	#[test]
+	fn items_picked_together_are_one_paste_and_a_picture_alone_its_bytes() {
+		let (dir, shot) = picture();
+		let clips = ["one.mp4", "two.mov"].map(|name| {
+			let path = dir.path().join(name);
+			std::fs::write(&path, name).unwrap();
+			path
+		});
+		let photo = Blob {
+			name:  String::from("photo.png"),
+			mime:  String::from("image/png"),
+			bytes: std::fs::read(shot).unwrap().into(),
+		};
+
+		let (client, asked) = recording(wire::VERSION, None);
+		let mut app = Tern::new(Session::new(Settings::default(), std::env::temp_dir(), true));
+		app.session.set_wake(stencil_thread::Wake::Noop);
+		let welcome = Welcome {
+			ids:      1,
+			layout:   None,
+			identity: Identity::local(),
+			conn:     1,
+			build:    None,
+			version:  wire::VERSION,
+			plugins:  None,
+			window:   Some(String::new()),
+		};
+		app.session
+			.attach_client("me@desk", client.clone(), welcome)
+			.expect("attaches");
+		let pane = app.session.focus_id().expect("its pane");
+		let rx = run(&mut app, pane, b"\x1b[?5522h");
+
+		attach(&mut app, pane, PickSource::Photos, &[], &[photo.clone()]);
+		assert_eq!(rx.drain().collect::<Vec<_>>(), [Sent::png()]);
+
+		attach(&mut app, pane, PickSource::Photos, &clips, &[photo]);
+		assert!(rx.is_empty(), "nothing is pasted before the copies are there");
+		// The host, answering the upload's worker.
+		let mut copied: Vec<PathBuf> = Vec::new();
+		let end = std::time::Instant::now() + std::time::Duration::from_secs(20);
+		let pasted = loop {
+			let requests = std::mem::take(&mut *asked.lock());
+			for request in requests {
+				match request {
+					Request::ListDir { id, .. } => client.replay(Reply::Dir {
+						id,
+						root: String::from("/host"),
+						entries: Vec::new(),
+						done: true,
+						error: None,
+					}),
+					Request::Put { id, path, .. } => {
+						copied.push(path.into());
+						client.replay(Reply::Put { id });
+					},
+					_ => {},
+				}
+			}
+			super::super::upload::poll(&mut app);
+			if let Ok(sent) = rx.try_recv() {
+				break sent;
+			}
+			assert!(std::time::Instant::now() < end, "never pasted; copied {copied:?}");
+			std::thread::sleep(std::time::Duration::from_millis(2));
+		};
+		let Sent::Pasted(text, flavors) = pasted else {
+			panic!("typed {pasted:?}");
+		};
+		assert!(flavors.is_empty());
+		assert_eq!(copied.len(), 3);
+		let at = ["photo.png", "one.mp4", "two.mov"].map(|name| text.find(name).expect(name));
+		assert!(at.is_sorted(), "in the order they go: {text}");
+		assert_eq!(text.matches("/host/").count(), 3, "each by its copy's path: {text}");
+		super::super::upload::poll(&mut app);
+		assert!(rx.is_empty(), "one paste");
 	}
 
 	/// A picture's file, in the folder returned with it.

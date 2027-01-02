@@ -98,6 +98,7 @@ versions (`src/changelog.rs`).
 
 - **Select text in chats**: hold a word in a message to select and copy it
 - **Share to Tern**: send links and text from other apps to an agent chat
+- Attach videos from + › Photo Library, or share them to Tern from Photos and other apps
 - **Report from the phone**: send feedback with a screenshot, or a recording of a slowdown
 - Web pages open inside Tern on Android
 - On Android, your keyboard can correct, suggest and swipe words in agents' terminal prompts (Settings › Keyboard)
@@ -238,6 +239,7 @@ versions (`src/changelog.rs`).
 
 - The keyboard could close as you scrolled a chat, or not open in a browser block
 - Photo Library, Take Photo and Choose Files could do nothing in a chat's **+** menu (iPhone and iPad)
+- Several photos picked at once could fail to attach to omp's prompt
 - Korean typed with Samsung Keyboard after a space or symbol could go in twice
 - Reopening Tern could lose the session you left and reorder the others
 - Icons and text could disappear on Qualcomm Adreno GPUs

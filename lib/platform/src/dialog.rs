@@ -58,13 +58,15 @@ pub enum Pick {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum PickSource {
 	/// The file picker. iOS copies the chosen files and answers with their
-	/// paths; Android answers with their contents as [`Blob`]s.
+	/// paths; Android does the same but for pictures, which it answers with
+	/// as [`Blob`]s.
 	#[default]
 	Files,
 	/// The photo library, where the device has one: iOS's Photos picker and
 	/// Android's photo picker answer with the chosen pictures as [`Blob`]s
-	/// (JPEG or PNG; a HEIC photo comes as JPEG). Elsewhere the file picker,
-	/// `filters` naming the image types.
+	/// (JPEG or PNG; a HEIC photo comes as JPEG) and with the paths of
+	/// copies of the chosen videos. Elsewhere the file picker, `filters`
+	/// naming the image types.
 	Photos,
 	/// The camera, where the device has one: iOS's and Android's camera
 	/// take one picture and answer with it as a JPEG [`Blob`], upright

@@ -482,7 +482,7 @@ impl Host {
 	/// canceled); filters and hidden files do not apply. Asked to pick from
 	/// the photo library or the camera ([`PickSource`](crate::PickSource)),
 	/// it shows the Photos picker or the camera instead, answering with
-	/// the pictures' contents as blobs.
+	/// the pictures' contents as blobs and the videos' copies as files.
 	pub fn open_dialog(&mut self, dialog: &OpenDialog) -> DialogId {
 		dialog::open(&self.view, &self.controller, dialog)
 	}

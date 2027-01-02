@@ -492,6 +492,13 @@ func picked(_ types: [String]) -> String? {
 }
 check(picked(["public.heic", "public.jpeg"]) == "public.jpeg", "a photo offered as HEIC and JPEG is taken as JPEG")
 check(picked(["public.jpeg", "public.png"]) == "public.png", "PNG is preferred to JPEG")
+check(picked(["com.apple.quicktime-movie"]) == "com.apple.quicktime-movie", "a video is taken as it is")
+check(
+	picked(["com.apple.quicktime-movie", "public.jpeg"]) == "public.jpeg",
+	"a Live Photo that offers its video is taken as its picture")
+check(
+	picked(["com.apple.quicktime-movie", "public.heic"]) == "public.heic → jpeg",
+	"a Live Photo offered as HEIC is taken as its picture")
 check(picked(["com.compuserve.gif"]) == "com.compuserve.gif", "a GIF is kept")
 check(picked(["org.webmproject.webp"]) == "org.webmproject.webp", "a WebP is kept")
 check(picked(["public.heic"]) == "public.heic → jpeg", "a HEIC alone is transcoded")
@@ -529,6 +536,9 @@ check(Inbox.name(suggested: "IMG_0001.HEIC", type: .jpeg) == "IMG_0001.jpeg", "a
 check(Inbox.name(suggested: "Screenshot", type: .png) == "Screenshot.png", "a name without an extension gets one")
 check(Inbox.name(suggested: "trip.summer", type: .jpeg) == "trip.summer.jpeg", "an unknown extension is part of the name")
 check(Inbox.name(suggested: nil, type: .gif) == "Image.gif", "an image without a name is \"Image\"")
+check(Inbox.name(suggested: "IMG_0002.MOV", type: .quickTimeMovie) == "IMG_0002.mov", "a video keeps its name")
+check(Inbox.name(suggested: nil, type: .mpeg4Movie) == "Video.mp4", "a video without a name is \"Video\"")
+check(Inbox.name(suggested: "clip", type: .movie) == "clip.mov", "a video of no certain type is a .mov")
 check(Inbox.name(suggested: " ../a/b:c ", type: .png) == "-a-b-c.png", "a name is one path component, not hidden")
 check(Inbox.name(suggested: "..", type: .png) == "Image.png", "a name of dots is \"Image\"")
 check(Inbox.name(suggested: String(repeating: "x", count: 300), type: .png).count == 104, "a long name is cut")

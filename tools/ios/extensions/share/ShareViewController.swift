@@ -1,5 +1,5 @@
 // TernShare.appex, the Share Extension that puts Tern in the share sheet for
-// images, web links and text. It writes what is shared into the app group's
+// images, videos, web links and text. It writes what is shared into the app group's
 // inbox (shared/Inbox.swift) and opens tern://share, which brings Tern
 // forward; as Tern becomes active it takes the share from the inbox and asks
 // which chat it goes to.
@@ -16,7 +16,7 @@ import os
 final class ShareViewController: UIViewController {
 	private static let log = Logger(
 		subsystem: Bundle.main.bundleIdentifier ?? "so.stencil.tern.TernShare", category: "share")
-	/// The most images, and the most links and texts, one share takes, as
+	/// The most images and videos, and the most links and texts, one share takes, as
 	/// Info.plist's activation rule.
 	private static let limit = 10
 
@@ -82,7 +82,7 @@ final class ShareViewController: UIViewController {
 			}
 			.prefix(Self.limit)
 		guard !images.isEmpty || !notes.isEmpty else {
-			Self.log.error("the share has no image, link or text")
+			Self.log.error("the share has no image, video, link or text")
 			return fail("There is nothing here Tern can take.")
 		}
 		guard let group = Bundle.main.object(forInfoDictionaryKey: "StencilAppGroup") as? String,
@@ -161,7 +161,7 @@ final class ShareViewController: UIViewController {
 		}
 	}
 
-	/// Stores `provider`'s image as image `index` of `share`; `done` hears
+	/// Stores `provider`'s image or video as item `index` of `share`; `done` hears
 	/// whether it was.
 	private func load(
 		_ provider: NSItemProvider, as index: Int, into share: Inbox.Share, done: @escaping (Bool) -> Void
@@ -173,6 +173,12 @@ final class ShareViewController: UIViewController {
 		provider.loadFileRepresentation(forTypeIdentifier: type.identifier) { file, _ in
 			if let file {
 				return done(Self.store(file as NSURL, provider: provider, type: type, transcode: transcode, as: index, into: share))
+			}
+			// loadItem may hand over a whole video, past the memory an
+			// extension gets.
+			guard type.conforms(to: .image) else {
+				Self.log.error("a video came without a file")
+				return done(false)
 			}
 			// Some providers register only an object (Markup's edited
 			// screenshot: a UIImage), which loadItem hands over.

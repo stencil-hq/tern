@@ -10,6 +10,7 @@ fn main() -> io::Result<()> {
 	writeln!(out, "package so.stencil.platform;\nfinal class FileMediaCatalog {{")?;
 	for (key, value) in [
 		("IMAGE", mime::IMAGE_ANY),
+		("VIDEO", mime::VIDEO_ANY),
 		("JPEG", mime::IMAGE_JPEG),
 		("TEXT", mime::TEXT_PLAIN),
 		("BINARY", mime::APPLICATION_OCTET_STREAM),
