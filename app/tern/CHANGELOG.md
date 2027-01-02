@@ -13,6 +13,12 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Changed
+
+#### iOS & Android
+
+- H.264 videos on Android can use hardware decoding on Qualcomm and MediaTek devices that previously fell back to software
+
 ## 1.1.0
 
 ### Added
