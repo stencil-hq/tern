@@ -219,6 +219,12 @@ pub enum Event {
 	/// Unlike Escape, this is app navigation, not a key for a focused program.
 	/// Returning false lets the host offer its usual dismissal fallback.
 	Back,
+	/// A button press or repeat on Android (return false to leave it to
+	/// the system), or an observed output volume change on iOS.
+	Volume {
+		/// Volume Up rather than Volume Down.
+		up: bool,
+	},
 	/// The menu bar left the key press the app held for it
 	/// (`Host::hold_key`, macOS): delivered right after that press's
 	/// [`Event::Key`], for the app to act on it.

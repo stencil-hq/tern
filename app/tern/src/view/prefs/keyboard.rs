@@ -16,8 +16,7 @@
 //! `keybinds` entry (`keymap::bind`, `unbind`, `reset`) in effect at once;
 //! "Restore all defaults" drops them all, back to the preset's.
 //!
-//! Under the phone shell the page is the key row and the input method
-//! alone: a phone has no keys to bind.
+//! On phones the page covers the volume buttons, key row and input method.
 
 use std::{
 	borrow::Cow,
@@ -217,6 +216,7 @@ pub fn build(doc: &mut Document, prefs: kit::Prefs, model: &mut TernPrefsModel) 
 	// The web client draws no key row: a phone's browser lays its keyboard
 	// over the page's foot.
 	if model.phone_client && cfg!(native) {
+		volume_buttons(doc, prefs, model);
 		key_row(doc, prefs, model);
 	}
 	if model.phone {
@@ -598,6 +598,94 @@ fn quick_terminal(doc: &mut Document, prefs: kit::Prefs, model: &mut TernPrefsMo
 		|s| s.quick_autohide,
 		|s, v| s.quick_autohide = v,
 	);
+}
+
+/// Volume changes on iOS are not necessarily button presses. Only offer
+/// navigation there, even when a settings file came from Android.
+fn volume_buttons(doc: &mut Document, prefs: kit::Prefs, model: &mut TernPrefsModel) {
+	use crate::view::extrakeys::volume_binding;
+
+	let sec = section(doc, prefs, &tr!("prefs.keyboard.volume_buttons"));
+	if cfg!(target_os = "ios") {
+		switch(
+			doc,
+			prefs,
+			model,
+			sec,
+			&tr!("prefs.keyboard.volume_navigation"),
+			&tr!("prefs.keyboard.volume_navigation_hint"),
+			|s| s.volume_navigation,
+			|s, v| s.volume_navigation = v,
+		);
+	} else {
+		switch(
+			doc,
+			prefs,
+			model,
+			sec,
+			&tr!("prefs.keyboard.volume_keys"),
+			&tr!("prefs.keyboard.volume_keys_hint"),
+			|s| s.volume_buttons,
+			|s, v| s.volume_buttons = v,
+		);
+	}
+	let choices = volume_choices(&model.settings);
+	let assignment = |doc: &mut Document,
+	                  label: &str,
+	                  get: kit::Get<Settings, String>,
+	                  set: kit::Set<Settings, String>| {
+		let current = get(&model.settings);
+		let shown = choices
+			.iter()
+			.find(|(name, _)| *name == current)
+			.map_or_else(|| tr!("prefs.pages.off").into_owned(), |(_, label)| label.clone());
+		super::databases::select_with(
+			doc,
+			prefs,
+			sec,
+			label,
+			"",
+			shown,
+			|m| volume_choices(&m.settings),
+			get,
+			set,
+		);
+	};
+	assignment(
+		doc,
+		&tr!("prefs.keyboard.volume_up"),
+		|s| volume_binding(&s.volume_up).to_owned(),
+		|s, v| s.volume_up = v,
+	);
+	assignment(
+		doc,
+		&tr!("prefs.keyboard.volume_down"),
+		|s| volume_binding(&s.volume_down).to_owned(),
+		|s, v| s.volume_down = v,
+	);
+}
+
+/// Resolve the list on opening so a newly added key is available immediately.
+fn volume_choices(settings: &Settings) -> Vec<(String, String)> {
+	let mut choices = vec![(String::new(), tr!("prefs.pages.off").into_owned())];
+	for &(name, _, label) in crate::view::extrakeys::NAVIGATION {
+		choices.push((name.to_owned(), label.to_owned()));
+	}
+	if !cfg!(target_os = "ios") {
+		// Keep an assignment even when its cap is removed from the row.
+		for name in ["escape", "tab", "shift+tab", "enter", "backspace", "ctrl+c", "ctrl+d"]
+			.into_iter()
+			.chain(settings.extra_keys.iter().map(String::as_str))
+			.chain([settings.volume_up.as_str(), settings.volume_down.as_str()])
+		{
+			if !choices.iter().any(|(v, _)| v == name)
+				&& let Ok(keys) = keymap::extra_key(settings, name)
+			{
+				choices.push((name.to_owned(), keymap::label(&keymap::caps(&keys))));
+			}
+		}
+	}
+	choices
 }
 
 /// Touch clients: where the row shows, then the built-in row in screen order,

@@ -31,5 +31,6 @@ xcrun --sdk macosx swiftc -O -wmo -module-name TernExtensionsTest -o "$work/exte
 	tools/ios/extensions/activity/ActivityScene.swift \
 	tools/ios/extensions/activity/WordCuts.swift \
 	tools/ios/extensions/notify/NotificationService.swift \
+	tools/ios/extensions/bridge/VolumeSteps.swift \
 	tools/ios/extensions/tests/main.swift
 "$work/extensions-test" tools/ios/extensions/tests/sealed-v1.json tools/ios/extensions/tests/activity-v1.json

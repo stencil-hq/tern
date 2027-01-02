@@ -829,6 +829,7 @@ const fn interactive(event: &Event) -> bool {
 			| Event::Pressure { .. }
 			| Event::Pencil { .. }
 			| Event::Back
+			| Event::Volume { .. }
 			| Event::Key { .. }
 			| Event::KeyUnclaimed
 			| Event::Text(_)
@@ -854,6 +855,7 @@ const fn echoed(event: &Event) -> bool {
 			| Event::PointerMove { pressed: true, .. }
 			| Event::Pencil { .. }
 			| Event::Back
+			| Event::Volume { .. }
 			| Event::Key { down: true, .. }
 			| Event::KeyUnclaimed
 			| Event::Text(_)

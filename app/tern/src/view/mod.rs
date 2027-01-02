@@ -248,6 +248,8 @@ pub mod transfer;
 pub mod update;
 #[cfg(native)]
 pub mod upload;
+#[cfg(target_os = "ios")]
+mod volume;
 pub mod vtabs;
 #[cfg(wasm)]
 mod web_download;
@@ -714,6 +716,9 @@ pub struct PhoneUi {
 	pub peek:        phone_peek::PhonePeek,
 	/// The software keyboard on a touch client: what raises it, its key row.
 	pub softkeys:    softkeys::SoftKeys,
+	/// Native volume observation belongs to the attached client.
+	#[cfg(target_os = "ios")]
+	volume:          volume::Navigation,
 }
 
 /// What only a desktop window runs: updates, managed tools, Send to

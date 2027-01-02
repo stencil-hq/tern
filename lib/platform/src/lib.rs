@@ -272,6 +272,10 @@ mod android_moves;
 #[cfg(all(test, not(target_os = "android")))]
 #[path = "android/refresh.rs"]
 mod android_refresh;
+// Ownership of Android volume button presses, tested everywhere.
+#[cfg(all(test, not(target_os = "android")))]
+#[path = "android/volume.rs"]
+mod android_volume;
 mod associations;
 #[cfg(feature = "audio")]
 pub mod audio;

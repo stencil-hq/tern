@@ -49,6 +49,7 @@ use stencil_ui::{
 
 use super::{
 	Tern,
+	extrakeys::Volume,
 	reactive::{self, Change, Phase, Reaction},
 };
 use crate::settings::ShowKeyRow;
@@ -283,7 +284,12 @@ pub fn unfocused_block(app: &Tern) -> Option<u64> {
 		return None;
 	}
 	let block = app.session.focused().filter(|p| p.plugin.is_some())?.id;
-	let covered = super::phone::greets(app)
+	(!covered(app, block)).then_some(block)
+}
+
+/// Whether something over the pane has the keys.
+fn covered(app: &Tern, block: u64) -> bool {
+	super::phone::greets(app)
 		|| super::phone::drawer_open(app)
 		|| super::phone_hosts::is_open(app)
 		|| super::files::phone::covers(app, block)
@@ -291,8 +297,40 @@ pub fn unfocused_block(app: &Tern) -> Option<u64> {
 		|| app.ui.layer_owns_keys()
 		|| app.ui.input_trap() >= InputTrap::OverStage
 		|| super::stage::overlay_holds_keys(app)
-		|| super::surface::web_focused(app);
-	(!covered).then_some(block)
+		|| super::surface::web_focused(app)
+}
+
+/// The focused terminal takes the buttons even with the key row hidden.
+/// A chat can keep that same input focused while editing its composer.
+fn volume_grid(app: &Tern, source: Volume) -> Option<(u64, NodeId)> {
+	if !source.enabled(app) || !app.session.window_focused {
+		return None;
+	}
+	let pane = app.session.focused()?;
+	let grid = app.stage.grid(&app.ui, pane.id)?;
+	(pane.term.is_some()
+		&& pane.plugin.is_none()
+		&& grid.focused(&app.ui)
+		&& !grid.at_surface_field()
+		&& app.ui.children(grid.cover()).is_empty()
+		&& !covered(app, pane.id)
+		&& (!chat(&app.ui, grid.root()) || super::extrakeys::full_screen(app)))
+	.then_some((pane.id, grid.root()))
+}
+
+/// Which pane's audio level changes the host should observe.
+#[cfg(any(target_os = "ios", test))]
+pub(super) fn volume_target(app: &Tern) -> Option<u64> {
+	volume_grid(app, Volume::HOST).map(|(id, _)| id)
+}
+
+/// Recheck at delivery so queued changes cannot type into a sheet.
+pub(super) fn volume(app: &mut Tern, up: bool) -> bool {
+	volume_from(app, Volume::HOST, up)
+}
+
+fn volume_from(app: &mut Tern, source: Volume, up: bool) -> bool {
+	volume_grid(app, source).is_some_and(|(_, root)| source.press(app, root, up))
 }
 
 /// Sends `press`, a hardware key the window left, to the program of the
@@ -1029,6 +1067,176 @@ mod tests {
 		app.render();
 		app.ui.blur();
 		assert_eq!(press(&mut app, Key::Char('j'), none), "", "a terminal needs focus");
+	}
+
+	#[cfg(native)]
+	fn volume_terminal() -> (Tern, std::sync::Arc<parking_lot::Mutex<Vec<u8>>>) {
+		use std::sync::Arc;
+
+		let mut app = Tern::new(Session::new(Settings::default(), PathBuf::from("/tmp"), true));
+		app.ui.set_viewport(390.0, 844.0, 1.0);
+		phone::Script::Phone(None).run(&mut app).expect("phone");
+		let id = app.session.focus_id().expect("a pane");
+		let sent = Arc::new(parking_lot::Mutex::new(Vec::new()));
+		app.session.pane_mut(id).expect("pane").term = Some(stencil_term::Terminal::remote(
+			stencil_term::Screen::new(80, 24),
+			Heard(Arc::clone(&sent)),
+			&stencil_term::Inbox::new(),
+		));
+		app.render();
+		let input = app.stage.grid(&app.ui, id).expect("grid").input();
+		app.ui.focus(input);
+		super::resume(&mut app, true);
+		app.render();
+		(app, sent)
+	}
+
+	#[test]
+	#[cfg(native)]
+	fn volume_buttons_need_opt_in_and_an_uncovered_terminal() {
+		let (mut app, sent) = volume_terminal();
+		let input = app.ui.focused().expect("terminal input");
+		assert!(!super::volume(&mut app, true));
+		app.session.settings.volume_buttons = true;
+		app.session.settings.volume_navigation = true;
+		assert_eq!(super::volume_target(&app), app.session.focus_id());
+		assert!(super::volume(&mut app, true));
+		assert!(super::volume(&mut app, false));
+		app.session.settings.show_key_row = crate::settings::ShowKeyRow::Never;
+		app.session.settings.volume_up = String::from("right");
+		app.session.settings.volume_down.clear();
+		assert!(super::volume(&mut app, true));
+		assert!(!super::volume(&mut app, false));
+		app.session.settings.volume_down = String::from("not-a-key");
+		assert!(!super::volume(&mut app, false));
+		app.session.settings.volume_down = String::from("ctrl+a");
+		assert!(super::volume_from(&mut app, super::Volume::Button, false));
+		assert_eq!(sent.lock().pop(), Some(1));
+		app.session.set_window_focused(false);
+		assert!(!super::volume(&mut app, true));
+		app.session.set_window_focused(true);
+		app.ui.blur();
+		assert!(!super::volume(&mut app, true));
+		app.ui.focus(input);
+		phone::open(&mut app);
+		assert!(!super::volume(&mut app, true));
+		assert_eq!(&*sent.lock(), b"\x1b[A\x1b[B\x1b[C");
+	}
+
+	#[test]
+	#[cfg(native)]
+	fn volume_changes_only_navigate_the_terminal_even_inside_a_key_sequence() {
+		use stencil_ui::{Key, KeyPress};
+
+		use super::{Volume::Level, volume_from, volume_grid};
+		use crate::{settings::Binding, view::keys};
+
+		let (mut app, sent) = volume_terminal();
+		app.session.settings.volume_buttons = true;
+		assert!(volume_grid(&app, Level).is_none(), "audio needs its own opt-in");
+		app.session.settings.volume_navigation = true;
+		app.session.settings.volume_up = "ctrl+a".into();
+		app.session.settings.volume_down.clear();
+		assert!(volume_grid(&app, Level).is_none(), "nothing to observe");
+		app.session.settings.volume_up = "up".into();
+		app.session.settings.volume_down = "ctrl+b>%".into();
+		assert!(!volume_from(&mut app, Level, false));
+		app.session.settings.volume_down = "down".into();
+		app.session.settings.keybinds = ["up", "home>down"]
+			.map(|name| (name.to_owned(), Binding::One("new_tab".into())))
+			.into();
+		keys::apply(&mut app);
+		let id = app.session.focus_id().expect("terminal");
+		let term = app.session.pane_mut(id).unwrap().term.as_mut().unwrap();
+		term.screen_mut().feed(b"\x1b[?1h");
+		assert!(keys::kept(&app, &KeyPress::new(Key::Up, Modifiers::default())));
+		assert!(volume_from(&mut app, Level, true));
+		app.drain_deferred();
+		assert_eq!(app.session.focus_id(), Some(id));
+		super::super::extrakeys::press_key(&mut app, Key::Home);
+		app.drain_deferred();
+		assert!(keys::sequence_under_way(&app.ui));
+		assert!(volume_from(&mut app, Level, false));
+		app.drain_deferred();
+		assert_eq!(&*sent.lock(), b"\x1bOA\x1bOB", "application cursor keys");
+		assert_eq!(app.session.focus_id(), Some(id));
+		assert!(keys::sequence_under_way(&app.ui), "the real keyboard keeps its prefix");
+		app.session.settings.keybinds.clear();
+		keys::apply(&mut app);
+	}
+
+	#[test]
+	#[cfg(native)]
+	fn volume_page_keys_scroll_at_a_prompt_and_reach_a_running_program() {
+		use super::{Volume::Level, volume_from};
+
+		let (mut app, sent) = volume_terminal();
+		app.session.settings.volume_navigation = true;
+		app.session.settings.volume_up = "page_up".into();
+		app.session.settings.volume_down = "page_down".into();
+		let id = app.session.focus_id().expect("terminal");
+		let term = app.session.pane_mut(id).unwrap().term.as_mut().unwrap();
+		term.screen_mut().feed(&b"history\r\n".repeat(150));
+		term.screen_mut().feed(b"\x1b]133;A\x07$ \x1b]133;B\x07");
+		app.render();
+		stencil_window::Doc::tick(&mut app, 50.0);
+		stencil_window::update(&mut app, 50.0);
+		app.stage.reclaim_terms(&mut app.session);
+		let offset = |app: &Tern| {
+			app.session
+				.pane(id)
+				.unwrap()
+				.term
+				.as_ref()
+				.unwrap()
+				.screen()
+				.display_offset()
+		};
+		let screen = app
+			.session
+			.pane(id)
+			.unwrap()
+			.term
+			.as_ref()
+			.unwrap()
+			.screen();
+		assert!(screen.at_prompt());
+		assert!(screen.history_len() >= usize::from(screen.rows()));
+		assert_eq!(offset(&app), 0);
+		sent.lock().clear();
+		assert!(volume_from(&mut app, Level, true));
+		assert!(offset(&app) > 0, "Page Up reveals earlier rows");
+		assert!(volume_from(&mut app, Level, false));
+		assert_eq!(offset(&app), 0, "Page Down returns to the prompt");
+		assert!(sent.lock().is_empty());
+
+		let term = app.session.pane_mut(id).unwrap().term.as_mut().unwrap();
+		term.screen_mut().feed(b"\x1b]133;C\x07\x1b[?1049h");
+		assert!(volume_from(&mut app, Level, true));
+		assert!(volume_from(&mut app, Level, false));
+		assert_eq!(&*sent.lock(), b"\x1b[5~\x1b[6~");
+	}
+
+	#[test]
+	#[cfg(native)]
+	fn a_focused_chat_composer_does_not_take_volume_buttons() {
+		use super::{Volume, volume_from, volume_grid};
+		use crate::view::surface;
+
+		let (mut app, sent) = volume_terminal();
+		app.session.settings.volume_buttons = true;
+		app.session.settings.volume_navigation = true;
+		let id = app.session.focus_id().expect("terminal");
+		let chat = surface::omp_chat(serde_json::json!({}), Heard(std::sync::Arc::clone(&sent)));
+		app.session.pane_mut(id).expect("pane").term = Some(chat);
+		app.render();
+		assert!(app.stage.grid(&app.ui, id).expect("grid").focused(&app.ui));
+		sent.lock().clear();
+		for source in [Volume::Button, Volume::Level] {
+			assert!(volume_grid(&app, source).is_none());
+			assert!(!volume_from(&mut app, source, true));
+		}
+		assert!(sent.lock().is_empty());
 	}
 
 	/// While the user types into a plugin block's field, a finger dragging the

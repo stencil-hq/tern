@@ -289,6 +289,13 @@ impl Host {
 		self.view.discard_composition();
 	}
 
+	/// The host's `UIView` and synchronous input callback for a native volume
+	/// control. Call on the main thread with this view only, while attached.
+	/// A false return leaves the change to the system, without queuing a key.
+	pub fn volume_input(&self) -> (NonNull<c_void>, extern "C" fn(*const c_void, bool) -> bool) {
+		(NonNull::from(&*self.view).cast(), super::app::volume_changed)
+	}
+
 	/// Sets the row of keys shown above the software keyboard (`None`:
 	/// none): keys a phone keyboard lacks, such as Escape, Tab, Control and
 	/// the arrows. A [`RowKey::Key`] arrives as

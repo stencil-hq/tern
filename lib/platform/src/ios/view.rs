@@ -2126,6 +2126,15 @@ impl StencilView {
 		self.ivars().fingers.borrow_mut().set_raw(raw);
 	}
 
+	/// The caller decides whether to restore the volume from this return
+	/// value. A reentrant change refused now must never be replayed later.
+	pub(super) fn volume_changed(&self, up: bool) -> bool {
+		self.is_attached()
+			&& self
+				.with_client(|app, host| app.event(host, Event::Volume { up }))
+				.unwrap_or(false)
+	}
+
 	/// Delivers an event to the app; returns whether it was consumed.
 	pub(crate) fn dispatch(&self, event: Event) -> bool {
 		let iv = self.ivars();

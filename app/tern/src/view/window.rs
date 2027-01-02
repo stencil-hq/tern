@@ -2059,6 +2059,9 @@ impl Doc for Tern {
 		start_services(self);
 		self.stage.reclaim_terms(&mut self.session);
 		self.drain_deferred();
+		if let Event::Volume { up } = event {
+			return super::softkeys::volume(self, *up);
+		}
 		// The window the user works in sizes the programs it shows, though
 		// another one (a phone, a browser) took them meanwhile.
 		if matches!(
@@ -2407,6 +2410,11 @@ impl Doc for Tern {
 			self.report.refresh_hz = Some(host.refresh_hz());
 		}
 		self.turn(host);
+		#[cfg(target_os = "ios")]
+		{
+			let target = super::softkeys::volume_target(self);
+			self.phone_ui.volume.sync(host, target);
+		}
 		// The turn is over, whatever it last looked at: panes parsing in the
 		// background parse on.
 		self.session.release_screens();

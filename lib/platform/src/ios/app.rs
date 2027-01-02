@@ -17,7 +17,7 @@
 
 use std::{
 	cell::{Cell, RefCell},
-	ffi::CStr,
+	ffi::{CStr, c_void},
 };
 
 #[cfg(feature = "notifications")]
@@ -94,6 +94,11 @@ fn class_name(class: &AnyClass) -> String {
 /// The app's view, once the app started.
 fn view() -> Option<Retained<StencilView>> {
 	CONTROLLER.with_borrow(|slot| slot.as_ref().map(|controller| controller.stencil()))
+}
+
+/// Only the view that owns the control may consume the change.
+pub(super) extern "C" fn volume_changed(source: *const c_void, up: bool) -> bool {
+	view().is_some_and(|view| Retained::as_ptr(&view).cast() == source && view.volume_changed(up))
 }
 
 /// Delivers `event` to the app, or keeps it until the view exists.
