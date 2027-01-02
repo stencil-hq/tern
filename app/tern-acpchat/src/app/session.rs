@@ -454,7 +454,7 @@ impl App {
 		let request = acp::NewSessionRequest::new(self.launch.cwd.clone())
 			.mcp_servers(servers)
 			.additional_directories(dirs)
-			.meta(self.session_meta());
+			.meta(self.new_session_meta());
 		self.request(
 			acp::AGENT_METHOD_NAMES.session_new,
 			&request,
@@ -470,7 +470,7 @@ impl App {
 		let request = acp::NewSessionRequest::new(renewal.place.cwd.clone())
 			.mcp_servers(servers)
 			.additional_directories(dirs)
-			.meta(self.session_meta());
+			.meta(self.new_session_meta());
 		self.request(
 			acp::AGENT_METHOD_NAMES.session_new,
 			&request,

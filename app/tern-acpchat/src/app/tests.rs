@@ -1650,6 +1650,29 @@ fn only_claude_is_asked_for_its_messages() {
 }
 
 #[test]
+fn what_an_agent_keeps_with_a_session_goes_out_once() {
+	let mut chat =
+		Chat::with(json!({"protocolVersion": 1, "agentCapabilities": {"loadSession": true}}));
+	let note = json!({"systemPrompt": {"append": "You run in Tern."}});
+	chat
+		.app
+		.launch
+		.forward
+		.first
+		.insert("antigravity".to_owned(), note.clone());
+	chat.app.new_session();
+	chat.reply(|p| matches!(p, Pending::New(..)), Ok(json!({"sessionId": "s2"})));
+	chat.app.reopen(acp::SessionId::new("s2"));
+	let sent = chat.wire_until(|sent| sent.iter().any(|m| m["method"] == "session/load"));
+	let meta = |method: &str| {
+		let sent = sent.iter().find(|m| m["method"] == method).expect(method);
+		sent["params"]["_meta"].clone()
+	};
+	assert_eq!(meta("session/new"), json!({"antigravity": note}));
+	assert_eq!(meta("session/load"), Value::Null);
+}
+
+#[test]
 fn antigravity_turns_take_a_second_prompt_and_end_with_its_answer() {
 	let end_turn = || Ok(json!({"stopReason": "end_turn"}));
 	let mut chat = Chat::agy();
@@ -2879,10 +2902,14 @@ fn a_new_session_stands_in_for_one_the_agent_cant_reopen_once_it_opens() {
 	let here = chat.app.launch.cwd.clone();
 	let there = here.join("there");
 	std::fs::create_dir(&there).expect("the folder");
+	let forward = &mut chat.app.launch.forward;
+	forward.meta.insert("each".to_owned(), json!(1));
+	forward.first.insert("new".to_owned(), json!(2));
 	chat.pick_folder(&there);
 	let sent = chat.wire(1);
 	assert_eq!(sent[0]["method"], "session/new");
 	assert_eq!(sent[0]["params"]["cwd"], json!(there));
+	assert_eq!(sent[0]["params"]["_meta"], json!({"each": 1, "new": 2}));
 	// Refused: the chat and its session stay.
 	chat.reply(new, Err(RpcError::new(-32603, "no such folder")));
 	assert_eq!(chat.app.launch.cwd, here);

@@ -34,6 +34,7 @@ use std::{
 	process::{Command, ExitCode},
 };
 
+use serde_json::json;
 use stencil_acp::{
 	Dirs, acp,
 	catalog::{self, Agent, Custom, Inputs},
@@ -354,6 +355,7 @@ fn run_chat(
 		Box::new(move |request: &ForkRequest<'_>| fork::fork_pane(&cache, request)) as _
 	});
 	let mcp_servers = mcp_servers(settings, &agent.id);
+	let forward = told(chat.forward, &agent.id);
 	// An agent that never calls the host's file and terminal tools (Pi) gets
 	// none advertised, whatever the setting says.
 	let host_tools = agent.host_tools && host_tools(settings, &agent.id);
@@ -388,8 +390,19 @@ fn run_chat(
 		whats_new: settings.whats_new,
 		host_tools,
 		state_dir,
-		forward: chat.forward,
+		forward,
 	})
+}
+
+/// `forward` with what omp hears of Tern ([`crate::omp::SYSTEM_NOTE`]), for an
+/// agent that takes additions to its system prompt. Claude Code has its own
+/// flag for them.
+fn told(mut forward: Forward, agent: &str) -> Forward {
+	if agent == "agy" {
+		let prompt = json!({"systemPrompt": {"append": crate::omp::SYSTEM_NOTE}});
+		forward.first.insert("antigravity".to_owned(), prompt);
+	}
+	forward
 }
 
 /// Whether Tern serves agent `id`'s file and terminal tools: unless
@@ -446,6 +459,17 @@ fn passthrough(cli: &str, args: &[impl AsRef<OsStr>]) -> ExitCode {
 #[cfg(test)]
 mod tests {
 	use super::*;
+
+	#[test]
+	fn antigravity_hears_that_it_runs_in_tern() {
+		let args = vec!["--sandbox".to_owned()];
+		let typed = || Forward { args: args.clone(), ..Forward::default() };
+		let forward = told(typed(), "agy");
+		assert_eq!(forward.args, args);
+		let note = &forward.first["antigravity"]["systemPrompt"]["append"];
+		assert_eq!(note, crate::omp::SYSTEM_NOTE);
+		assert_eq!(told(typed(), "codex"), typed());
+	}
 
 	#[test]
 	fn tern_serves_tools_unless_the_agent_uses_its_own() {

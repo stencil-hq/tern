@@ -13,6 +13,12 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Changed
+
+#### omp & agent chats
+
+- New Antigravity chats know that they run in Tern and that the `tern` command opens files, reviews and blocks beside them, as omp's do
+
 ## 1.1.0
 
 ### Added
