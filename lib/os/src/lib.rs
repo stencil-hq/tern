@@ -32,6 +32,8 @@ compile_error!("stencil-os supports macOS, iOS, Android, Windows, Linux and wasm
 #[cfg(native)]
 pub mod bounded;
 pub mod console;
+#[cfg(any(target_os = "macos", target_os = "ios", target_os = "linux", target_os = "android"))]
+pub mod cpu;
 #[cfg(any(target_os = "ios", target_os = "android"))]
 pub mod device;
 #[cfg(unix)]

@@ -5,39 +5,9 @@
 use std::time::Duration;
 
 /// CPU time the calling thread has run (`CLOCK_THREAD_CPUTIME_ID`).
-#[cfg(any(target_os = "macos", target_os = "ios"))]
+#[cfg(any(target_os = "macos", target_os = "ios", target_os = "linux", target_os = "android"))]
 pub(super) fn thread_cpu() -> Duration {
-	/// `CLOCK_THREAD_CPUTIME_ID` in `<time.h>`.
-	const CLOCK_THREAD_CPUTIME_ID: u32 = 16;
-	unsafe extern "C" {
-		/// libSystem's `clock_gettime_nsec_np`: nanoseconds on `clock`.
-		safe fn clock_gettime_nsec_np(clock: u32) -> u64;
-	}
-	Duration::from_nanos(clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID))
-}
-
-/// CPU time the calling thread has run (`CLOCK_THREAD_CPUTIME_ID`).
-#[cfg(any(target_os = "linux", target_os = "android"))]
-pub(super) fn thread_cpu() -> Duration {
-	use std::ffi::{c_int, c_long};
-	/// `CLOCK_THREAD_CPUTIME_ID` in `<time.h>`.
-	const CLOCK_THREAD_CPUTIME_ID: c_int = 3;
-	/// `struct timespec`.
-	#[repr(C)]
-	struct Timespec {
-		/// Seconds.
-		sec:  c_long,
-		/// Nanoseconds.
-		nsec: c_long,
-	}
-	unsafe extern "C" {
-		/// libc's `clock_gettime`.
-		fn clock_gettime(clock: c_int, time: *mut Timespec) -> c_int;
-	}
-	let mut time = Timespec { sec: 0, nsec: 0 };
-	// SAFETY: `time` is writable; the thread CPU clock always exists.
-	unsafe { clock_gettime(CLOCK_THREAD_CPUTIME_ID, &raw mut time) };
-	Duration::new(u64::try_from(time.sec).unwrap_or(0), u32::try_from(time.nsec).unwrap_or(0))
+	stencil_os::cpu::thread_time().unwrap_or(Duration::ZERO)
 }
 
 /// CPU time the calling thread has run, kernel and user (`GetThreadTimes`,
