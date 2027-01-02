@@ -528,3 +528,101 @@ fn env_keys_cover_the_catalog() {
 	}
 	assert!(keys.is_sorted_by(|a, b| a < b));
 }
+
+#[test]
+fn pausing_timers_stops_periodic_wakes_and_resuming_recomputes() {
+	static TICKS: AtomicUsize = AtomicUsize::new(0);
+	static TICK: Probe = Probe {
+		name:    "tick",
+		watch:   Watch { every: Some(Duration::from_millis(20)), ..Watch::NONE },
+		compute: |_| text(TICKS.fetch_add(1, Ordering::SeqCst).to_string()),
+	};
+	let (engine, _wakes) = engine(vec![&TICK]);
+	engine.open(1, vec!["tick".into()]);
+	engine.observe(1, Path::new("/"), &state(), true);
+	wait_count(&TICKS, 2);
+
+	engine.set_timers_active(1, false);
+	let paused_at = TICKS.load(Ordering::SeqCst);
+	thread::sleep(Duration::from_millis(160));
+	assert!(TICKS.load(Ordering::SeqCst) <= paused_at + 1, "periodic ticks must stop while paused");
+
+	let before_resume = TICKS.load(Ordering::SeqCst);
+	engine.set_timers_active(1, true);
+	wait_count(&TICKS, before_resume + 2);
+}
+
+#[test]
+fn quick_pause_and_resume_does_not_recompute_slow_periodic_segment() {
+	static SLOW_TICKS: AtomicUsize = AtomicUsize::new(0);
+	static FAST_TICKS: AtomicUsize = AtomicUsize::new(0);
+	static SLOW: Probe = Probe {
+		name:    "slow",
+		watch:   Watch { every: Some(Duration::from_secs(3600)), ..Watch::NONE },
+		compute: |_| text(SLOW_TICKS.fetch_add(1, Ordering::SeqCst).to_string()),
+	};
+	static FAST: Probe = Probe {
+		name:    "fast",
+		watch:   Watch { every: Some(Duration::from_millis(25)), ..Watch::NONE },
+		compute: |_| text(FAST_TICKS.fetch_add(1, Ordering::SeqCst).to_string()),
+	};
+	let (engine, _wakes) = engine(vec![&SLOW, &FAST]);
+	engine.open(1, vec!["slow".into(), "fast".into()]);
+	engine.observe(1, Path::new("/"), &state(), true);
+	wait_count(&SLOW_TICKS, 1);
+	wait_count(&FAST_TICKS, 1);
+
+	// 10 quick pause/observe/resume cycles (modeling short commands between
+	// prompts) must not recompute a 1-hour periodic segment without
+	// Watch::prompt.
+	for _ in 0..10 {
+		engine.set_timers_active(1, false);
+		engine.observe(1, Path::new("/"), &state(), true);
+		engine.set_timers_active(1, true);
+	}
+	thread::sleep(Duration::from_millis(60));
+	assert_eq!(
+		SLOW_TICKS.load(Ordering::SeqCst),
+		1,
+		"quick pause/resume must not recompute slow periodic segments"
+	);
+
+	// A segment whose cadence genuinely elapsed while paused still recomputes
+	// promptly on resume.
+	engine.set_timers_active(1, false);
+	let before_pause = FAST_TICKS.load(Ordering::SeqCst);
+	thread::sleep(Duration::from_millis(60));
+	engine.set_timers_active(1, true);
+	wait_count(&FAST_TICKS, before_pause + 1);
+}
+
+#[test]
+fn time_cadence_override_slows_time_segment_ticks() {
+	static TICKS: AtomicUsize = AtomicUsize::new(0);
+	static TIME: Probe = Probe {
+		name:    "time",
+		watch:   Watch { every: Some(Duration::from_millis(20)), ..Watch::NONE },
+		compute: |_| text(TICKS.fetch_add(1, Ordering::SeqCst).to_string()),
+	};
+	let (engine, _wakes) = engine(vec![&TIME]);
+	engine.open(1, vec!["time".into()]);
+	assert_eq!(engine.effective_every(1, "time"), Some(Duration::from_millis(20)));
+	engine.set_time_cadence(1, Some(Duration::from_secs(60)));
+	assert_eq!(engine.effective_every(1, "time"), Some(Duration::from_secs(60)));
+	engine.observe(1, Path::new("/"), &state(), true);
+	wait_count(&TICKS, 1);
+
+	// Switching to a 10-year cadence cannot cross a wall-clock boundary during
+	// the test and verifies the override replaces the segment's 20 ms timer.
+	let huge = Duration::from_secs(10 * 365 * 24 * 3600);
+	engine.set_time_cadence(1, Some(huge));
+	assert_eq!(engine.effective_every(1, "time"), Some(huge));
+	wait_count(&TICKS, 2);
+	let after_override = TICKS.load(Ordering::SeqCst);
+	thread::sleep(Duration::from_millis(100));
+	assert_eq!(
+		TICKS.load(Ordering::SeqCst),
+		after_override,
+		"overridden cadence must not fall back to the 20 ms default"
+	);
+}

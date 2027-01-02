@@ -13,6 +13,10 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Changed
+
+- Native prompts and system vitals use less CPU while idle, in hidden panes and while a command runs
+
 ## 1.1.0
 
 ### Added

@@ -166,20 +166,27 @@ enum Done {
 /// One pane.
 struct Pane {
 	/// The segments it shows, in layout order.
-	shown:   Vec<usize>,
-	cwd:     Option<PathBuf>,
-	state:   Arc<ShellState>,
+	shown:         Vec<usize>,
+	/// Whether periodic (`Watch::every`) timers should run for this pane
+	/// (paused when no window shows the pane or while a command is running).
+	timers_active: bool,
+	/// Optional override for the `time` segment's periodic cadence (e.g. 60 s
+	/// when the prompt clock hides seconds, `None` to use the segment's
+	/// default 1 s).
+	time_every:    Option<Duration>,
+	cwd:           Option<PathBuf>,
+	state:         Arc<ShellState>,
 	/// Every value as computed.
-	work:    Values,
+	work:          Values,
 	/// What `drain` hands out: `work`, except while directory-dependent
 	/// values for a new directory are still settling.
-	public:  Arc<Values>,
+	public:        Arc<Values>,
 	/// What `drain` handed out last.
-	drained: Option<Arc<Values>>,
-	dirty:   bool,
-	hold:    Option<Hold>,
+	drained:       Option<Arc<Values>>,
+	dirty:         bool,
+	hold:          Option<Hold>,
 	/// Per-segment state, indexed by catalog position.
-	segs:    Vec<Option<SegState>>,
+	segs:          Vec<Option<SegState>>,
 }
 
 /// Directory-dependent values settling after a directory change.
@@ -189,25 +196,37 @@ struct Hold {
 	epoch:   u64,
 }
 
+/// Maximum sleep between wall-clock checks for slow `time` clocks (e.g. 60 s
+/// minute-only clocks): keeps suspend/wall-clock drift bounded to <= 5 s while
+/// only recomputing the segment when the wall-clock bucket actually advances.
+const MAX_CLOCK_SLEEP: Duration = Duration::from_secs(5);
+
 /// One shown segment of a pane.
 #[derive(Default)]
 struct SegState {
 	/// Its value in `Pane::work`.
-	last:      Option<Out>,
-	basis:     Option<Arc<Basis>>,
+	last:        Option<Out>,
+	basis:       Option<Arc<Basis>>,
 	/// The files watched for it.
-	watched:   Vec<PathBuf>,
+	watched:     Vec<PathBuf>,
 	/// Its `every` timer's generation (0: none).
-	timer:     u64,
+	timer:       u64,
+	/// Monotonic instant when this segment was last computed (used so quick
+	/// pause/resume cycles arm for the remaining cadence instead of
+	/// recomputing slow periodic segments such as `gcloud` on every prompt).
+	last_at:     Option<Instant>,
+	/// Wall-clock bucket (`unix_ms / every_ms`) of the last `time` compute, so
+	/// bounded wakeups skip redundant computes when the minute has not moved.
+	last_bucket: Option<u64>,
 	/// When a file change last recomputed it.
 	#[cfg(any(target_os = "macos", target_os = "linux", windows))]
-	file_at:   Option<Instant>,
+	file_at:     Option<Instant>,
 	/// How long its last computation took.
 	#[cfg(any(target_os = "macos", target_os = "linux", windows))]
-	took:      Duration,
+	took:        Duration,
 	/// A throttled file change waits for this timer generation (0: none).
 	#[cfg(any(target_os = "macos", target_os = "linux", windows))]
-	throttled: u64,
+	throttled:   u64,
 }
 
 /// A timer.
@@ -332,6 +351,8 @@ impl Engine {
 		let mut st = self.shared.state.lock();
 		let old = st.panes.insert(pane, Pane {
 			shown,
+			timers_active: true,
+			time_every: None,
 			cwd: None,
 			state: Arc::default(),
 			work,
@@ -489,6 +510,104 @@ impl Engine {
 		}
 	}
 
+	/// Sets whether `pane`'s periodic (`Watch::every`) timers are active.
+	/// Pausing stops periodic wakeups (e.g. for hidden panes or while a
+	/// command is running); resuming requests only periodic segments whose
+	/// cadence has actually elapsed while paused and arms the rest for their
+	/// remaining interval.
+	pub fn set_timers_active(&self, pane: u64, active: bool) {
+		let shared = &*self.shared;
+		let mut guard = shared.state.lock();
+		let st = &mut *guard;
+		let Some(p) = st.panes.get_mut(&pane) else {
+			return;
+		};
+		if p.timers_active == active {
+			return;
+		}
+		p.timers_active = active;
+		if !active {
+			for seg in p.segs.iter_mut().flatten() {
+				seg.timer = 0;
+			}
+			return;
+		}
+		if p.cwd.is_none() {
+			return;
+		}
+		let now = Instant::now();
+		let periodic: Vec<(usize, Duration, bool, Option<Instant>, Option<u64>)> = p
+			.shown
+			.iter()
+			.copied()
+			.filter_map(|seg| {
+				let is_time = shared.by_name.get("time") == Some(&seg);
+				let every = effective_every(shared, p, seg)?;
+				let s = p.seg(seg);
+				Some((seg, every, is_time, s.and_then(|s| s.last_at), s.and_then(|s| s.last_bucket)))
+			})
+			.collect();
+		for (seg, every, is_time, last_at, last_bucket) in periodic {
+			if is_time {
+				let cur = wall_bucket(every);
+				if last_bucket != Some(cur) {
+					st.request(shared, pane, seg, None);
+				}
+				st.arm_every(shared, pane, seg);
+			} else if let Some(at) = last_at {
+				let elapsed = now.saturating_duration_since(at);
+				if elapsed >= every {
+					st.request(shared, pane, seg, None);
+					st.arm_every(shared, pane, seg);
+				} else {
+					st.arm_every_in(shared, pane, seg, every.saturating_sub(elapsed));
+				}
+			} else {
+				st.request(shared, pane, seg, None);
+				st.arm_every(shared, pane, seg);
+			}
+		}
+	}
+
+	/// Overrides the `time` segment's periodic tick cadence for `pane` (for
+	/// example `Some(Duration::from_secs(60))` when the clock omits seconds).
+	pub fn set_time_cadence(&self, pane: u64, every: Option<Duration>) {
+		let shared = &*self.shared;
+		let mut guard = shared.state.lock();
+		let st = &mut *guard;
+		let Some(&time_seg) = shared.by_name.get("time") else {
+			return;
+		};
+		let Some(p) = st.panes.get_mut(&pane) else {
+			return;
+		};
+		if p.time_every == every {
+			return;
+		}
+		p.time_every = every;
+		if let Some(s) = p.seg_mut(time_seg) {
+			s.last_bucket = None;
+		}
+		if p.cwd.is_some() && p.shown.contains(&time_seg) {
+			if p.timers_active {
+				st.request(shared, pane, time_seg, None);
+				st.arm_every(shared, pane, time_seg);
+			} else if let Some(s) = p.seg_mut(time_seg) {
+				s.timer = 0;
+			}
+		}
+	}
+
+	/// Effective periodic cadence of segment `name` on `pane` (for tests).
+	#[cfg(test)]
+	pub(crate) fn effective_every(&self, pane: u64, name: &str) -> Option<Duration> {
+		let shared = &*self.shared;
+		let &seg = shared.by_name.get(name)?;
+		let st = shared.state.lock();
+		let p = st.panes.get(&pane)?;
+		effective_every(shared, p, seg)
+	}
+
 	/// Stops tracking `pane`: its timers stop, its watches are released, its
 	/// pending results are dropped.
 	pub fn close(&self, pane: u64) {
@@ -622,6 +741,17 @@ impl Shared {
 			// Stale: the pane moved on (directory, environment) or hides it.
 			if !p.shown.contains(&key.seg) || p.key(self, key.seg) != *key {
 				continue;
+			}
+			let finished_at = Instant::now();
+			let finished_bucket = (self.by_name.get("time") == Some(&key.seg))
+				.then(|| effective_every(self, p, key.seg).map(wall_bucket))
+				.flatten();
+			{
+				let seg = p.seg_entry(key.seg);
+				seg.last_at = Some(finished_at);
+				if let Some(bucket) = finished_bucket {
+					seg.last_bucket = Some(bucket);
+				}
 			}
 			if let Done::Computed(out, basis, took) = &done {
 				let seg = p.seg_entry(key.seg);
@@ -773,13 +903,27 @@ impl Shared {
 		let mut wake = false;
 		match timer {
 			Timer::Every { pane, seg, epoch } => {
-				let live = st
-					.panes
-					.get(&pane)
-					.and_then(|p| p.seg(seg))
-					.is_some_and(|s| s.timer == epoch);
-				if live {
-					st.request(self, pane, seg, None);
+				let should_request = st.panes.get(&pane).and_then(|p| {
+					let s = p.seg(seg)?;
+					if s.timer != epoch {
+						return None;
+					}
+					// Slow wall-clock `time` timers wake at most every
+					// MAX_CLOCK_SLEEP so sleep/clock jumps settle promptly,
+					// but only recompute when the wall-clock bucket moved.
+					if self.by_name.get("time") == Some(&seg)
+						&& let Some(every) = effective_every(self, p, seg)
+						&& every > MAX_CLOCK_SLEEP
+						&& s.last_bucket == Some(wall_bucket(every))
+					{
+						return Some(false);
+					}
+					Some(true)
+				});
+				if let Some(request) = should_request {
+					if request {
+						st.request(self, pane, seg, None);
+					}
 					st.arm_every(self, pane, seg);
 				}
 			},
@@ -854,21 +998,46 @@ impl State {
 
 	/// Arms `seg`'s `every` timer for `pane` (replacing an armed one).
 	fn arm_every(&mut self, shared: &Shared, pane: u64, seg: usize) {
-		let Some(every) = shared.watches[seg].every.filter(|e| !e.is_zero()) else {
+		let Some(p) = self.panes.get_mut(&pane) else {
 			return;
 		};
-		let Some(s) = self.panes.get_mut(&pane).and_then(|p| p.seg_mut(seg)) else {
+		if !p.timers_active {
+			if let Some(s) = p.seg_mut(seg) {
+				s.timer = 0;
+			}
+			return;
+		}
+		let Some(every) = effective_every(shared, p, seg) else {
+			return;
+		};
+		let is_time = shared.by_name.get("time") == Some(&seg);
+		let mut delay = until_next_tick(every);
+		if is_time && every > MAX_CLOCK_SLEEP {
+			delay = delay.min(MAX_CLOCK_SLEEP);
+		}
+		self.arm_every_in(shared, pane, seg, delay);
+	}
+
+	/// Arms `seg`'s `every` timer for `pane` to fire after `delay`.
+	fn arm_every_in(&mut self, shared: &Shared, pane: u64, seg: usize, delay: Duration) {
+		let Some(p) = self.panes.get_mut(&pane) else {
+			return;
+		};
+		if !p.timers_active {
+			if let Some(s) = p.seg_mut(seg) {
+				s.timer = 0;
+			}
+			return;
+		}
+		let Some(s) = p.seg_mut(seg) else {
 			return;
 		};
 		self.next_gen += 1;
 		s.timer = self.next_gen;
-		let _ = shared
-			.timers
-			.send((Instant::now() + until_next_tick(every), Timer::Every {
-				pane,
-				seg,
-				epoch: s.timer,
-			}));
+		let _ =
+			shared
+				.timers
+				.send((Instant::now() + delay, Timer::Every { pane, seg, epoch: s.timer }));
 	}
 
 	/// Ends `pane`'s hold once nothing it waits for is pending.
@@ -901,6 +1070,26 @@ impl State {
 		}
 		unwatch
 	}
+}
+
+/// Effective periodic interval for segment `seg` on `pane`.
+fn effective_every(shared: &Shared, pane: &Pane, seg: usize) -> Option<Duration> {
+	let is_time = shared.by_name.get("time") == Some(&seg);
+	let raw = if is_time {
+		pane.time_every.or(shared.watches[seg].every)
+	} else {
+		shared.watches[seg].every
+	};
+	raw.filter(|e| !e.is_zero())
+}
+
+/// Current wall-clock bucket (`unix_ms / every_ms`) for cadence `every`.
+fn wall_bucket(every: Duration) -> u64 {
+	let every_ms = u64::try_from(every.as_millis()).unwrap_or(u64::MAX).max(1);
+	let now_ms = SystemTime::now()
+		.duration_since(SystemTime::UNIX_EPOCH)
+		.map_or_default(|d| u64::try_from(d.as_millis()).unwrap_or(0));
+	now_ms / every_ms
 }
 
 /// The time to the next multiple of `every` on the wall clock (a 1 s timer

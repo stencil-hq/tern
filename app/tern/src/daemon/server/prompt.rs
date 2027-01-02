@@ -63,6 +63,21 @@ impl Daemon {
 			&shown,
 			cwd,
 		);
+		self.sync_prompt_timers(id);
+	}
+
+	/// Enables periodic prompt timers for pane `id` only while a window shows
+	/// it and its prompt bar is up (not hidden or running a command).
+	pub(super) fn sync_prompt_timers(&mut self, id: u64) {
+		if !self.prompts.tracks(id) {
+			return;
+		}
+		let active = !self.windows.unseen.contains_key(&id)
+			&& self
+				.panes
+				.get(&id)
+				.is_some_and(|p| p.term.screen().prompt_bar_up());
+		self.prompts.set_timers_active(id, active);
 	}
 
 	/// Pane `id`'s directory changed, or (`state`) its shell reported its
@@ -74,6 +89,7 @@ impl Daemon {
 		};
 		let cwd = pane.term.screen().cwd().unwrap_or(&pane.cwd);
 		self.prompts.observe(id, cwd, state, new_prompt);
+		self.sync_prompt_timers(id);
 	}
 
 	/// The engine computed fresh values: each pane's screen takes them, and

@@ -1,10 +1,11 @@
 //! Machine-wide vital signs: a sampler far cheaper than
 //! [`Sampler`](crate::Sampler) (no process table), and the thread that runs it.
 
+#[cfg(any(test, desktop))]
+use std::path::Path;
 #[cfg(desktop)]
 use std::{
 	io,
-	path::Path,
 	sync::Arc,
 	thread::JoinHandle,
 	time::{Duration, Instant},
@@ -193,23 +194,29 @@ const fn tasks() -> Option<Tasks> {
 	None
 }
 
+/// Minimum interval between disk-space reads (`statvfs` / volume refresh).
+#[cfg(desktop)]
+const DISK_EVERY: Duration = Duration::from_secs(15);
+
 /// Synchronous vitals sampler; network rates are deltas against its previous
 /// call.
 #[cfg(desktop)]
 struct Probe {
-	sys:      System,
-	gpu:      Gpu,
-	disks:    Disks,
+	sys:        System,
+	gpu:        Gpu,
+	disks:      Disks,
 	/// Index in `disks` of the volume holding home.
-	home:     Option<usize>,
+	home:       Option<usize>,
+	/// Cached `(used, total)` home volume bytes and when it was last sampled.
+	disk_cache: Option<(u64, u64, Instant)>,
 	/// The virtual memory statistics, for [`MemoryParts`].
 	#[cfg(target_os = "macos")]
-	vm:       crate::vm::Vm,
+	vm:         crate::vm::Vm,
 	#[cfg(not(target_os = "macos"))]
-	networks: Networks,
+	networks:   Networks,
 	/// Received and sent byte totals of the previous sample, and when.
-	prev:     Option<(u64, u64, Instant)>,
-	seq:      u64,
+	prev:       Option<(u64, u64, Instant)>,
+	seq:        u64,
 }
 
 #[cfg(desktop)]
@@ -228,6 +235,7 @@ impl Probe {
 			gpu: Gpu::new(),
 			disks,
 			home,
+			disk_cache: None,
 			#[cfg(target_os = "macos")]
 			vm: crate::vm::Vm::new(),
 			#[cfg(not(target_os = "macos"))]
@@ -237,7 +245,24 @@ impl Probe {
 		}
 	}
 
+	fn sample_disk(&mut self, now: Instant) -> (u64, u64) {
+		if let Some((used, total, at)) = self.disk_cache
+			&& now.saturating_duration_since(at) < DISK_EVERY
+		{
+			return (used, total);
+		}
+		let reading = self.home.and_then(|i| self.disks.get_mut(i)).map(|disk| {
+			disk.refresh_specifics(DiskRefreshKind::nothing().with_storage());
+			let total = disk.total_space();
+			(total.saturating_sub(disk.available_space()), total)
+		});
+		let (used, total) = reading.unwrap_or((0, 0));
+		self.disk_cache = Some((used, total, now));
+		(used, total)
+	}
+
 	fn sample(&mut self) -> Vitals {
+		let now = Instant::now();
 		self
 			.sys
 			.refresh_cpu_specifics(CpuRefreshKind::nothing().with_usage());
@@ -248,26 +273,7 @@ impl Probe {
 		let (memory_parts, pressure) = (self.vm.parts(), crate::vm::pressure());
 		#[cfg(not(target_os = "macos"))]
 		let (memory_parts, pressure) = (None, None);
-		// On macOS a disk's own refresh rereads its volume URL, whose resource
-		// values CoreFoundation caches for the URL's lifetime: the free space
-		// would stay at its first reading. Relisting asks fresh URLs. Keeping
-		// unlisted disks keeps `home`'s index valid.
-		#[cfg(target_os = "macos")]
-		if self.home.is_some() {
-			self
-				.disks
-				.refresh_specifics(false, DiskRefreshKind::nothing().with_storage());
-		}
-		let (disk_used, disk_total) =
-			self
-				.home
-				.and_then(|i| self.disks.get_mut(i))
-				.map_or((0, 0), |disk| {
-					#[cfg(not(target_os = "macos"))]
-					disk.refresh_specifics(DiskRefreshKind::nothing().with_storage());
-					let total = disk.total_space();
-					(total.saturating_sub(disk.available_space()), total)
-				});
+		let (disk_used, disk_total) = self.sample_disk(now);
 
 		#[cfg(target_os = "macos")]
 		let (rx, tx) = network_totals();
@@ -324,7 +330,7 @@ impl Probe {
 }
 
 /// Index of the mount point holding `home`: the longest one it lies under.
-#[cfg(desktop)]
+#[cfg(any(test, desktop))]
 fn home_volume<'a>(home: &Path, mounts: impl Iterator<Item = &'a Path>) -> Option<usize> {
 	mounts
 		.enumerate()
@@ -586,6 +592,27 @@ mod tests {
 		assert_eq!(home_volume(home, mounts.into_iter()), Some(1));
 		assert_eq!(home_volume(Path::new("/srv"), mounts.into_iter()), Some(0));
 		assert_eq!(home_volume(home, [Path::new("/mnt")].into_iter()), None);
+	}
+
+	#[test]
+	fn sample_disk_caches_reading_for_interval() {
+		let mut probe = Probe::new();
+		let t0 = Instant::now();
+		let first = probe.sample_disk(t0);
+		if probe.home.is_some() {
+			assert!(first.1 > 0);
+			assert!(first.0 <= first.1);
+		}
+		let cached_at = probe.disk_cache.unwrap().2;
+		// Within DISK_EVERY, sample_disk returns cached values without advancing
+		// timestamp.
+		let second = probe.sample_disk(t0 + Duration::from_secs(1));
+		assert_eq!(second, first);
+		assert_eq!(probe.disk_cache.unwrap().2, cached_at);
+		// Past DISK_EVERY, sample_disk refreshes timestamp.
+		let t_later = t0 + DISK_EVERY + Duration::from_secs(1);
+		let _ = probe.sample_disk(t_later);
+		assert_eq!(probe.disk_cache.unwrap().2, t_later);
 	}
 
 	#[test]
