@@ -94,6 +94,7 @@ impl App {
 		}
 		self.refresh_log();
 		self.show_waiting();
+		self.refresh_status_line(ui.tern.caps().cols);
 		self.sync_status(ui);
 	}
 
@@ -609,6 +610,7 @@ impl App {
 		}
 		self.agent.log_view = None;
 		self.agent.quota = super::Quota::default();
+		self.status_line = None;
 		self.requests.clear(&mut self.overlays);
 		self.stop_asides();
 		self.overlays.close(auth::KEY);

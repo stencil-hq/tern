@@ -13,6 +13,12 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Added
+
+#### omp & agent chats
+
+- **Antigravity's status line in chats**: the `statusLine` command from `agy`'s own settings shows its text in the composer bar of an Antigravity chat
+
 ## 1.1.0
 
 ### Added

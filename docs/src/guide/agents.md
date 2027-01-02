@@ -124,6 +124,14 @@ Each question starts from the chat as it is, not from earlier side questions.
 When Antigravity can't copy the session (an old version, or a chat that ran
 subagents), Tern says so and sends nothing to the chat.
 
+A status line you set up for Antigravity's own interface (`statusLine` in
+`~/.gemini/antigravity-cli/settings.json`) also shows in its chats, as plain
+text beside the plan's limits. Tern gives your command the chat's state in
+the JSON form `agy` does, as far as the chat knows it: the model, the mode,
+the context, the title, the subagents and whether it works. `TERN_STATUS_LINE`
+is set for it, so a script can leave out what the chat already shows, and
+`tern.checkout` is true where the window reads the folder's Git state itself.
+
 ### Usage widgets
 
 Open a chat, then choose **Edit widgets…** in the palette and add its

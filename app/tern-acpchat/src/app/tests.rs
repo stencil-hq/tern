@@ -43,6 +43,8 @@ mod history;
 mod news;
 mod picks;
 mod selection;
+#[cfg(unix)]
+mod status_line;
 
 /// `name` with modifiers (`"ctrl+r"`, `"shift+tab"`, a typed `"?"`).
 fn chord(chord: &str) -> tern_sdk::Key {
@@ -1320,6 +1322,7 @@ impl Chat {
 			child:       None,
 			now:         10_000,
 			model:       "Model",
+			status:      self.app.status_line.as_ref().map_or("", |line| line.text()),
 			effort:      self.app.active_effort(),
 			mode:        None,
 			context:     None,

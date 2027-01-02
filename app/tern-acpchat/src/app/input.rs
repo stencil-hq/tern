@@ -447,6 +447,9 @@ impl App {
 
 	/// A Tern event no handler took.
 	fn tern_event(&mut self, ui: &mut Ui, event: &wire::Event) {
+		if let wire::Event::Checkout(checkout) = event {
+			self.checkout = checkout.shown;
+		}
 		let wire::Event::Focus(focus) = event else {
 			return;
 		};

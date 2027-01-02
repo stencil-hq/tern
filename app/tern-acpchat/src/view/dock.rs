@@ -8,7 +8,7 @@
 
 use std::path::PathBuf;
 
-use serde_json::Value;
+use serde_json::{Value, json};
 use stencil_acp::{
 	acp,
 	ext::{AuthKind, AuthStatus, LimitStatus, RateLimit},
@@ -140,6 +140,8 @@ pub struct Dock<'a> {
 	pub mode:        Option<&'a str>,
 	/// Context tokens used and the window, when known.
 	pub context:     Option<(u64, u64)>,
+	/// What the user's own status line says.
+	pub status:      &'a str,
 	/// What the session cost so far, in its currency.
 	pub cost:        Option<&'a Cost>,
 	/// The completion's ghost text.
@@ -641,6 +643,16 @@ fn bar(cx: &Dock<'_>) -> Node<Msg> {
 		.role("omp.composer.extras")
 		.prop("composerPart", "extras")
 		.transparent(true);
+	if !cx.status.is_empty() {
+		extras = extras.child(
+			ui::seg(ui::span(cx.status).style("muted"))
+				.key("status")
+				.prop("priority", 4)
+				.prop("min", json!({"w": "8ch"}))
+				.role("omp.composer.fact")
+				.title(cx.status),
+		);
+	}
 	if let Some(account) = cx.account {
 		let (label, style) = match account.kind {
 			AuthKind::None => (stencil_i18n::tr!("view_dock.not_signed_in").into_owned(), "warning"),
@@ -860,6 +872,7 @@ mod tests {
 			child: None,
 			now: 10_000,
 			model: "Model",
+			status: "",
 			effort: None,
 			mode: None,
 			context: None,

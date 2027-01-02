@@ -65,6 +65,7 @@ mod requests;
 mod rewind;
 mod session;
 mod sign_in;
+mod status_line;
 
 use agent::Installing;
 use news::News;
@@ -266,6 +267,10 @@ struct App {
 	launch:       Launch,
 	/// The user's home folder, where Antigravity keeps its settings.
 	home:         Option<PathBuf>,
+	/// What the user has Antigravity's own interface say below its prompt.
+	status_line:  Option<crate::agy::status::StatusLine>,
+	/// The window shows the folder's branch, changes and pull request itself.
+	checkout:     bool,
 	/// The TSP connection's settings and waker.
 	tsp:          Tsp,
 	/// The agent: its install, its process and what it said about itself.
@@ -596,6 +601,8 @@ impl App {
 			news: News::new(&launch.tern_version),
 			leave: Leave::default(),
 			home: std::env::home_dir().filter(|home| home.is_absolute()),
+			status_line: None,
+			checkout: false,
 			launch,
 		}
 	}

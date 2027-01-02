@@ -20,6 +20,7 @@ use crate::{config::select_of, model::ToolStatus};
 
 pub mod history;
 pub(crate) mod quota;
+pub(crate) mod status;
 mod steps;
 use steps::Progress;
 pub use steps::Step;
@@ -33,6 +34,11 @@ const POLL: Duration = Duration::from_millis(500);
 const DISCOVERY: u8 = 30;
 const SETTLE: u8 = 10;
 
+/// The user's settings of Antigravity CLI.
+fn settings(home: &Path) -> PathBuf {
+	home.join(".gemini/antigravity-cli/settings.json")
+}
+
 /// The CLI's saved selection can be an ACP id or a display name, including
 /// a thinking level. Absence or a malformed file leaves the agent in charge.
 pub(crate) fn default_model(home: &Path) -> Option<String> {
@@ -40,7 +46,7 @@ pub(crate) fn default_model(home: &Path) -> Option<String> {
 	struct Settings {
 		model: String,
 	}
-	let bytes = std::fs::read(home.join(".gemini/antigravity-cli/settings.json")).ok()?;
+	let bytes = std::fs::read(settings(home)).ok()?;
 	let settings: Settings = serde_json::from_slice(&bytes).ok()?;
 	let model = settings.model.trim();
 	(!model.is_empty()).then(|| model.to_owned())

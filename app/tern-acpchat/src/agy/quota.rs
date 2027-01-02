@@ -16,7 +16,7 @@ use stencil_acp::{
 #[cfg(windows)]
 use stencil_os::process::Leaving;
 use stencil_thread::{Qos, Wake};
-use tokio::io::AsyncReadExt as _;
+use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
 const LIMIT: u64 = 256 * 1024;
 const TIMEOUT: Duration = Duration::from_secs(10);
@@ -79,9 +79,24 @@ pub fn supports(version: &str) -> bool {
 }
 
 async fn run(mut command: Command, timeout: Duration) -> Option<QuotaStatus> {
+	command.args(["usage", "--json"]);
+	parse(&answer(command, &[], timeout).await?)
+}
+
+/// What a command prints that reads `input`, if there is any, kept from a
+/// terminal and a browser; `None` unless it succeeds within `timeout`.
+pub(super) async fn answer(
+	mut command: Command,
+	input: &[u8],
+	timeout: Duration,
+) -> Option<Vec<u8>> {
+	let stdin = if input.is_empty() {
+		Stdio::null()
+	} else {
+		Stdio::piped()
+	};
 	command
-		.args(["usage", "--json"])
-		.stdin(Stdio::null())
+		.stdin(stdin)
 		.stdout(Stdio::piped())
 		.stderr(Stdio::null())
 		.env("BROWSER", "false")
@@ -100,29 +115,52 @@ async fn run(mut command: Command, timeout: Duration) -> Option<QuotaStatus> {
 		let handle = unsafe { std::os::windows::io::BorrowedHandle::borrow_raw(child.raw_handle()?) };
 		stencil_os::process::kill_on_close(handle, Leaving::Never)?
 	};
+	#[cfg(unix)]
+	let mut leader = Leader(child.id());
 	let mut stdout = child.stdout.take()?.take(LIMIT + 1);
+	let stdin = child.stdin.take();
+	let write = async {
+		if let Some(mut stdin) = stdin {
+			// One that never reads it may be gone already.
+			let _ = stdin.write_all(input).await;
+		}
+	};
 	let mut bytes = Vec::new();
 	// Read to EOF before waiting. A descendant holding the pipe open must
 	// not outlive the deadline, nor can the leader's pid be reused meanwhile.
 	let read = async {
-		if stdout.read_to_end(&mut bytes).await.ok()? > LIMIT as usize {
+		let ((), read) = tokio::join!(write, stdout.read_to_end(&mut bytes));
+		if read.ok()? > LIMIT as usize {
 			return None;
 		}
 		child.wait().await.ok()
 	};
-	match tokio::time::timeout(timeout, read).await {
-		Ok(Some(status)) if status.success() => parse(&bytes),
-		Ok(Some(_)) => None,
-		_ => {
-			#[cfg(unix)]
-			if let Some(pid) = child.id() {
-				let _ = stencil_os::process::signal_group(pid, stencil_os::process::Signal::Kill);
-			}
-			#[cfg(windows)]
-			drop(_job);
-			let _ = child.kill().await;
-			None
-		},
+	let ended = tokio::time::timeout(timeout, read).await;
+	let Ok(Some(status)) = ended else {
+		#[cfg(unix)]
+		drop(leader);
+		#[cfg(windows)]
+		drop(_job);
+		let _ = child.kill().await;
+		return None;
+	};
+	// It is waited for, so its id can be another's now.
+	#[cfg(unix)]
+	leader.0.take();
+	status.success().then_some(bytes)
+}
+
+/// The process group that a command leads, by its id. Dropped while the command
+/// runs, as with the task that waits for it, it ends with all it started.
+#[cfg(unix)]
+struct Leader(Option<u32>);
+
+#[cfg(unix)]
+impl Drop for Leader {
+	fn drop(&mut self) {
+		if let Some(id) = self.0 {
+			let _ = stencil_os::process::signal_group(id, stencil_os::process::Signal::Kill);
+		}
 	}
 }
 

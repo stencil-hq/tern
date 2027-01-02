@@ -43,6 +43,15 @@ impl App {
 			.and_then(|(_, s)| current(s))
 	}
 
+	/// The models the agent lists by id, one for each thinking level.
+	pub(super) fn listed_models(&self) -> &[legacy::Model] {
+		self
+			.session
+			.legacy
+			.as_ref()
+			.map_or(&[], |models| &models.available)
+	}
+
 	/// Uploads what the open subagent looked at. The loop comes back for the
 	/// rest, taking keys and the agent's events in between.
 	fn show_pictures(&mut self, ui: &mut Ui) {
@@ -178,6 +187,7 @@ impl App {
 				mode,
 				context: usage.map(|u| (u.used, u.size)),
 				cost: self.transcript.session.cost.as_ref(),
+				status: self.status_line.as_ref().map_or("", |line| line.text()),
 				ghost: &ghost,
 				folded: child.is_none() && self.overlays.folded(),
 			},

@@ -907,6 +907,7 @@ impl App {
 		self.sign_in.signed_out = false;
 		self.index_session(None);
 		self.ask_quota();
+		self.load_status_line();
 		let effort = self
 			.launch
 			.effort
