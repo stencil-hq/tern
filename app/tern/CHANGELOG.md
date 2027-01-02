@@ -13,6 +13,12 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Fixed
+
+#### omp & agent chats
+
+- Tern could stall when a plugin read recent messages from a long agent chat
+
 ## 1.1.0
 
 ### Added
