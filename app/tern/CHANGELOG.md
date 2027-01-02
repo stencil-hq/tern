@@ -13,6 +13,10 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Fixed
+
+- With **Hibernate idle panes** on, a chat could still go to sleep and stop a background job listed only in a temporary view
+
 ## 1.1.0
 
 ### Added

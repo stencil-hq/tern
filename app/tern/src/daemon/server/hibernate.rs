@@ -1258,6 +1258,7 @@ impl Daemon {
 		if manual {
 			return None;
 		}
+		let stand_in = surfaces.stand_in();
 		let idle = [
 			(
 				// Any record, not the most urgent: after a failed turn, a helper or
@@ -1276,7 +1277,7 @@ impl Daemon {
 			),
 			(
 				matches!(p.attention.state(), AttentionState::Working | AttentionState::Waiting)
-					|| surfaces.stand_in().is_some_and(|s| {
+					|| stand_in.is_some_and(|s| {
 						!s.drawn
 							&& surfaces
 								.get(s.inline)
@@ -1300,8 +1301,11 @@ impl Daemon {
 			.find(|(on, _)| *on)
 			.map(|&(_, reason)| reason)
 			.or_else(|| {
+				let screen = stand_in.and_then(|s| surfaces.get(s.screen));
 				inline
-					.is_some_and(has_background_jobs)
+					.into_iter()
+					.chain(screen)
+					.any(has_background_jobs)
 					.then_some("it runs background jobs")
 			})
 	}

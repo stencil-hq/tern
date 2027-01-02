@@ -8711,8 +8711,8 @@ fn automatic_sleep_waits_for_background_jobs_after_the_turn() {
 	pane.term.screen_mut().feed(b"\x1b]7501;state=done\x07");
 	answer(7, pane);
 	let job = idle_job(&mut daemon);
-	let feed = |daemon: &mut Daemon, seq, ops: serde_json::Value| {
-		let frame = serde_json::json!({"sf": "s1", "s": seq, "ops": ops});
+	let feed = |daemon: &mut Daemon, sf: &str, seq, ops: serde_json::Value| {
+		let frame = serde_json::json!({"sf": sf, "s": seq, "ops": ops});
 		let pane = daemon.panes.get_mut(&7).unwrap();
 		pane
 			.term
@@ -8722,6 +8722,7 @@ fn automatic_sleep_waits_for_background_jobs_after_the_turn() {
 	};
 	feed(
 		&mut daemon,
+		"s1",
 		2,
 		serde_json::json!([
 			["add", "jobs", "dock", null, {"id": "jobs", "k": "col", "p": {"role": "omp.hud.jobs"}, "c": [
@@ -8739,18 +8740,35 @@ fn automatic_sleep_waits_for_background_jobs_after_the_turn() {
 	assert!(daemon.can_sleep(7), "an explicit Hibernate pane is still allowed");
 
 	for (seq, status) in [(3, serde_json::json!("queued")), (4, serde_json::Value::Null)] {
-		feed(&mut daemon, seq, serde_json::json!([["set", "job", {"status": status}]]));
+		feed(&mut daemon, "s1", seq, serde_json::json!([["set", "job", {"status": status}]]));
 		assert!(daemon.sleep_candidate(7, false).is_err(), "active job status: {status}");
 	}
-	feed(&mut daemon, 5, serde_json::json!([["set", "job", {"status": "done"}]]));
+	feed(&mut daemon, "s1", 5, serde_json::json!([["set", "job", {"status": "done"}]]));
 	assert!(daemon.sleep_candidate(7, false).is_ok(), "a finished row does not keep it awake");
-	feed(&mut daemon, 6, serde_json::json!([["del", "job"]]));
+	feed(&mut daemon, "s1", 6, serde_json::json!([["del", "job"]]));
+
+	// Only the stand-in lists the next job. ACP rows can omit status.
+	idle_job(&mut daemon);
+	let screen = daemon.panes.get_mut(&7).unwrap().term.screen_mut();
+	screen.feed(b"\x1b_tsp;o;{\"id\":\"s2\",\"mode\":\"screen\",\"inline\":true}\x1b\\");
+	let dock = serde_json::json!({"id":"dock", "k":"col", "c":[
+		{"id":"jobs", "k":"col", "p":{"role":"omp.hud.jobs"}, "c":[
+			{"id":"job", "k":"row", "p":{"role":"omp.hud.job"}}
+		]}
+	]});
+	feed(&mut daemon, "s2", 1, serde_json::json!([["add", "dock", "s2", null, dock]]));
+	assert!(daemon.can_sleep(7), "manual sleep is still available");
+	daemon.scan_idle_with(daemon.defaults.hibernate.clone());
+	settle_sleep(&mut daemon, &wakeup);
+	assert!(daemon.panes[&7].sleep.is_awake() && job.alive(), "the stand-in job is active");
+
+	feed(&mut daemon, "s2", 2, serde_json::json!([["set", "job", {"status": "done"}]]));
 	idle_job(&mut daemon);
 	daemon.scan_idle_with(daemon.defaults.hibernate.clone());
 	settle_sleep(&mut daemon, &wakeup);
 	assert!(
 		daemon.panes[&7].is_hibernated() && !job.alive(),
-		"the pane can sleep when the job goes away"
+		"a completed job can stay in the dock"
 	);
 }
 
