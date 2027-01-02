@@ -1090,6 +1090,8 @@ pub struct Worker {
 	events:  Receiver<Event>,
 	/// Cancels the sign-in last begun, whichever window did.
 	waiting: Arc<Mutex<Option<Arc<AtomicBool>>>>,
+	/// [`Self::knows_session`].
+	known:   Arc<AtomicBool>,
 }
 
 impl Worker {
@@ -1117,10 +1119,15 @@ impl Worker {
 	fn spawn(secrets: Secrets, wake: stencil_thread::Wake, role: Role) -> io::Result<Self> {
 		let (jobs, rx) = flume::unbounded();
 		let (reply, events) = flume::unbounded();
-		let first = (reply.clone(), wake);
+		let known = Arc::<AtomicBool>::default();
+		let listeners = Listeners {
+			windows: vec![(reply.clone(), wake)],
+			current: None,
+			known:   Arc::clone(&known),
+		};
 		stencil_thread::Builder::new("tern-account", stencil_thread::Qos::User)
-			.spawn(move || work(&rx, first, &secrets, role))?;
-		Ok(Self { jobs, reply, events, waiting: Arc::default() })
+			.spawn(move || work(&rx, listeners, &secrets, role))?;
+		Ok(Self { jobs, reply, events, waiting: Arc::default(), known })
 	}
 
 	/// A separate inbox for a sibling window, sharing the same session and
@@ -1128,7 +1135,20 @@ impl Worker {
 	pub(crate) fn subscribe(&self, wake: stencil_thread::Wake) -> Self {
 		let (reply, events) = flume::unbounded();
 		let _ = self.jobs.send(Job::Subscribe(reply.clone(), wake));
-		Self { jobs: self.jobs.clone(), reply, events, waiting: Arc::clone(&self.waiting) }
+		Self {
+			jobs: self.jobs.clone(),
+			reply,
+			events,
+			waiting: Arc::clone(&self.waiting),
+			known: Arc::clone(&self.known),
+		}
+	}
+
+	/// Whether it learned if someone is signed in. Until then (the keyring
+	/// is still locked, or its session could not be read) an access token
+	/// may come all the same: each request reads the store again.
+	pub fn knows_session(&self) -> bool {
+		self.known.load(Ordering::Relaxed)
 	}
 
 	/// Reads the stored session ([`Event::Loaded`]), waiting while the
@@ -1186,6 +1206,8 @@ type Listener = (Sender<Event>, stencil_thread::Wake);
 struct Listeners {
 	windows: Vec<Listener>,
 	current: Option<Account>,
+	/// Whether `current` was learned ([`Worker::knows_session`]).
+	known:   Arc<AtomicBool>,
 }
 
 impl Listeners {
@@ -1223,6 +1245,8 @@ impl Listeners {
 		let changed = change.is_some();
 		if let Some(account) = change {
 			self.current = account.cloned();
+			// Before the event, so the windows it wakes see it.
+			self.known.store(true, Ordering::Relaxed);
 		}
 		self.windows.retain(|(tx, _)| !tx.is_disconnected());
 		let mut recipient = None;
@@ -1247,8 +1271,7 @@ impl Listeners {
 }
 
 /// The worker loop; ends when the last handle goes.
-fn work(jobs: &Receiver<Job>, first: Listener, secrets: &Secrets, role: Role) {
-	let mut listeners = Listeners { windows: vec![first], current: None };
+fn work(jobs: &Receiver<Job>, mut listeners: Listeners, secrets: &Secrets, role: Role) {
 	tracing::debug!(?role, "account worker started");
 	let mut session = Session {
 		directory: crate::settings::config_dir(),
@@ -1580,7 +1603,8 @@ mod tests {
 
 		let (first, a) = flume::unbounded();
 		let (second, b) = flume::unbounded();
-		let mut listeners = Listeners { windows: vec![(first, Wake::Noop)], current: None };
+		let mut listeners =
+			Listeners { windows: vec![(first, Wake::Noop)], current: None, known: Arc::default() };
 		listeners.subscribe((second.clone(), Wake::Noop));
 		let failed = Event::SignIn { flow: 1, outcome: SignIn::Failed("denied".into()) };
 		listeners.publish(failed.clone(), Some(&second));

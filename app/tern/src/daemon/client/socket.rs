@@ -26,6 +26,14 @@ pub(in crate::daemon) trait Transport: Send + Sync {
 	fn send_pull(&self, request: &Request, _generation: u64) {
 		self.send(request);
 	}
+	/// Sends `request`, telling `passage` the connection it goes out on
+	/// ([`Shared::generation`]): `generation`, the current one, but for a
+	/// link that queues requests across an outage, which tells as it writes
+	/// it.
+	fn send_noted(&self, request: &Request, passage: Passage, generation: u64) {
+		passage.out(generation);
+		self.send(request);
+	}
 	/// Ends the connection; the daemon keeps every program running.
 	fn close(&self);
 	/// Whether a daemon answers what it sends: not a replayed recording's

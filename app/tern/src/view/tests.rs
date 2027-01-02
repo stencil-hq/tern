@@ -1,3 +1,6 @@
+#[cfg(desktop)]
+mod record;
+
 /// A `#fragment` finds its heading as GitHub anchors it: repeats
 /// numbered per view, an emoji's dash kept, `user-content-` and case
 /// ignored, and only under the root asked.

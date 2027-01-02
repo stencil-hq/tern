@@ -2,7 +2,9 @@
 //!
 //! Record pane (the palette, a terminal's pane menu) has the pane's daemon
 //! write what its program writes into an `.ompcast` v2 clip
-//! ([`crate::daemon::wire::Request::Record`]); Stop recording uploads it.
+//! ([`crate::daemon::wire::Request::Record`]); stopping it uploads it where
+//! the window can, which every control that stops one says ([`stop_label`]).
+//! One that did not say so never uploads ([`stop`]).
 //!
 //! While a pane is recorded, its edge glows red (stage.css
 //! `.tn-pane.recording`, over the agent glow; dimmed and still while paused)
@@ -20,7 +22,7 @@
 //! saved under Tern's state directory (`recordings/`), and the toast names
 //! the file.
 
-use std::time::Duration;
+use std::{borrow::Cow, time::Duration};
 
 use stencil_hash::HashMap;
 use stencil_i18n::tr;
@@ -33,7 +35,7 @@ use super::Tern;
 use super::services::Capability;
 use crate::{
 	daemon::{
-		client::{Client, Recorded, Recording},
+		client::{Client, Recorded, Recording, Sent},
 		wire::{self, RecordAction, RecordPhase},
 	},
 	session::{
@@ -64,9 +66,25 @@ pub struct Recorder {
 	/// Where each pane's recording stood when the window last rendered:
 	/// news that changes it renders again ([`poll`]).
 	seen:      HashMap<u64, RecordPhase>,
+	/// The stops that no clip or error answered yet, oldest first.
+	stopped:   Vec<Stopped>,
 	/// The uploads under way.
 	#[cfg(desktop)]
 	uploads:   Vec<flume::Receiver<Uploaded>>,
+}
+
+/// A stop this window asked for ([`stop`]).
+struct Stopped {
+	pane:   u64,
+	/// Whom it asked.
+	client: Client,
+	/// The connection it went out on, which its answer comes back on.
+	sent:   Sent,
+	/// What was pressed named the upload.
+	named:  bool,
+	/// That connection is lost: it goes once the answers that came before
+	/// are taken ([`poll`]).
+	over:   bool,
 }
 
 #[cfg(desktop)]
@@ -87,8 +105,14 @@ enum Look {
 	Uploading,
 }
 
-#[derive(Clone)]
-struct PillAction(u64, RecordAction);
+/// What a control's button does to the recording of a pane.
+#[derive(Clone, Copy)]
+enum PillAction {
+	Pause(u64),
+	Resume(u64),
+	/// Stops it, its label naming the upload or not.
+	Stop(u64, bool),
+}
 
 /// A pane's floating recording control (`.tn-rec`).
 pub struct Pill {
@@ -102,15 +126,31 @@ impl Pill {
 	pub fn mount(ui: &mut Document, body: NodeId) -> Self {
 		let host = ui!(retain ui, body => <div class="tn-rec-host"/>);
 		ui.on_action::<PillAction>(host, |doc, action| {
-			let PillAction(id, action) = action.clone();
-			super::defer(doc, move |app| act(app, id, action));
+			let action = *action;
+			super::defer(doc, move |app| match action {
+				PillAction::Pause(id) => {
+					act(app, id, RecordAction::Pause);
+				},
+				PillAction::Resume(id) => {
+					act(app, id, RecordAction::Resume);
+				},
+				PillAction::Stop(id, uploads) => stop(app, id, uploads),
+			});
 			true
 		});
 		Self { host, timer: None }
 	}
 
-	/// Shows `look` for pane `id`, its recording at `elapsed`.
-	fn show(&mut self, ui: &mut Document, id: u64, look: Option<Look>, elapsed: Duration) {
+	/// Shows `look` for pane `id`, its recording at `elapsed`; `uploads` as
+	/// [`uploads`] says.
+	fn show(
+		&mut self,
+		ui: &mut Document,
+		id: u64,
+		look: Option<Look>,
+		elapsed: Duration,
+		uploads: bool,
+	) {
 		ui!(patch ui, self.host =>
 			<div class="tn-rec-host">
 				if let Some(look) = look {
@@ -123,7 +163,7 @@ impl Pill {
 							<span class="tn-rec-time" role="timer">{clock(elapsed)}</span>
 						}
 						<span class="tn-rec-note">{match look {
-							Look::Recording => std::borrow::Cow::Borrowed(""),
+							Look::Recording => Cow::Borrowed(""),
 							Look::Paused => tr!("stage.record.paused"),
 							Look::Full => tr!("stage.record.limit_reached"),
 							Look::Uploading => tr!("stage.record.uploading"),
@@ -131,16 +171,16 @@ impl Pill {
 						if look == Look::Recording {
 							<button class="tn-rec-btn" type="button" title={tr!("stage.record.pause_recording")}
 								aria-label={tr!("stage.record.pause_recording")}
-								on:click={PillAction(id, RecordAction::Pause)}><i:pause/></button>
+								on:click={PillAction::Pause(id)}><i:pause/></button>
 						} else if look == Look::Paused {
 							<button class="tn-rec-btn" type="button" title={tr!("stage.record.resume_recording")}
 								aria-label={tr!("stage.record.resume_recording")}
-								on:click={PillAction(id, RecordAction::Resume)}><i:play/></button>
+								on:click={PillAction::Resume(id)}><i:play/></button>
 						}
 						if look != Look::Uploading {
-							<button class="tn-rec-btn tn-rec-stop" type="button" title={tr!("stage.record.stop_recording_and_upload")}
-								aria-label={tr!("stage.record.stop_recording")}
-								on:click={PillAction(id, RecordAction::Stop)}><i:stop/></button>
+							<button class="tn-rec-btn tn-rec-stop" type="button" title={stop_label(uploads)}
+								aria-label={stop_label(uploads)}
+								on:click={PillAction::Stop(id, uploads)}><i:stop/></button>
 						}
 					</div>
 				}
@@ -190,8 +230,36 @@ fn recordable(session: &Session, id: u64) -> bool {
 		&& client(session, id).is_some_and(|c| c.level() >= wire::RECORD_LEVEL)
 }
 
-/// Whether the pane menu offers Record pane or Stop recording for pane
-/// `id`.
+/// Whether a clip that comes back to this window goes up as far as it
+/// knows: it is signed in, or the saved session was not read yet
+/// ([`super::account::may_get_token`]).
+#[cfg(desktop)]
+pub fn uploads(app: &Tern) -> bool {
+	super::account::may_get_token(app)
+}
+
+/// A phone or a browser tab uploads nothing.
+#[cfg(not(desktop))]
+pub const fn uploads(_: &Tern) -> bool {
+	false
+}
+
+/// What stopping a recording is called; `uploads` as [`uploads`] says.
+fn stop_label(uploads: bool) -> Cow<'static, str> {
+	if uploads {
+		tr!("stage.record.stop_recording_and_upload")
+	} else {
+		tr!("stage.record.stop_recording")
+	}
+}
+
+/// What stopping a recording from window `app` is called.
+pub fn stop_label_in(app: &Tern) -> Cow<'static, str> {
+	stop_label(uploads(app))
+}
+
+/// Whether the pane menu offers to record pane `id`, or to stop recording
+/// it.
 pub fn offered(app: &Tern, id: u64) -> bool {
 	recording(&app.session, id).is_some() || (cfg!(native) && recordable(&app.session, id))
 }
@@ -201,7 +269,8 @@ pub fn available(app: &Tern) -> bool {
 	app.session.focus_id().is_some_and(|id| offered(app, id))
 }
 
-/// Whether the focused pane is recorded: Record pane reads Stop recording.
+/// Whether the focused pane is recorded: Record pane stops the recording and
+/// reads so ([`stop_label_in`]).
 pub fn focused_recording(app: &Tern) -> bool {
 	app.session
 		.focus_id()
@@ -211,16 +280,31 @@ pub fn focused_recording(app: &Tern) -> bool {
 /// Record pane on the focused pane ([`toggle`]).
 pub fn toggle_focused(app: &mut Tern) {
 	if let Some(id) = app.session.focus_id() {
-		toggle(app, id);
+		let uploads = uploads(app);
+		toggle(app, id, uploads);
 	}
 }
 
-/// Starts recording pane `id`, or stops recording it.
-pub fn toggle(app: &mut Tern, id: u64) {
+/// Starts recording pane `id`, or stops recording it; `uploads` as [`stop`]
+/// takes it.
+pub fn toggle(app: &mut Tern, id: u64, uploads: bool) {
 	if recording(&app.session, id).is_some() {
-		act(app, id, RecordAction::Stop);
+		stop(app, id, uploads);
 	} else {
 		start(app, id);
+	}
+}
+
+/// Stops recording pane `id`. Its clip goes up only if what was pressed
+/// named the upload (`uploads`), whoever signs in until it comes back, here
+/// or in another Tern.
+fn stop(app: &mut Tern, id: u64, uploads: bool) {
+	if let Some(sent) = act(app, id, RecordAction::Stop)
+		&& let Some(client) = client(&app.session, id).cloned()
+	{
+		app.recorder
+			.stopped
+			.push(Stopped { pane: id, client, sent, named: uploads, over: false });
 	}
 }
 
@@ -243,11 +327,12 @@ fn start(app: &mut Tern, id: u64) {
 	act(app, id, RecordAction::Start { title });
 }
 
-/// Asks pane `id`'s daemon to do `action` to its recording.
-fn act(app: &mut Tern, id: u64, action: RecordAction) {
-	let sent = client(&app.session, id).map(|client| client.record(native(id), action));
-	match sent {
-		Some(Ok(())) => {},
+/// Asks pane `id`'s daemon to do `action` to its recording: where that went,
+/// if it was asked.
+fn act(app: &mut Tern, id: u64, action: RecordAction) -> Option<Sent> {
+	let asked = client(&app.session, id).map(|client| client.record(native(id), action));
+	let sent = match asked {
+		Some(Ok(sent)) => Some(sent),
 		Some(Err(error)) => {
 			stencil_kit::toast_level(
 				&mut app.ui,
@@ -255,6 +340,7 @@ fn act(app: &mut Tern, id: u64, action: RecordAction) {
 				&tr!("stage.record.can_t_record_this_pane"),
 				&error.to_string(),
 			);
+			None
 		},
 		None => {
 			stencil_kit::toast_level(
@@ -263,9 +349,11 @@ fn act(app: &mut Tern, id: u64, action: RecordAction) {
 				&tr!("stage.record.can_t_record_this_pane"),
 				&tr!("stage.record.its_host_is_not_connected"),
 			);
+			None
 		},
-	}
+	};
 	app.render();
+	sent
 }
 
 /// Shows pane `id`'s recording on its pane (`root`'s classes, the glow) and
@@ -277,6 +365,7 @@ pub(super) fn sync_pane(
 	id: u64,
 	session: &Session,
 	recorder: &Recorder,
+	uploads: bool,
 ) {
 	let state = recording(session, id);
 	let look = match state.map(|r| r.phase) {
@@ -288,12 +377,13 @@ pub(super) fn sync_pane(
 	ui.toggle_class(root, "recording", state.is_some());
 	ui.toggle_class(root, "rec-still", matches!(look, Some(Look::Paused | Look::Full)));
 	ui.toggle_class(root, "rec-shown", look.is_some());
-	pill.show(ui, id, look, state.map_or_default(|r| r.elapsed));
+	pill.show(ui, id, look, state.map_or_default(|r| r.elapsed), uploads);
 }
 
 /// The time on pane `id`'s control is due a new second.
 fn tick(app: &mut Tern, id: u64) {
 	let state = recording(&app.session, id);
+	let uploads = uploads(app);
 	let Tern { ui, stage, .. } = app;
 	let Some(pill) = stage.record_pill(id) else {
 		return;
@@ -301,7 +391,7 @@ fn tick(app: &mut Tern, id: u64) {
 	pill.timer = None;
 	// Other phases render when the session reports the transition.
 	if let Some(r) = state.filter(|r| r.phase == RecordPhase::Recording) {
-		pill.show(ui, id, Some(Look::Recording), r.elapsed);
+		pill.show(ui, id, Some(Look::Recording), r.elapsed, uploads);
 	}
 }
 
@@ -309,6 +399,16 @@ fn tick(app: &mut Tern, id: u64) {
 /// window go up; true when a recording's state changed, so the window
 /// renders.
 pub fn poll(app: &mut Tern) -> bool {
+	let Tern { session, recorder, .. } = app;
+	// A client that was replaced answers no more.
+	recorder
+		.stopped
+		.retain(|stop| client(session, stop.pane).is_some_and(|c| c.same(&stop.client)));
+	// Nor does a connection that the client's link lost. Looked at before the
+	// clips are taken: all that came on it are among them, and need its stops.
+	for stop in &mut recorder.stopped {
+		stop.over = !stop.client.may_answer(&stop.sent);
+	}
 	let mut ended = Vec::new();
 	for host in app.session.hosts() {
 		if let Some(client) = host.link.client() {
@@ -324,6 +424,7 @@ pub fn poll(app: &mut Tern) -> bool {
 	for (id, recorded) in ended {
 		finished(app, id, recorded);
 	}
+	app.recorder.stopped.retain(|stop| !stop.over);
 	let now: HashMap<u64, RecordPhase> = app
 		.session
 		.panes
@@ -337,14 +438,33 @@ pub fn poll(app: &mut Tern) -> bool {
 	changed
 }
 
-/// A recording of pane `id` ended with its clip, or why there is none.
+/// A recording of pane `id` ended with its clip, or why there is none. The
+/// clip goes up if every stop still unanswered on its connection, or waiting
+/// for the link, named the upload; one its pane ended, where the controls
+/// name it now.
 fn finished(app: &mut Tern, id: u64, recorded: Recorded) {
+	let conn = recorded.conn;
+	let stopped = &mut app.recorder.stopped;
+	let answered = |stop: &Stopped| stop.pane == id && stop.sent.went_on(conn);
 	match recorded.cast {
 		Ok(cast) => {
-			tracing::info!(pane = id, bytes = cast.len(), "pane recording to upload");
-			upload(app, id, cast);
+			let named = stopped
+				.iter()
+				.filter(|stop| stop.pane == id && (stop.sent.went_on(conn) || stop.sent.waits()))
+				.map(|stop| stop.named)
+				.reduce(|a, b| a && b);
+			if let Some(first) = stopped.iter().position(answered) {
+				stopped.remove(first);
+			}
+			let uploads = named.unwrap_or_else(|| uploads(app));
+			tracing::info!(pane = id, bytes = cast.len(), uploads, "pane recording came back");
+			upload(app, id, cast, uploads);
 		},
 		Err(error) => {
+			// A second press on Stop fails before the first one's clip comes.
+			if let Some(last) = stopped.iter().rposition(answered) {
+				stopped.remove(last);
+			}
 			tracing::warn!(pane = id, %error, "pane recording failed");
 			stencil_kit::toast_level(
 				&mut app.ui,
@@ -391,13 +511,16 @@ impl Bearer {
 	}
 }
 
-/// Posts pane `id`'s clip `cast` to the live clip service on a worker;
-/// [`poll_uploads`] takes the outcome.
+/// Posts pane `id`'s clip `cast` to the live clip service on a worker
+/// ([`poll_uploads`] takes the outcome), or saves it where nothing said that
+/// it `uploads`: the worker may get a token of a session the window has not
+/// heard of.
 #[cfg(desktop)]
-fn upload(app: &mut Tern, id: u64, cast: bytes::Bytes) {
+fn upload(app: &mut Tern, id: u64, cast: bytes::Bytes, uploads: bool) {
 	let bearer = super::account::access(app)
 		.map(Bearer::Access)
-		.or_else(|| super::account::scripted_in(app).then_some(Bearer::Scripted));
+		.or_else(|| super::account::scripted_in(app).then_some(Bearer::Scripted))
+		.filter(|_| uploads);
 	let Some(bearer) = bearer else {
 		failed_upload(
 			app,
@@ -442,7 +565,7 @@ fn failed_upload(app: &mut Tern, id: u64, cast: &[u8], error: String) {
 /// A window that can't upload (no account here): the clip is saved, and a
 /// toast says where.
 #[cfg(all(native, not(desktop)))]
-fn upload(app: &mut Tern, id: u64, cast: bytes::Bytes) {
+fn upload(app: &mut Tern, id: u64, cast: bytes::Bytes, _uploads: bool) {
 	failed_upload(
 		app,
 		id,
@@ -453,7 +576,7 @@ fn upload(app: &mut Tern, id: u64, cast: bytes::Bytes) {
 
 /// A browser tab keeps no files: the clip is dropped, and a toast says so.
 #[cfg(wasm)]
-fn upload(app: &mut Tern, _id: u64, _cast: bytes::Bytes) {
+fn upload(app: &mut Tern, _id: u64, _cast: bytes::Bytes, _uploads: bool) {
 	stencil_kit::toast_level(
 		&mut app.ui,
 		ToastLevel::Error,

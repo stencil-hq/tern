@@ -74,6 +74,9 @@ pub struct Menus {
 	opener:  Option<NodeId>,
 	/// The open tab menu's limit sliders' values.
 	draft:   Option<Draft>,
+	/// Whether the open pane menu's Stop recording names the upload
+	/// ([`account_changed`]); `None` without that row.
+	uploads: Option<bool>,
 	/// [`Menus::pressed_command`].
 	command: Option<(u64, Arc<PromptBar>)>,
 }
@@ -407,6 +410,7 @@ pub fn close(app: &mut Tern) -> bool {
 	let mut closed = false;
 	app.menus.invoker = None;
 	app.menus.pressed = false;
+	app.menus.uploads = None;
 	if let Some(menu) = app.menus.open.take() {
 		closed = menu.is_open(&app.ui);
 		menu.close(&mut app.ui);
@@ -428,6 +432,15 @@ pub fn close(app: &mut Tern) -> bool {
 	}
 	settle(app);
 	closed
+}
+
+/// Closes the pane menu when its Stop recording no longer says whether the
+/// clip goes up: a menu's rows stay as they opened.
+pub(super) fn account_changed(app: &mut Tern) {
+	let said = app.menus.uploads.filter(|_| app.menus.open.is_some());
+	if said.is_some_and(|said| said != super::record::uploads(app)) {
+		close(app);
+	}
 }
 
 /// A key went down or text came in.
@@ -908,6 +921,7 @@ fn open_pane_menu(
 	items.extend(layout_items(app));
 	items.push(MenuItem::separator());
 	let mut tools = Vec::new();
+	let mut uploads = None;
 	if shell {
 		if !chat {
 			tools.extend([Command::Find, Command::OpenScrollback].map(item));
@@ -917,7 +931,8 @@ fn open_pane_menu(
 		}
 		if super::record::offered(app, id) {
 			let (label, icon) = if super::record::recording(&app.session, id).is_some() {
-				(stencil_i18n::tr!("core.menus.stop_recording"), Icon::Stop)
+				uploads = Some(super::record::uploads(app));
+				(super::record::stop_label_in(app), Icon::Stop)
 			} else {
 				(stencil_i18n::tr!("core.menus.record"), Command::RecordPane.icon())
 			};
@@ -928,7 +943,7 @@ fn open_pane_menu(
 					.on_click(move |doc: &mut Document| {
 						super::defer(doc, move |app| {
 							close(app);
-							super::record::toggle(app, id);
+							super::record::toggle(app, id, uploads == Some(true));
 						});
 					}),
 			);
@@ -953,6 +968,7 @@ fn open_pane_menu(
 	items.push(close_item());
 	let menu = open(app, x, y, invoker, items);
 	at_pointer(app, menu, invoker);
+	app.menus.uploads = uploads;
 	if let Some(root) = copy_target {
 		app.ui.add_class(root, "copy-target");
 		app.menus.preview = Some(root);

@@ -42,6 +42,14 @@ impl Client {
 		self.shared.welcomed(2, level, None);
 	}
 
+	/// The link drops and comes back by itself, as a remote host's does:
+	/// this same client, on another connection (window tests).
+	pub(crate) fn drop_and_return(&self) {
+		self.drops();
+		self.shared.welcomed(self.conn_id() + 1, self.level(), None);
+		self.shared.reconnected();
+	}
+
 	/// The daemon is gone for good (window tests).
 	pub(crate) fn lose(&self) {
 		self.shared.push(Update::Lost);

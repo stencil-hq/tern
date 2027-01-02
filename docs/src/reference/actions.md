@@ -169,7 +169,7 @@ Every command can be overridden. The override is consulted at the top of the com
 | `copy_command_and_output` | Copy command and output | | | The line `copy_command` takes and, under it, what `copy_command_output` copies; from a right-click's menu, those of the command under it |
 | `toggle_output_fold` | Fold or unfold long output | | | With Command blocks on, the output of the command `copy_command` takes if it can fold, else the long command output nearest the view; clicking its `▸ N more lines` marker does the same |
 | `clear` | Clear screen and scrollback | ⇧⌘K | Ctrl+Shift+K | |
-| `record_pane` | Record pane | | | Records the focused terminal's output (its pane menu too; signed in to Stencil); on a recorded pane it reads Stop recording, which uploads the clip to live.omp.sh and copies its link |
+| `record_pane` | Record pane | | | Records the focused terminal's output (its pane menu too; signed in to Stencil); on a recorded pane it reads Stop recording and upload, which uploads the clip to live.omp.sh and copies its link, or Stop recording in a window that can't upload |
 | `restart` | Restart shell | | | |
 | `hibernate_pane` | Hibernate pane | | | Stops the focused pane's process to free memory, keeping its scrollback; it resumes when woken. Needs Settings › Agents › Hibernate idle panes (on by default) |
 | `wake_pane` | Wake pane | | | Resumes a hibernated pane |

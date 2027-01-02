@@ -106,8 +106,9 @@ use profile_session::Followed;
 pub use profile_session::ProfileSession;
 pub use screen_session::ScreenSession;
 use screen_session::Shown;
-pub(super) use shared::Shared;
+pub use shared::Sent;
 use shared::{Delivery, Offer, PaneLink, Pending};
+pub(super) use shared::{Passage, Shared};
 pub(super) use socket::*;
 pub use sqlite_session::SqliteSession;
 use sqlite_session::SqliteTrack;
@@ -192,6 +193,8 @@ pub struct Recorded {
 	/// The clip (gzipped `.ompcast` v2 JSON lines, as live.omp.sh takes
 	/// it), or why there is none.
 	pub cast: Result<Bytes, String>,
+	/// The connection it came on ([`Sent::went_on`]).
+	pub conn: u64,
 }
 
 /// How long a restarting daemon gets to see the windows it told leave
@@ -1578,19 +1581,26 @@ impl Client {
 	/// Starts, pauses, resumes, stops or discards pane `pane`'s recording
 	/// ([`Request::Record`], fire-and-forget): [`Client::recording`] follows
 	/// where it is, and a stopped one's clip comes to
-	/// [`Client::take_recorded`] (as does why a start failed).
+	/// [`Client::take_recorded`] (as does why a start failed), on the
+	/// connection the request went out on.
 	///
 	/// # Errors
 	/// When the daemon is older than [`wire::RECORD_LEVEL`].
-	pub fn record(&self, pane: u64, action: wire::RecordAction) -> io::Result<()> {
+	pub fn record(&self, pane: u64, action: wire::RecordAction) -> io::Result<Sent> {
 		if self.shared.level() < wire::RECORD_LEVEL {
 			return Err(io::Error::new(
 				io::ErrorKind::Unsupported,
 				stencil_i18n::tr!("daemon.client.session_too_old_record_panes_restart",).into_owned(),
 			));
 		}
-		self.shared.send(&Request::Record { pane, action });
-		Ok(())
+		Ok(self.shared.send_noted(&Request::Record { pane, action }))
+	}
+
+	/// Whether the daemon may still answer the request of `sent`: it waits
+	/// for the link, or went out on the connection there is now. An answer
+	/// that came before that connection was lost may still be queued.
+	pub fn may_answer(&self, sent: &Sent) -> bool {
+		sent.open_at(self.shared.generation())
 	}
 
 	/// The local daemon's last confirmation of this pane's live PTY child.

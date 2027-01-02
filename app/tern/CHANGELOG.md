@@ -13,6 +13,10 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Fixed
+
+- Stop recording now says whether it also uploads the clip, including in the pane menu, palette, and Stop button
+
 ## 1.1.0
 
 ### Added

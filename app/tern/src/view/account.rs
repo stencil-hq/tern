@@ -152,6 +152,19 @@ pub const fn signed_out(app: &Tern) -> bool {
 	app.account.applies && !app.account.signed_in
 }
 
+/// Whether the account worker gets this window a token as far as it knows:
+/// it is signed in, or the saved session was not read yet (a keyring left
+/// locked), which the worker tries again for each token.
+#[cfg(desktop)]
+pub fn may_get_token(app: &Tern) -> bool {
+	signed_in(app)
+		|| app
+			.account
+			.worker
+			.as_ref()
+			.is_some_and(|worker| !worker.knows_session())
+}
+
 /// Only the launch window (or its heir) starts process-wide services.
 #[cfg(desktop)]
 pub(super) const fn carries_services(app: &Tern) -> bool {
@@ -225,6 +238,7 @@ impl Reaction for View {
 
 	fn react(app: &mut Tern, _: NodeId, (): &(), _: Change) {
 		let _span = tracing::trace_span!("signin_sync").entered();
+		menus::account_changed(app);
 		if !is_shown(app) {
 			if let Some(dialog) = app.account.dialog.take() {
 				dialog.close(&mut app.ui);

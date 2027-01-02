@@ -831,6 +831,7 @@ impl PaletteSource for Source {
 			.iter()
 			.map(|item| {
 				let action = item.action;
+				let said = (action == Action::Run(Command::RecordPane)).then(|| item.label.clone());
 				let mut row = PaletteRow::new(item.label.clone(), move |doc, activation| {
 					let how = if activation.mods.primary {
 						Some(Where::Beside)
@@ -839,7 +840,16 @@ impl PaletteSource for Source {
 					} else {
 						None
 					};
-					crate::view::defer(doc, move |app| choose_action(app, action, how));
+					let said = said.clone();
+					crate::view::defer(doc, move |app| {
+						// A held press keeps its rows ([`refresh`]): it must not
+						// upload a clip its row said nothing of.
+						if said.is_some_and(|said| said != Command::RecordPane.label_in(app)) {
+							super::stage::focus_grid(app);
+							return;
+						}
+						choose_action(app, action, how);
+					});
 				})
 				.after(item.after);
 				row.group.clone_from(&item.group);

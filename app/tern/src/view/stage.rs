@@ -3000,6 +3000,7 @@ fn sync(app: &mut Tern, change: Change) {
 		.collect();
 	// The panes typing in the focused terminal reaches, which wear the mark.
 	let broadcasting = super::broadcast::members(app);
+	let uploads = super::record::uploads(app);
 	let Tern { ui, session, stage, pip, recorder, .. } = app;
 	// The rows' room off the stage's foot, for what clears the home
 	// indicator, and the unfocused panes' wash (stage.css).
@@ -3275,7 +3276,7 @@ fn sync(app: &mut Tern, change: Change) {
 			ripple(ui, view, Ripple::Bell, cursor, ripples);
 		}
 		// A recording's red edge (over the agent's glow) and its control.
-		super::record::sync_pane(ui, view.root, &mut view.rec, me, session, recorder);
+		super::record::sync_pane(ui, view.root, &mut view.rec, me, session, recorder, uploads);
 	}
 	keep_whole(app);
 	linger(app);

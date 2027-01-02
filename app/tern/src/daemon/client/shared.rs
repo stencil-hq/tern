@@ -441,6 +441,65 @@ pub(super) struct SessionState {
 	pub(super) moved:     Option<crate::daemon::remote::HostSpec>,
 }
 
+/// [`Sent`]: the link has not written the request yet.
+const WAITS: u64 = u64::MAX;
+/// [`Sent`]: the link dropped the request unwritten.
+const DROPPED: u64 = u64::MAX - 1;
+
+/// Where a request went whose answer comes only on the connection it goes
+/// out on ([`Client::record`]): a link that queues requests across an outage
+/// may write it on a later one than the window asked on.
+#[derive(Debug)]
+pub struct Sent(Arc<AtomicU64>);
+
+impl Sent {
+	/// Whether it waits for the link to write it.
+	pub fn waits(&self) -> bool {
+		self.0.load(Ordering::Relaxed) == WAITS
+	}
+
+	/// Whether it went out on connection `conn` ([`Recorded::conn`]).
+	pub fn went_on(&self, conn: u64) -> bool {
+		self.0.load(Ordering::Relaxed) == conn
+	}
+
+	/// Whether an answer may still come while the link is at connection
+	/// `generation` ([`Shared::generation`]).
+	pub(super) fn open_at(&self, generation: u64) -> bool {
+		match self.0.load(Ordering::Relaxed) {
+			WAITS => true,
+			DROPPED => false,
+			// Generations only grow.
+			conn => conn >= generation,
+		}
+	}
+}
+
+/// The transport's end of a [`Sent`]; dropped unwritten, no answer comes.
+pub(in crate::daemon) struct Passage(Arc<AtomicU64>);
+
+impl Passage {
+	/// A request not written yet: the transport's end and the asker's.
+	fn open() -> (Self, Sent) {
+		let at = Arc::new(AtomicU64::new(WAITS));
+		(Self(Arc::clone(&at)), Sent(at))
+	}
+
+	/// The request goes out on connection `generation`: said before it is
+	/// written, so its answer finds it said.
+	pub(in crate::daemon) fn out(self, generation: u64) {
+		self.0.store(generation, Ordering::Relaxed);
+	}
+}
+
+impl Drop for Passage {
+	fn drop(&mut self) {
+		let _ = self
+			.0
+			.compare_exchange(WAITS, DROPPED, Ordering::Relaxed, Ordering::Relaxed);
+	}
+}
+
 /// State shared by the client, its reader and every link.
 ///
 /// Its locks inherit priority: the UI thread takes them as it polls, so it
@@ -595,6 +654,17 @@ impl Shared {
 	pub(in crate::daemon) fn send(&self, request: &Request) {
 		crate::record::request(self.recording, request);
 		self.transport.send(request);
+	}
+
+	/// Sends a request whose answer comes on the connection it goes out on,
+	/// which the returned [`Sent`] tells.
+	pub(super) fn send_noted(&self, request: &Request) -> Sent {
+		crate::record::request(self.recording, request);
+		let (passage, sent) = Passage::open();
+		self
+			.transport
+			.send_noted(request, passage, self.generation());
+		sent
 	}
 
 	/// Sends a request bound to connection `generation` so a reconnect drops
@@ -759,11 +829,18 @@ impl Shared {
 		}
 	}
 
+	/// The link's connection, counted by this client: it grows as one is lost
+	/// and as the next one's welcome comes, unlike the daemon's ids, which
+	/// start over with the daemon.
+	pub(in crate::daemon) fn generation(&self) -> u64 {
+		self.meta.pull_gen.load(Ordering::Relaxed)
+	}
+
 	/// Whether a sync request made for connection `generation` may still go
 	/// out: the link has not dropped since.
 	#[cfg(native)]
 	pub(in crate::daemon) fn pull_current(&self, generation: u64) -> bool {
-		self.meta.pull_gen.load(Ordering::Relaxed) == generation
+		self.generation() == generation
 	}
 
 	/// Queue readiness after publishing the payload, before the batch wake.
@@ -1142,7 +1219,12 @@ impl Shared {
 					Some(error) => Err(error),
 					None => Ok(cast),
 				};
-				self.session.lock().recorded.push(Recorded { pane, cast });
+				let conn = self.generation();
+				self
+					.session
+					.lock()
+					.recorded
+					.push(Recorded { pane, cast, conn });
 				self.notify(Capability::Session);
 			},
 			Reply::Tmux { pane, view } => self.push(Update::Tmux { pane, view }),
