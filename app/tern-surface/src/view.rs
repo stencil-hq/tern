@@ -2208,6 +2208,29 @@ pub struct Reading {
 	element:   NodeId,
 }
 
+/// The focused node's place in the sheet of `dock` or `layer` that scrolls
+/// it, as laid out: scrolling changes none of it.
+#[derive(Clone, Copy, PartialEq)]
+struct FocusPlace {
+	/// The sheet: the innermost box around the node with something to scroll.
+	sheet:  NodeId,
+	/// The height the sheet shows.
+	room:   f32,
+	/// The node's top in the sheet's content.
+	top:    f32,
+	/// The node's height.
+	height: f32,
+	/// The caret's top in the node's text, in a field.
+	caret:  Option<f32>,
+}
+
+impl FocusPlace {
+	/// Whether any of the node shows with the sheet scrolled to `offset`.
+	fn shows_at(&self, offset: f32) -> bool {
+		self.top < offset + self.room && self.top + self.height > offset
+	}
+}
+
 /// Keyboard focus and the editors the host's text input draws into.
 #[derive(Default)]
 pub struct Editing {
@@ -2223,6 +2246,9 @@ pub struct Editing {
 	/// The focus moved to a node since the last fit, which brings it into
 	/// view ([`reveal_focus`]).
 	focus_moved: bool,
+	/// Where the last fit left the focused node in the sheet that scrolls
+	/// it; `None` while nothing does ([`reveal_focus`]).
+	place: Option<FocusPlace>,
 	/// The editor drawing the host's IME composition ([`View::compose`]).
 	composing: Option<String>,
 	/// The editor whose caret and selection the host's text interaction
