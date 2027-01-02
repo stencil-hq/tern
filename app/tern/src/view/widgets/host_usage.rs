@@ -253,17 +253,17 @@ mod tests {
 		let (p, source) = feeds.provider("anthropic").unwrap();
 		assert!(p.name.ends_with(" · Loft"), "{}", p.name);
 		assert!(matches!(source, Source::Host(_)));
-		assert_eq!((p.peak(), p.accounts.len()), (0.25, 1));
+		assert_eq!((p.peak().unwrap().used, p.accounts.len()), (0.25, 1));
 		assert_eq!(feeds.providers().count(), 1);
 		feeds.host = 2;
-		assert_eq!(feeds.provider("anthropic").unwrap().0.peak(), 0.5);
+		assert_eq!(feeds.provider("anthropic").unwrap().0.peak().unwrap().used, 0.5);
 
 		feeds.usage = Some(crate::usage::read(&doc("anthropic", 0.75)).unwrap());
-		assert_eq!(feeds.provider("anthropic").unwrap().0.peak(), 0.5);
+		assert_eq!(feeds.provider("anthropic").unwrap().0.peak().unwrap().used, 0.5);
 		for host in [0, 3] {
 			feeds.host = host;
 			let (p, source) = feeds.provider("anthropic").unwrap();
-			assert_eq!(p.peak(), 0.75);
+			assert_eq!(p.peak().unwrap().used, 0.75);
 			assert!(matches!(source, Source::Here));
 		}
 	}
@@ -291,7 +291,7 @@ mod tests {
 		answer(&client, id, ticket + 1, Err(OmpFailure::Exited("no login".into())));
 		take(&mut feeds);
 		let (p, source) = feeds.provider("anthropic").unwrap();
-		assert_eq!(p.peak(), 0.25);
+		assert_eq!(p.peak().unwrap().used, 0.25);
 		assert_eq!(feeds.failure(Some(source)).as_deref(), Some("no login"));
 	}
 
@@ -308,7 +308,7 @@ mod tests {
 			answer(&client, id, ticket, result);
 			take_at(feeds, now);
 			let (p, _) = feeds.provider("anthropic").unwrap();
-			(p.peak(), p.held)
+			(p.peak().unwrap().used, p.held)
 		};
 		let fail = || Err(OmpFailure::Exited("timed out".into()));
 		assert_eq!(run(&mut feeds, 0, Ok(doc("anthropic", 0.25))), (0.25, None));
@@ -426,7 +426,7 @@ mod tests {
 		answer(&back, id, ticket, Ok(doc("anthropic", 0.5)));
 		take(&mut feeds);
 		let (p, _) = feeds.provider("anthropic").unwrap();
-		assert_eq!((p.peak(), p.held), (0.5, None));
+		assert_eq!((p.peak().unwrap().used, p.held), (0.5, None));
 
 		let late = NOW + jiff::SignedDuration::from_hours(25);
 		feeds.ask_hosts(&[(1, None)], false, late);

@@ -410,16 +410,12 @@ pub(super) fn usage(cx: &Cx<'_>, id: &str, style: Style) -> Face {
 	};
 	let side = Side::of(cx.app.session.settings.usage_remaining);
 	let peak = p.peak();
-	let value = match side {
-		Side::Used => peak,
-		Side::Left => side.share(peak, peak >= 1.0),
-	};
 	let meter = Meter {
 		icon,
-		value: Some(value),
+		value: peak.map(|w| w.share(side)),
 		text: usage_text(p, cx.now, side),
 		title: usage_title(p, cx.now, feeds.failure(Some(source)).as_deref(), source, side),
-		level: level(peak, (0.75, 1.0)),
+		level: peak.and_then(|w| level(w.pressure(), (0.75, 1.0))),
 		tone: p.held.map(|_| String::from("muted")),
 		..Meter::default()
 	};
@@ -435,10 +431,7 @@ pub fn usage_text(p: &Provider, now: Timestamp, side: Side) -> String {
 	headline
 		.iter()
 		.map(|w| {
-			let pct = match side {
-				Side::Used => percent(w.used),
-				Side::Left => side.pct(w.used, w.used >= 1.0),
-			};
+			let pct = w.widget_pct(side);
 			let when = w.resets.map(|at| crate::usage::left(at, now));
 			let name = p.window_name(w, true);
 			if w.meter.is_none() || name == w.label {
@@ -476,19 +469,18 @@ fn usage_title(
 		if w.meter.is_some() && w.model.is_none() && !name.ends_with(&w.label) {
 			name = format!("{} ({name})", w.label);
 		}
-		let usage = match side {
-			Side::Used => percent(w.used),
-			Side::Left => side.pct(w.used, w.used >= 1.0),
-		};
-		let line = match side {
-			Side::Used => {
-				tr!("widgets.face.window_usage", name = name.as_str(), usage = usage.as_str())
-			},
+		let usage = w.widget_pct(side);
+		match side {
+			Side::Used => out.push_str(&tr!(
+				"widgets.face.window_usage",
+				name = name.as_str(),
+				usage = usage.as_str()
+			)),
 			Side::Left => {
-				tr!("widgets.face.window_left", name = name.as_str(), usage = usage.as_str())
+				out.push('\n');
+				out.push_str(&crate::usage::remaining_label(&name, &usage));
 			},
-		};
-		out.push_str(&line);
+		}
 		if w.accounts > 1 {
 			out.push_str(&tr!("widgets.face.across_accounts", count = w.accounts));
 		}
@@ -559,6 +551,7 @@ mod tests {
 			meter: None,
 			model: None,
 			used,
+			remaining: 1.0 - used,
 			resets,
 			accounts: 1,
 		}

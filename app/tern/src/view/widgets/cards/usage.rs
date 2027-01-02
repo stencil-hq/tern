@@ -6,16 +6,15 @@
 //!   is, and the refresh button (spinning while omp answers), which replaces
 //!   the widget's own.
 //! - Pooled: each window (`5h`, `7d`, a meter such as `Fable`) with its time to
-//!   the next reset and the share of every account's limit spent, its bar
-//!   carrying one quiet mark: the share of the account that resets first, what
-//!   the pool gets back next.
+//!   the next reset and the share spent or left, as in the widget. A mark on
+//!   its bar shows that same share for the account that resets first.
 //! - Accounts (two or more): one row per account, its email's local part over
-//!   its `@domain`, then a cell per window: label, share (tinted as it fills,
-//!   red when spent), a thin meter and the time to its reset; the cell that
-//!   stops the account first is set off on a soft tint. A window spent faster
-//!   than an even spread tells when it runs out instead, behind a flame, and
-//!   leaves its reset to the tooltip. (A single account's windows say beside
-//!   the share whether they are over, on or under pace.)
+//!   its `@domain`, then a cell per window: label, share (tinted by usage, red
+//!   when spent), a thin meter and the time to its reset; the cell that stops
+//!   the account first is set off on a soft tint. A window spent faster than an
+//!   even spread tells when it runs out instead, behind a flame, and leaves its
+//!   reset to the tooltip. (A single account's windows say beside the share
+//!   whether they are over, on or under pace.)
 //! - Other accounts: those without a window of the widget (extra usage only),
 //!   and those omp has no usage for or signed out, one line each.
 //!
@@ -37,7 +36,9 @@ use super::{
 	},
 	Card, Cx,
 };
-use crate::usage::{Account, Amount, Cell, Provider, Quiet, Side, Stage, Window, left};
+use crate::usage::{
+	Account, Amount, Cell, Provider, Quiet, Side, Stage, Window, left, remaining_label,
+};
 
 /// Provider `provider`'s usage widget's card.
 pub fn card(provider: &str) -> Box<dyn Card> {
@@ -366,41 +367,26 @@ fn usage(p: &Provider, now: Timestamp, side: Side) -> (Body, String) {
 				.flatten();
 			let own = single.and_then(|a| a.cells.get(i)?.as_ref());
 			let amount = own
-				.and_then(|c| c.amount.as_ref())
-				.map_or_default(|a| amount(a, side));
+				.and_then(|c| c.amount.as_ref().map(|a| amount(a, side, c.exhausted)))
+				.unwrap_or_default();
 			let pace = own.and_then(|c| pace(c, now));
 			let spent = cells.iter().filter(|c| c.exhausted).count();
-			let share = side.pct(w.used, w.used >= 1.0);
-			// The window's label only where the name doesn't already say the
-			// window.
-			let mut title = if name.ends_with(&w.label) || w.model.is_some() {
-				match side {
-					Side::Used => tr!(
-						"widgets.cards_usage.used_2",
-						name = stencil_i18n::Arg::display(&name),
-						value = stencil_i18n::Arg::display(&share),
-					),
-					Side::Left => tr!(
-						"widgets.cards_usage.left_2",
-						name = stencil_i18n::Arg::display(&name),
-						value = stencil_i18n::Arg::display(&share),
-					),
-				}
-			} else {
-				match side {
-					Side::Used => tr!(
-						"widgets.cards_usage.used",
-						name = stencil_i18n::Arg::display(&name),
-						value1 = stencil_i18n::Arg::display(&w.label),
-						value2 = stencil_i18n::Arg::display(&share),
-					),
-					Side::Left => tr!(
-						"widgets.cards_usage.left",
-						name = stencil_i18n::Arg::display(&name),
-						value1 = stencil_i18n::Arg::display(&w.label),
-						value2 = stencil_i18n::Arg::display(&share),
-					),
-				}
+			let fill = w.share(side);
+			let share = pct(fill, w.exhausted());
+			// Add the window label only when the name doesn't already say it.
+			let label = !name.ends_with(&w.label) && w.model.is_none();
+			let mut title = match side {
+				Side::Used if label => tr!(
+					"widgets.cards_usage.used",
+					name = name.as_str(),
+					value1 = w.label.as_str(),
+					value2 = share.as_str(),
+				),
+				Side::Used => {
+					tr!("widgets.cards_usage.used_2", name = name.as_str(), value = share.as_str())
+				},
+				Side::Left if label => remaining_label(&format!("{name} ({})", w.label), &share),
+				Side::Left => remaining_label(&name, &share),
 			};
 			if w.accounts > 1 {
 				title.push_str(&tr!("widgets.cards_usage.across_accounts", n = w.accounts));
@@ -417,8 +403,8 @@ fn usage(p: &Provider, now: Timestamp, side: Side) -> (Body, String) {
 				amount,
 				pace,
 				pct: share,
-				fill: side.share(w.used, w.used >= 1.0),
-				level: level(w.used, false),
+				fill,
+				level: level(w.used, w.exhausted()),
 				mark,
 				title,
 			}
@@ -502,8 +488,15 @@ fn row(
 			let reset = c
 				.resets
 				.map_or_else(|| String::from("—"), |at| left(at, now));
-			let pct = side.pct(c.used, c.exhausted);
-			let _ = write!(title, " · {label} {pct}");
+			let fill = side.share(c.used, c.exhausted);
+			let pct = pct(fill, c.exhausted);
+			title.push_str(" · ");
+			match side {
+				Side::Used => {
+					let _ = write!(title, "{label} {pct}");
+				},
+				Side::Left => title.push_str(&remaining_label(label, &pct)),
+			}
 			if c.resets.is_some() {
 				title.push_str(&tr!("widgets.cards_usage.resets_in", reset = reset.as_str()));
 			}
@@ -515,7 +508,7 @@ fn row(
 			let out = over.and_then(|p| p.out);
 			Some(CellView {
 				pct,
-				fill: side.share(c.used, c.exhausted),
+				fill,
 				level: level(c.used, c.exhausted),
 				out: out.is_some(),
 				time: out.unwrap_or(reset),
@@ -578,16 +571,15 @@ fn other(p: &Provider, a: &Account, n: usize, side: Side) -> Other {
 		.zip(&a.cells)
 		.filter_map(|(w, c)| {
 			let c = c.as_ref()?;
-			let name = window_name(p, w, false).to_lowercase();
-			Some(match &c.amount {
-				Some(amount) => {
-					let amount = self::amount(amount, side);
-					match side {
-						Side::Used => format!("{amount} {name}"),
-						Side::Left => format!("{amount} · {name}"),
-					}
-				},
-				None => format!("{} {name}", side.pct(c.used, c.exhausted)),
+			let name = window_name(p, w, false);
+			let value = match &c.amount {
+				Some(a) => amount(a, side, c.exhausted),
+				None => pct(side.share(c.used, c.exhausted), c.exhausted),
+			};
+			Some(match side {
+				Side::Used => format!("{value} {}", name.to_lowercase()),
+				Side::Left if c.amount.is_some() => format!("{name}: {value}"),
+				Side::Left => remaining_label(&name, &value),
 			})
 		})
 		.collect();
@@ -672,46 +664,47 @@ fn level(used: f32, exhausted: bool) -> &'static str {
 	}
 }
 
+/// The card distinguishes a partly used limit from both an untouched
+/// one and a spent one, even when rounding would hide the difference.
+fn pct(share: f32, exhausted: bool) -> String {
+	let whole = (share * 100.0).round();
+	let whole = if !exhausted && share > 0.0 && share < 1.0 {
+		whole.clamp(1.0, 99.0)
+	} else {
+		whole
+	};
+	format!("{whole:.0}%")
+}
+
 /// An amount as people say it: `$1,009 of $10,000`, `412 of 1,500
 /// requests`; on the left side, what remains: `$8,991 of $10,000 left`.
-fn amount(a: &Amount, side: Side) -> String {
+fn amount(a: &Amount, side: Side, exhausted: bool) -> String {
 	let shown = match side {
 		Side::Used => a.used,
+		Side::Left if exhausted => 0.0,
 		Side::Left => (a.limit - a.used).max(0.0),
 	};
-	match (side, a.unit.as_deref()) {
-		(Side::Used, Some("usd")) => tr!(
+	let value = match a.unit.as_deref() {
+		Some("usd") => tr!(
 			"widgets.cards_usage.of_3",
 			value1 = stencil_i18n::Arg::display(&(grouped(shown))),
 			value2 = stencil_i18n::Arg::display(&(grouped(a.limit))),
 		),
-		(Side::Used, Some(unit)) => tr!(
+		Some(unit) => tr!(
 			"widgets.cards_usage.of_2",
 			value1 = stencil_i18n::Arg::display(&(grouped(shown))),
 			value2 = stencil_i18n::Arg::display(&(grouped(a.limit))),
 			unit = stencil_i18n::Arg::display(&unit),
 		),
-		(Side::Used, None) => tr!(
+		None => tr!(
 			"widgets.cards_usage.of",
 			value1 = stencil_i18n::Arg::display(&(grouped(shown))),
 			value2 = stencil_i18n::Arg::display(&(grouped(a.limit))),
 		),
-		(Side::Left, Some("usd")) => tr!(
-			"widgets.cards_usage.of_left_3",
-			value1 = stencil_i18n::Arg::display(&(grouped(shown))),
-			value2 = stencil_i18n::Arg::display(&(grouped(a.limit))),
-		),
-		(Side::Left, Some(unit)) => tr!(
-			"widgets.cards_usage.of_left_2",
-			value1 = stencil_i18n::Arg::display(&(grouped(shown))),
-			value2 = stencil_i18n::Arg::display(&(grouped(a.limit))),
-			unit = stencil_i18n::Arg::display(&unit),
-		),
-		(Side::Left, None) => tr!(
-			"widgets.cards_usage.of_left",
-			value1 = stencil_i18n::Arg::display(&(grouped(shown))),
-			value2 = stencil_i18n::Arg::display(&(grouped(a.limit))),
-		),
+	};
+	match side {
+		Side::Used => value,
+		Side::Left => tr!("widgets.usage.amount_left", value = value.as_str()),
 	}
 }
 
@@ -860,30 +853,34 @@ mod tests {
 
 	#[test]
 	fn shares_never_read_spent_until_they_are() {
-		assert_eq!(Side::Used.pct(0.0, false), "0%");
-		assert_eq!(Side::Used.pct(0.001, false), "1%");
-		assert_eq!(Side::Used.pct(0.996, false), "99%");
-		assert_eq!(Side::Used.pct(0.97, true), "97%");
-		assert_eq!(Side::Used.pct(1.0, true), "100%");
-		assert_eq!(Side::Left.pct(0.0, false), "100%");
-		assert_eq!(Side::Left.pct(0.001, false), "99%");
-		assert_eq!(Side::Left.pct(0.97, true), "0%");
-		assert_eq!(Side::Left.pct(0.5, true), "0%");
-		assert_eq!(Side::Left.share(0.25, false), 0.75);
-		assert_eq!(Side::Left.share(0.25, true), 0.0);
-		assert_eq!(Side::Used.share(0.25, false), 0.25);
+		assert_eq!(pct(0.0, false), "0%");
+		assert_eq!(pct(0.001, false), "1%");
+		assert_eq!(pct(0.996, false), "99%");
+		assert_eq!(pct(0.97, true), "97%");
+		assert_eq!(pct(1.0, true), "100%");
+		assert_eq!(pct(1.0, false), "100%");
+		assert_eq!(pct(0.0, true), "0%");
 	}
 
 	#[test]
 	fn amounts_group_thousands_and_name_their_unit() {
 		let a =
 			|used, limit, unit: Option<&str>| Amount { used, limit, unit: unit.map(str::to_owned) };
-		assert_eq!(amount(&a(1009.45, 10_000.0, Some("usd")), Side::Used), "$1,009 of $10,000");
-		assert_eq!(amount(&a(412.0, 1500.0, Some("requests")), Side::Used), "412 of 1,500 requests");
-		assert_eq!(amount(&a(0.0, 2_500_000.0, None), Side::Used), "0 of 2,500,000");
-		assert_eq!(amount(&a(1009.45, 10_000.0, Some("usd")), Side::Left), "$8,991 of $10,000 left");
 		assert_eq!(
-			amount(&a(412.0, 1500.0, Some("requests")), Side::Left),
+			amount(&a(1009.45, 10_000.0, Some("usd")), Side::Used, false),
+			"$1,009 of $10,000"
+		);
+		assert_eq!(
+			amount(&a(412.0, 1500.0, Some("requests")), Side::Used, false),
+			"412 of 1,500 requests"
+		);
+		assert_eq!(amount(&a(0.0, 2_500_000.0, None), Side::Used, false), "0 of 2,500,000");
+		assert_eq!(
+			amount(&a(1009.45, 10_000.0, Some("usd")), Side::Left, false),
+			"$8,991 of $10,000 left"
+		);
+		assert_eq!(
+			amount(&a(412.0, 1500.0, Some("requests")), Side::Left, false),
 			"1,088 of 1,500 requests left"
 		);
 	}
@@ -981,6 +978,48 @@ mod tests {
 			.map(|node| doc.text_content(node))
 			.collect();
 		assert_eq!(pcts, ["48%"]);
+	}
+
+	#[test]
+	fn a_spent_dollar_limit_has_no_balance_even_below_100_percent() {
+		let report = crate::usage::read(&serde_json::json!({
+			"reports": [{"provider": "acme", "limits": [{
+				"window": {"id": "5h"}, "status": "exhausted",
+				"amount": {"usedFraction": 0.97, "used": 970, "limit": 1000, "unit": "usd"}
+			}]}]
+		}))
+		.unwrap();
+		let card = |side| {
+			let (Body::Usage(u), _) = usage(&report.providers[0], Timestamp::UNIX_EPOCH, side) else {
+				panic!("expected usage");
+			};
+			u
+		};
+		let left = &card(Side::Left).windows[0];
+		assert_eq!(left.title, "5h: 0% left");
+		assert_eq!(left.amount, "$0 of $1,000 left");
+		assert_eq!(left.fill, 0.0);
+		assert_eq!(left.level, "bad");
+		let used = &card(Side::Used).windows[0];
+		assert_eq!(used.title, "5h: 97% used");
+		assert_eq!(used.amount, "$970 of $1,000");
+	}
+
+	#[test]
+	fn account_readings_name_the_remaining_share() {
+		let report = crate::usage::read(&serde_json::json!({
+			"reports": [
+				{"provider": "acme", "limits": [{"window": {"id": "5h", "durationMs": 18000000}, "amount": {"usedFraction": 0.8}}]},
+				{"provider": "acme", "limits": [{"window": {"id": "5h", "durationMs": 18000000}, "amount": {"usedFraction": 0.2}}]},
+				{"provider": "acme", "limits": [{"window": {"id": "extra"}, "amount": {"usedFraction": 0.4}}]}
+			]
+		})).unwrap();
+		let (Body::Usage(u), _) = usage(&report.providers[0], Timestamp::UNIX_EPOCH, Side::Left)
+		else {
+			panic!("expected usage");
+		};
+		assert!(u.accounts[0].title.contains("5h: 20% left"), "{}", u.accounts[0].title);
+		assert_eq!(u.others[0].note, "Extra usage: 60% left");
 	}
 
 	#[test]

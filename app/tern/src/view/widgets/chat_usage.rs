@@ -141,8 +141,9 @@ fn provider(snapshot: Snapshot, host: Option<&str>, read: Timestamp) -> Option<P
 			.reset
 			.and_then(|s| Timestamp::from_second(s).ok())
 			.filter(|at| *at > read);
+		let exhausted = m.exhausted || used >= 1.0;
 		let pace = duration
-			.filter(|_| !m.exhausted)
+			.filter(|_| !exhausted)
 			.and_then(|d| Pace::new(m.used, u64::try_from(d.as_millis()).ok()?, resets?, read));
 		windows.push(Window {
 			label,
@@ -150,10 +151,11 @@ fn provider(snapshot: Snapshot, host: Option<&str>, read: Timestamp) -> Option<P
 			meter: m.pool,
 			model: None,
 			used,
+			remaining: if exhausted { 0.0 } else { 1.0 - used },
 			resets,
 			accounts: 1,
 		});
-		cells.push(Some(Cell { used, resets, exhausted: m.exhausted, amount: None, pace }));
+		cells.push(Some(Cell { used, resets, exhausted, amount: None, pace }));
 	}
 	let mut provider = Provider {
 		id: snapshot.provider,
@@ -202,7 +204,7 @@ mod tests {
 		assert!(matches!(source, Source::Chat));
 		assert_eq!(claude.windows[0].label, "5h");
 		assert_eq!(claude.windows[1].duration, Some(Duration::from_hours(168)));
-		assert_eq!(claude.peak(), 0.41);
+		assert_eq!(claude.peak().unwrap().used, 0.41);
 		let (codex, _) = f.provider("openai-codex").unwrap();
 		assert_eq!(codex.name, "Agent · Loft");
 		assert_eq!(codex.accounts[0].who, None);
@@ -211,6 +213,19 @@ mod tests {
 		assert_eq!(f.provider("anthropic").unwrap().0.held, Some(now));
 		f.observe_chats(std::iter::empty(), now + Duration::from_hours(25));
 		assert!(f.provider("anthropic").is_none());
+	}
+
+	#[test]
+	fn a_chat_can_report_an_exhausted_meter_below_100_percent() {
+		let mut quota = snapshot("anthropic", 0, None, 0.97);
+		quota["meters"][0]["exhausted"] = json!(true);
+		let mut feeds = Feeds::default();
+		feeds.observe_chats(std::iter::once((1, None, Some(&quota))), Timestamp::UNIX_EPOCH);
+		let (p, _) = feeds.provider("anthropic").unwrap();
+		let w = &p.windows[0];
+		assert_eq!(w.widget_pct(crate::usage::Side::Used), "97%");
+		assert_eq!(w.widget_pct(crate::usage::Side::Left), "0%");
+		assert!(p.peak().unwrap().exhausted());
 	}
 
 	#[test]
@@ -245,10 +260,10 @@ mod tests {
 			};
 			f.observe_chats([(1, None, Some(&chat))].into_iter(), minutes(45));
 			f.observe_chats(std::iter::empty(), minutes(50));
-			assert_eq!(f.provider("anthropic").unwrap().0.peak(), 0.41);
+			assert_eq!(f.provider("anthropic").unwrap().0.peak().unwrap().used, 0.41);
 			f.usage.as_mut().unwrap().lapse(minutes(95), CURRENT);
 			f.observe_chats(std::iter::empty(), minutes(95));
-			assert_eq!(f.provider("anthropic").unwrap().0.peak(), later);
+			assert_eq!(f.provider("anthropic").unwrap().0.peak().unwrap().used, later);
 		}
 	}
 
@@ -293,13 +308,13 @@ mod tests {
 		let live = [(1, Some("Loft"), Some(&first)), (2, Some("Studio"), Some(&second))];
 		f.observe_chats(live.into_iter(), now);
 		let p = f.providers().next().unwrap();
-		assert_eq!((&*p.name, p.peak(), p.accounts.len()), ("Agent · Studio", 0.72, 1));
+		assert_eq!((&*p.name, p.peak().unwrap().used, p.accounts.len()), ("Agent · Studio", 0.72, 1));
 		f.observe_chats([live[0]].into_iter(), now);
 		assert_eq!(f.provider("anthropic").unwrap().0.name, "Agent · Loft");
 		f.observe_chats([(1, Some("Loft"), Some(&second))].into_iter(), now);
 		let p = f.provider("anthropic").unwrap().0;
 		assert_eq!(p.accounts[0].who.as_deref(), Some("moon@example.org"));
-		assert_eq!(p.peak(), 0.72);
+		assert_eq!(p.peak().unwrap().used, 0.72);
 		f.observe_chats([(1, None, None), (2, None, None)].into_iter(), now);
 		assert!(f.providers().next().is_none());
 	}
@@ -317,9 +332,9 @@ mod tests {
 			assert_eq!(f.providers().count(), 1);
 			let (p, source) = f.provider("anthropic").unwrap();
 			assert!(matches!(source, Source::Here));
-			assert_eq!((p.accounts.len(), p.peak()), (1, 0.41));
+			assert_eq!((p.accounts.len(), p.peak().unwrap().used), (1, 0.41));
 			f.usage.as_mut().unwrap().providers[0].held = Some(now);
-			assert_eq!(f.provider("anthropic").unwrap().0.peak(), 0.72);
+			assert_eq!(f.provider("anthropic").unwrap().0.peak().unwrap().used, 0.72);
 		}
 	}
 }

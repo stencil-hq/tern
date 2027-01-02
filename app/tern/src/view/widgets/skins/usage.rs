@@ -82,16 +82,12 @@ fn stack(p: &Provider, shown: &[usize], cx: &Cx<'_>, side: Side) -> El {
 			_ => String::new(),
 		};
 		let none = reset.is_empty();
-		let spent = w.used >= 1.0;
 		El::span("wg-usage-win")
-			.attr("data-level", level(w.used))
+			.attr("data-level", level(w.pressure()))
 			.kid(El::span("wg-usage-k").text(p.window_name(w, true)))
-			.kid(reading("wg-usage-v", side.pct(w.used, spent), "100%"))
+			.kid(reading("wg-usage-v", w.widget_pct(side), "100%"))
 			.kid(reading("wg-usage-r", reset, widest_reset(w)).class_if("none", none))
-			.kid(
-				El::span("wg-usage-m")
-					.kid(El::span("wg-usage-f").style(fill(side.share(w.used, spent)))),
-			)
+			.kid(El::span("wg-usage-m").kid(El::span("wg-usage-f").style(fill(w.share(side)))))
 	}))
 }
 
@@ -108,8 +104,8 @@ fn accounts(p: &Provider, shown: &[usize], cx: &Cx<'_>, side: Side) -> Vec<El> {
 		.collect();
 	let ticks = if cells.len() > 1 { cells } else { Vec::new() };
 	let pool = El::span("wg-usage-pool")
-		.attr("data-level", level(w.used))
-		.kid(El::span("wg-usage-pf").style(fill(side.share(w.used, w.used >= 1.0))))
+		.attr("data-level", level(w.pressure()))
+		.kid(El::span("wg-usage-pf").style(fill(w.share(side))))
 		.kids(ticks.into_iter().map(|(used, spent)| {
 			El::span("wg-usage-tick")
 				.attr("data-level", if spent { "bad" } else { level(used) })
@@ -126,8 +122,8 @@ fn rings(p: &Provider, shown: &[usize], cx: &Cx<'_>, side: Side) -> Vec<El> {
 	const RADII: [f64; MOST] = [7.3, 4.8, 2.3];
 	let svg =
 		El::svg("wg-usage-rings", 16.0, 16.0).kids(shown.iter().zip(RADII).flat_map(|(&i, r)| {
-			let used = p.windows[i].used;
-			let share = side.share(used, used >= 1.0);
+			let w = &p.windows[i];
+			let share = w.share(side);
 			let circle = |class: &str| {
 				El::new(Tag::SvgElement(SvgElement::Circle), class)
 					.attr("cx", "8")
@@ -138,7 +134,7 @@ fn rings(p: &Provider, shown: &[usize], cx: &Cx<'_>, side: Side) -> Vec<El> {
 				circle("wg-usage-rt"),
 				circle("wg-usage-ra")
 					.class_if("empty", share <= 0.0)
-					.attr("data-level", level(used))
+					.attr("data-level", level(w.pressure()))
 					.attr("pathLength", "1")
 					.attr("transform", "rotate(-90 8 8)")
 					.style(InlineStyle::new().with(
@@ -164,7 +160,7 @@ fn figure(p: &Provider, w: &Window, cx: &Cx<'_>, side: Side) -> El {
 			.kid(
 				El::span("wg-usage-v")
 					.text(share)
-					.attr("data-level", level(w.used)),
+					.attr("data-level", level(w.pressure())),
 			)
 			.kid(El::span("wg-usage-k").text(name.clone()))
 			.kid(El::span("wg-usage-r").text(reset).class_if("none", none))
@@ -174,7 +170,7 @@ fn figure(p: &Provider, w: &Window, cx: &Cx<'_>, side: Side) -> El {
 			row("wg-usage-room", String::from("100%"), widest_reset(w).into())
 				.attr("aria-hidden", "true"),
 		)
-		.kid(row("wg-usage-row", side.pct(w.used, w.used >= 1.0), reset))
+		.kid(row("wg-usage-row", w.widget_pct(side), reset))
 }
 
 /// The widest time to reset window `w` reads (`left`): `0h00m` within 10
@@ -194,7 +190,7 @@ fn shown(p: &Provider) -> Vec<usize> {
 	if shown.len() > MOST {
 		let mut fullest = shown.clone();
 		// Stable: of equals, the earlier stays.
-		fullest.sort_by(|&a, &b| p.windows[b].used.total_cmp(&p.windows[a].used));
+		fullest.sort_by(|&a, &b| p.windows[b].pressure().total_cmp(&p.windows[a].pressure()));
 		fullest.truncate(MOST);
 		shown.retain(|i| fullest.contains(i));
 	}
@@ -208,7 +204,7 @@ fn fullest(p: &Provider, shown: &[usize]) -> usize {
 		.iter()
 		.copied()
 		.reduce(|best, next| {
-			if p.windows[next].used > p.windows[best].used {
+			if p.windows[next].pressure() > p.windows[best].pressure() {
 				next
 			} else {
 				best
@@ -245,6 +241,7 @@ mod tests {
 			meter: None,
 			model: None,
 			used,
+			remaining: 1.0 - used,
 			resets: None,
 			accounts: 1,
 		};
@@ -258,13 +255,18 @@ mod tests {
 		};
 		assert_eq!(fullest(&p, &[0, 1, 2]), 1);
 		assert_eq!(fullest(&p, &[]), 0);
-		assert_eq!(Side::Used.pct(0.996, false), "99%");
-		assert_eq!(Side::Used.pct(1.0, true), "100%");
-		assert_eq!(Side::Left.pct(0.0, false), "100%");
-		assert_eq!(Side::Left.pct(0.996, false), "1%");
-		assert_eq!(Side::Left.pct(0.97, true), "0%");
+		assert_eq!(w(0.996).widget_pct(Side::Used), "99%");
+		assert_eq!(w(1.0).widget_pct(Side::Used), "100%");
+		assert_eq!(w(0.0).widget_pct(Side::Left), "100%");
+		assert_eq!(w(0.996).widget_pct(Side::Left), "1%");
 		// Past three, the emptiest go, ties to the later; the rest keep order.
 		let p = Provider { windows: vec![w(0.0), w(0.5), w(0.0), w(1.0)], ..p };
 		assert_eq!(shown(&p), [0, 1, 3]);
+		// A provider can stop a window before another, fuller one.
+		let spent = Window { remaining: 0.0, ..w(0.97) };
+		let p = Provider { windows: vec![w(0.98), w(0.99), w(0.98), spent], ..p };
+		assert_eq!(shown(&p), [0, 1, 3]);
+		assert_eq!(fullest(&p, &shown(&p)), 3);
+		assert_eq!(p.peak(), Some(&p.windows[3]));
 	}
 }

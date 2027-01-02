@@ -139,8 +139,8 @@
 		transition: clip-path 0.4s spring(400ms, 0);
 	}
 	/* the one mark, quiet (the fill carries the level). It rides the bar by
-	   transform: a track-wide box whose right end draws the mark, slid left by
-	   the unspent share (--v, 0–1), so it moves without layout and never
+	   transform: a track-wide box whose right end draws the mark at the
+	   displayed share (--v, 0–1), so it moves without layout and never
 	   overflows the card to the right. */
 	.wgc-usage-tick {
 		position: absolute;

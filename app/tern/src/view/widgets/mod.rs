@@ -964,6 +964,41 @@ mod tests {
 	}
 
 	#[test]
+	fn compact_usage_and_its_tooltip_agree_at_both_ends_of_a_limit() {
+		let mut app = app(&["usage:anthropic"]);
+		app.widgets.feeds.fixture(stencil_time::clock::now());
+		for (used, status, remaining, reading, label) in [
+			(0.004, "ok", false, "0%", "0% used"),
+			(0.97, "exhausted", true, "0%", "0% left"),
+			(0.97, "exhausted", false, "97%", "97% used"),
+		] {
+			app.widgets.feeds.usage = Some(
+				crate::usage::read(&serde_json::json!({
+					"reports": [{"provider": "anthropic", "limits": [{
+						"window": {"id": "5h"}, "status": status, "amount": {"usedFraction": used}
+					}]}]
+				}))
+				.unwrap(),
+			);
+			app.session.settings.usage_remaining = remaining;
+			for style in ["stack", "bar", "ring", "text"] {
+				app.session.settings.widgets[0].style = Some(style.to_owned());
+				sync(&mut app);
+				let slot = slot_at(&app, 0).unwrap();
+				let text = app.ui.text_content(slot);
+				// The hidden sizing row also contains "100%".
+				assert!(text.replace("100%", "").contains(reading), "{style}: {text}");
+				let title = app.ui.attr(slot, "title").unwrap().text().unwrap();
+				assert!(title.contains(&format!("5h: {label}")), "{style}: {title}");
+				if status == "exhausted" {
+					let level = app.ui.attr(slot, "data-level").unwrap().text();
+					assert_eq!(level.as_deref(), Some("bad"), "{style}: {text}");
+				}
+			}
+		}
+	}
+
+	#[test]
 	fn a_usage_card_follows_the_remaining_setting_while_open() {
 		let mut app = app(&["usage:anthropic"]);
 		let now = stencil_time::clock::now();
