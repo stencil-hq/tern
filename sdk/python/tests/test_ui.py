@@ -235,6 +235,11 @@ def test_rich_menu_entries_keep_handlers_once() -> None:
     assert route(n.handlers, decode_event({"ev": "action", "act": "trash"})) is noop
 
 
+def test_md_offers_an_action_on_a_selection() -> None:
+    grow: ui.SelectionAction = {"act": "grow", "label": "Grow", "icon": "plus"}
+    assert ui.md("hi", selection_action=grow).props == {"text": "hi", "selection_action": grow}
+
+
 def test_work_kinds_and_slots() -> None:
     reactions: list[ui.Reaction] = [{"text": "👍", "count": 2}]
     msg = ui.message(ui.md("hi"), author="Ann", side="end", avatar=ui.avatar("Ann"), reactions=reactions)

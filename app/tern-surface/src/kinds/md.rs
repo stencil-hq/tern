@@ -705,6 +705,9 @@ fn draw_node(cx: &mut Cx<'_>, node: &Node, m: &mut Mounted, first: bool) {
 	let s = m.state::<MdState>();
 	let epoch = doc.node_epoch(node);
 	let new_revision = s.source_epoch != Some(epoch);
+	if new_revision {
+		crate::notes::action::drawn(cx.st, node);
+	}
 	let marks = new_revision
 		.then(|| read_marks(node, p))
 		.filter(|marks| *s.marks.borrow() != *marks);

@@ -27,6 +27,13 @@ func TestToastSendsActionAndLabel(t *testing.T) {
 	}
 }
 
+func TestMdSelectionAction(t *testing.T) {
+	got := props(t, ui.Md{Text: "hi", SelectionAction: &ui.SelectionAction{Act: "grow", Label: "Grow", Icon: "plus"}})
+	if want := `{"selection_action":{"act":"grow","icon":"plus","label":"Grow"},"text":"hi"}`; got != want {
+		t.Errorf("got %s, want %s", got, want)
+	}
+}
+
 func TestZeroPropsStayAbsent(t *testing.T) {
 	for name, e := range map[string]tern.Element{
 		"card": ui.Card{}, "text": ui.Text{}, "progress": ui.Progress{}, "editor": ui.Editor{},

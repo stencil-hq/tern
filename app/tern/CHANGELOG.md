@@ -77,6 +77,7 @@ versions (`src/changelog.rs`).
 - Read conflicts, blame and pull requests, and propose commits and rebase plans, with `cx.git` and `cx.github`
 - Follow what each pane's program reports with `cx.session:panes()` and `status_changed`
 - Open a tab in a named session with the `session` option of `cx.layout:new_tab`
+- Offer a program's own action on text selected in its Markdown replies with `selection_action`
 
 #### Remote
 

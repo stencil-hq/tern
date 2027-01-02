@@ -3683,7 +3683,9 @@ impl Daemon {
 	/// place of the inline one (as a page over the pane); below
 	/// [`wire::HOLD_LEVEL`], a held key (as its auto-repeat); below
 	/// [`wire::LINKS_LEVEL`], an `md`'s claimed links (as their text);
-	/// below [`wire::PICKER_TAP_LEVEL`], a select-only phone tap.
+	/// below [`wire::PICKER_TAP_LEVEL`], a select-only phone tap; below
+	/// [`wire::SELECTION_ACTION_LEVEL`], an `md`'s action on a selection
+	/// (as no badge).
 	fn blind(&self) -> SurfaceBlind {
 		self
 			.clients
@@ -3692,11 +3694,12 @@ impl Daemon {
 			.map(|c| c.conn.version)
 			.min()
 			.map_or_default(|level| SurfaceBlind {
-				jobs:       level < wire::JOB_LINES_LEVEL,
-				inline:     level < wire::INLINE_SCREEN_LEVEL,
-				hold:       level < wire::HOLD_LEVEL,
-				links:      level < wire::LINKS_LEVEL,
-				picker_tap: level < wire::PICKER_TAP_LEVEL,
+				jobs:             level < wire::JOB_LINES_LEVEL,
+				inline:           level < wire::INLINE_SCREEN_LEVEL,
+				hold:             level < wire::HOLD_LEVEL,
+				links:            level < wire::LINKS_LEVEL,
+				picker_tap:       level < wire::PICKER_TAP_LEVEL,
+				selection_action: level < wire::SELECTION_ACTION_LEVEL,
 			})
 	}
 

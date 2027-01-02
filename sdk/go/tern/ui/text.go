@@ -64,10 +64,26 @@ type Md struct {
 	// Head is hover (default: code block heads show on hover or focus,
 	// always on a phone) or always.
 	Head string `json:"head,omitzero"`
+	// SelectionAction is offered as a badge on a selection in the text.
+	// Check TermFeatureSelectionAction before relying on it.
+	SelectionAction *SelectionAction `json:"selection_action,omitzero"`
 }
 
 // Node builds the md.
 func (m Md) Node() tern.Node { return Build(tern.KindMd, m, nil) }
+
+// SelectionAction is an action on text selected in an md. A click sends an
+// action event with act Act, its value {text, from, to}: what is selected and
+// its bytes in the Markdown source.
+type SelectionAction struct {
+	// Act is the action a click runs, without "=".
+	Act string `json:"act"`
+	// Label is the tooltip and accessible name; without an icon, what the
+	// badge says.
+	Label string `json:"label"`
+	// Icon is the badge's icon.
+	Icon IconName `json:"icon,omitzero"`
+}
 
 // Doc is a rich Markdown document the user reads, selects, edits in place
 // and comments on (kind doc). The user's edits send change with the whole

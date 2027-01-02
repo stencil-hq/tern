@@ -1619,9 +1619,10 @@ enum Do {
 	/// Runs this action (`toggle`, `copy`, `open`, `zoom`, `select`,
 	/// `activate` or custom).
 	Action(String),
-	/// Sends a `diff` line's action with its fields (`side`, `old`, `new`):
-	/// `actions.line` ([`crate::kinds::diff`]).
-	Line(String, serde_json::Map<String, Value>),
+	/// Sends an action with fields of its own in the event: a `diff` line's
+	/// (`side`, `old`, `new`; `actions.line`, [`crate::kinds::diff`]), a
+	/// selection's `value` ([`crate::notes::action`]).
+	Fields(String, serde_json::Map<String, Value>),
 	/// Opens the Spotlight results of the work run holding these blocks
 	/// ([`crate::fold::spotlight_run`]).
 	Spotlight(Vec<String>),

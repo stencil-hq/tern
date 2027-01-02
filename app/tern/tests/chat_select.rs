@@ -573,6 +573,22 @@ fn a_tap_beside_the_menu_only_drops_the_selection_and_a_pan_keeps_it() {
 	assert!(chat.copied().is_some(), "the next one does");
 }
 
+/// The program's own action on the selection (`selection_action`) is on the
+/// text selected, as the menu is: a tap runs it and leaves the selection.
+#[test]
+fn a_tap_on_the_programs_action_runs_it() {
+	let mut chat = Chat::at(2);
+	let action = json!({"act": "expand", "label": "Expand", "icon": "sparkles"});
+	chat.frame(&json!([["set", "r2.t", {"selection_action": action}]]), 3);
+	let at = chat.word("r2", "merge");
+	chat.hold(at);
+	chat.run("wait 700");
+	assert_eq!((chat.count(".ts-menu"), chat.count(".sf-select-act")), (1, 1));
+	chat.tap(".sf-select-act");
+	assert_eq!(chat.count(".sf-select-act"), 0, "it ran");
+	assert_eq!(chat.selected(), "merge");
+}
+
 /// A press on the chat's grid beside what the program drew there, such as in
 /// its padding or under a short chat, is one on the chat too: a pan from there
 /// keeps the selection, and a tap drops it as it lifts, the keys staying where

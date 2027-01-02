@@ -348,8 +348,9 @@ impl State {
 
 	/// Whether nothing local waits for a fit: queued fits, arrivals, folds,
 	/// a glide, a pin, a find match, the bar's own due fit, a paced fill to
-	/// end ([`Filling`]). Windows that still want items and overlays fitted
-	/// on every pass always fit.
+	/// end ([`Filling`]), a selection that moved ([`crate::notes::action`]).
+	/// Windows that still want items and overlays fitted on every pass
+	/// always fit.
 	pub(super) fn quiet(&self, ui: &stencil_ui::Document) -> bool {
 		!self.transcript.fill.hidden
 			&& self.refit.is_empty()
@@ -369,6 +370,7 @@ impl State {
 			&& self.scrolling.hit.is_none()
 			&& self.scrolling.scrolled.is_some()
 			&& !self.composer.bar.due()
+			&& !crate::notes::action::due(ui, self)
 			&& !ui.items_pending(self.regions[0])
 			&& self.fit.tracked.iter().all(|&c| !ui.items_pending(c))
 			&& self

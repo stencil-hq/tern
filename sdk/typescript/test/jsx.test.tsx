@@ -376,6 +376,11 @@ describe('TSX', () => {
       );
       expect(json(fromTsx)).toEqual(json(fromUi));
       expect(json(ui.md('# hi'))).toEqual({ k: 'md', p: { text: '# hi' } });
+      const selection_action = { act: 'grow', label: 'Grow', icon: 'plus' } as const;
+      expect(json(ui.md({ selection_action }, 'hi'))).toEqual({
+         k: 'md',
+         p: { text: 'hi', selection_action },
+      });
    });
 
    test('a fragment renders into main', () => {

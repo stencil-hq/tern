@@ -849,6 +849,7 @@ impl View {
 		let rc = Rc::clone(&self.st);
 		let mut guard = rc.borrow_mut();
 		let st = &mut *guard;
+		crate::notes::action::watch(ui, st, &rc);
 		if st.fit.waiting {
 			return synced;
 		}

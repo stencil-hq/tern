@@ -1068,6 +1068,12 @@ impl Bounds {
 	/// endpoint's node is gone (the conditions [`Bounds::range_in`] applies).
 	pub(crate) fn new(doc: &Document) -> Option<Self> {
 		let (start, end) = doc.input.ordered?;
+		Self::between(doc, start, end)
+	}
+
+	/// The bounds of the text from `start` to `end`, in tree order: `None`
+	/// when that is empty or either's node is gone.
+	fn between(doc: &Document, start: TextPos, end: TextPos) -> Option<Self> {
 		if start == end || !start.is_current(doc) || !end.is_current(doc) {
 			return None;
 		}
@@ -1077,6 +1083,23 @@ impl Bounds {
 			start_chain: Chain::new(doc, start.node),
 			end_chain: Chain::new(doc, end.node),
 		})
+	}
+
+	/// The part of `covered`, items of virtual container `c` the document
+	/// selection covers, between these ends: all of it when they are the
+	/// selection's own.
+	fn items(&self, doc: &Document, c: NodeId, mut covered: Range<usize>) -> Range<usize> {
+		let item = |chain: &Chain| {
+			let at = chain.nodes.iter().position(|&n| n == c)?;
+			doc.item_index(c, *chain.nodes.get(at + 1)?)
+		};
+		if let Some(first) = item(&self.start_chain) {
+			covered.start = covered.start.max(first);
+		}
+		if let Some(last) = item(&self.end_chain) {
+			covered.end = covered.end.min(last + 1);
+		}
+		covered
 	}
 
 	/// The selection's start and end, in tree order.
@@ -1427,10 +1450,17 @@ fn append_stored(
 /// source of what is selected in elements copying it
 /// ([`super::selection_source`]).
 pub(super) fn text(doc: &Document, source: bool) -> String {
+	Bounds::new(doc).map_or_default(|bounds| text_in(doc, &bounds, source))
+}
+
+/// The text from `start` to `end` (see [`super::text_between`]).
+pub(super) fn text_between(doc: &Document, start: TextPos, end: TextPos) -> String {
+	Bounds::between(doc, start, end).map_or_default(|bounds| text_in(doc, &bounds, false))
+}
+
+/// The text `bounds` cover, as [`text`] gives the selection's.
+fn text_in(doc: &Document, bounds: &Bounds, source: bool) -> String {
 	let mut out = String::new();
-	let Some(bounds) = Bounds::new(doc) else {
-		return out;
-	};
 	let mut last_holder = None;
 	let mut last_cell: Option<(NodeId, NodeId, usize)> = None;
 	let mut last_row: Option<NodeId> = None;
@@ -1477,7 +1507,7 @@ pub(super) fn text(doc: &Document, source: bool) -> String {
 					continue;
 				};
 				if v.copied() {
-					let covered = v.covered();
+					let covered = bounds.items(doc, c, v.covered());
 					if !covered.is_empty() {
 						copies.push((c, covered.clone(), covered.start));
 					}
@@ -1499,7 +1529,7 @@ pub(super) fn text(doc: &Document, source: bool) -> String {
 				}
 				state.2 = state.2.max(index + 1).min(state.1.end);
 			} else {
-				let covered = v.covered();
+				let covered = bounds.items(doc, c, v.covered());
 				let high = index.min(covered.end);
 				let mut next = covered.start;
 				if append_stored(doc, c, next..high, last, &mut out, &mut after) {
@@ -1522,16 +1552,16 @@ pub(super) fn text(doc: &Document, source: bool) -> String {
 		} else {
 			Some(node).filter(|&n| copies_source(doc, n))
 		};
-		let source = region.and_then(|r| Some((r, source_piece(doc, &bounds, r)?)));
+		let source = region.and_then(|r| Some((r, source_piece(doc, bounds, r)?)));
 		let (node, piece) = if let Some((region, source)) = source {
 			replaced = Some(region);
 			(region, Cow::Owned(source))
-		} else if crossed_row(doc, &bounds, node) {
+		} else if crossed_row(doc, bounds, node) {
 			// Its line starts here, so a row without text of its own (a
 			// blank diff line) still copies as a line.
 			(node, Cow::Borrowed(""))
 		} else {
-			let Some(piece) = copied_piece(doc, &bounds, node) else {
+			let Some(piece) = copied_piece(doc, bounds, node) else {
 				return;
 			};
 			if !doc.node(node).is_text() {

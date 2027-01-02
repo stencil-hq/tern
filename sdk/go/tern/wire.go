@@ -167,6 +167,9 @@ const (
 	TermFeatureWindow = "window"
 	// TermFeaturePickerTap says phone pickers honor tap: "select".
 	TermFeaturePickerTap = "picker-tap"
+	// TermFeatureSelectionAction says an md node offers its selection_action
+	// on a selection in its text.
+	TermFeatureSelectionAction = "selection-action"
 	// TermFeatureInline says a screen surface opened with inline:true draws
 	// in place of the live inline surface, kept unseen until it closes.
 	TermFeatureInline = "inline"

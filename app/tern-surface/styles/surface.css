@@ -295,7 +295,7 @@
 	   copies in the overlay, so the text reads, selects and copies as without them; the badge is
 	   a flat chip. Each tone wears its hue's tint (highlight), mark (underline) and ink (badge);
 	   `.muted` is the quiet variant, `.on` the one under the pointer */
-	.sf-region.sf-main > .sf-notes {
+	.sf-region.sf-main > :is(.sf-notes, .sf-offer) {
 		position: absolute;
 		top: 0;
 		left: 0;
@@ -391,6 +391,47 @@
 		&:focus-visible {
 			outline: 2px solid var(--accent-ring);
 			outline-offset: 1px;
+		}
+	}
+	/* the program's action on a selection (notes/action.rs), clear of the text around it: no
+	   taller than a line, so that it fits after the end of one */
+	.sf-select-act {
+		position: absolute;
+		align-content: center;
+		text-box: trim-both cap alphabetic;
+		box-sizing: border-box;
+		height: min(18px, var(--sf-lh));
+		padding: 0 6px;
+		border: none;
+		border-radius: var(--ctl-r-sm);
+		font: 500 11px/1 var(--sans);
+		white-space: nowrap;
+		color: var(--t1);
+		background: var(--pop-fill);
+		backdrop-filter: var(--pop-filter);
+		box-shadow: var(--pop-shadow);
+		-stencil-backdrop-sense: auto;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		pointer-events: auto;
+		cursor: pointer;
+		&.icon {
+			display: flex;
+			align-items: center;
+			justify-content: center;
+			width: 18px;
+			padding: 0;
+			& svg {
+				width: 12px;
+				height: 12px;
+			}
+		}
+		&:hover {
+			background: linear-gradient(var(--fill-2), var(--fill-2)), var(--pop-fill);
+		}
+		&:focus-visible {
+			outline: none;
+			background: linear-gradient(var(--fill-3), var(--fill-3)), var(--pop-fill);
 		}
 	}
 

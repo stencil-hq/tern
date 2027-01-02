@@ -543,6 +543,7 @@ fn drop_mounted(
 	st.walk.ghosting = outer;
 	st.walk.removing = removing;
 	kinds::unmount(ui, st, doc.get(id).map(|_| id), &mut m);
+	crate::notes::action::unmounted(st, id);
 	st.clocks.timers.remove(id);
 	st.clocks.formats.remove(id);
 	if m.kind == Kind::Agent {

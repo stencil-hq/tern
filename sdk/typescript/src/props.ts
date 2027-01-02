@@ -608,6 +608,20 @@ export interface MdProps {
    readonly icons?: boolean;
    /** `always`: code block heads always show; default `hover` (they show on hover or focus, always on a phone). */
    readonly head?: 'hover' | 'always' | (string & {});
+   /** An action offered as a badge on a selection in the text. Needs `selection-action`. */
+   readonly selection_action?: SelectionAction;
+}
+
+/**
+ * An action on text selected in an `md`; a click sends `action` with its `act` and `value`
+ * `{ text, from, to }`: what is selected and its bytes in the Markdown source.
+ */
+export interface SelectionAction {
+   /** Without `=`. */
+   readonly act: string;
+   /** The tooltip and accessible name; without an icon, what the badge says. */
+   readonly label: string;
+   readonly icon?: IconName;
 }
 
 /** A marked line of a `code` node. */

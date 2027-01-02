@@ -1,0 +1,14 @@
+# A program's action on selected text (md `selection_action`): once a drag inside a reply has rested,
+# the program's badge stands after the end of a line by it, clear of the words around.
+size 700 640
+ready
+palette "Chat style: Console"
+key Enter
+surface-play "goldens/fixtures/surface-selection-action.jsonl" until 1
+wait 300
+move 240 150
+down
+move 420 150
+up
+wait 500
+shot surface-selection-action

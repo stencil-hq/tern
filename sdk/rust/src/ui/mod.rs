@@ -612,6 +612,11 @@ impl<M> Md<M> {
 		/// `"always"`: code block heads always show; default `"hover"`
 		/// (on hover or focus, always on a phone).
 		head(String) = "head";
+		/// An action offered as a badge on a selection in the text. A click
+		/// sends its `act`, the `value` `{text, from, to}`: what is selected
+		/// and its bytes in the source. Check the `selection-action` feature
+		/// before relying on it.
+		selection_action(SelectionAction) = "selection_action";
 	}
 }
 
@@ -3380,6 +3385,11 @@ mod tests {
 		assert_eq!(
 			wire(attachment::<()>("a.png").actions(vec![IconAction::new("open").icon("eye")]))["p"],
 			json!({"name": "a.png", "actions": [{"act": "open", "icon": "eye"}]})
+		);
+		assert_eq!(
+			wire(md::<()>("hi").selection_action(SelectionAction::new("grow", "Grow").icon("plus")))
+				["p"],
+			json!({"text": "hi", "selection_action": {"act": "grow", "label": "Grow", "icon": "plus"}})
 		);
 		assert_eq!(
 			wire(carousel::<()>().looping(true).h(Height::Lines(10.0)))["p"],

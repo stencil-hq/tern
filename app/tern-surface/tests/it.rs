@@ -42,6 +42,7 @@ mod questions;
 mod rule_marker;
 mod scroll;
 mod select;
+mod selection_action;
 mod skeleton;
 mod slider;
 mod split;

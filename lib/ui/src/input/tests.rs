@@ -8504,3 +8504,29 @@ fn a_middle_scroll_outlives_its_element_and_ends_when_its_scroller_leaves() {
 	app.ui.run_callbacks();
 	assert!(!app.ui.middle_scrolling());
 }
+
+/// Letting go of a selection, or of its handle, is a change views see
+/// ([`Document::generation`]), though nothing else moved.
+#[test]
+fn the_end_of_a_selection_gesture_moves_the_generation() {
+	let mut app = app();
+	let body = app.ui.body();
+	let p = el(&mut app, body, Tag::P);
+	app.ui.append_text(p, "hello brave new world");
+	app.ui.update(0.0);
+	app.ui.host.caps.selection_handles = crate::SelectionHandles::Teardrop;
+	send(&mut app, touch_down(1, 12.0, 25.0), Some(p));
+	app.ui.update(tuning().long_press_ms);
+	app.ui.run_callbacks();
+	assert!(app.ui.input.selection_held());
+	send(&mut app, touch_up(1, 12.0, 25.0), Some(p));
+	assert!(!selection_text(&app.ui).is_empty());
+
+	let grip = app.ui.selection_handles()[1].center();
+	send(&mut app, touch_down(2, grip.x, grip.y), Some(p));
+	assert!(app.ui.input.selection_held(), "the handle is grabbed");
+	let held = app.ui.generation();
+	app.ui.handle_input(touch_up(2, grip.x, grip.y));
+	assert!(!app.ui.input.selection_held());
+	assert_ne!(app.ui.generation(), held);
+}

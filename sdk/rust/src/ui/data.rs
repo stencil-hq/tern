@@ -1643,6 +1643,32 @@ impl IconAction {
 	}
 }
 
+/// The action an `md` offers on a selection in its text
+/// (`selection_action`).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct SelectionAction {
+	/// The action a click runs, without `=`.
+	pub act:   String,
+	/// The tooltip and accessible name; without an icon, what the badge says.
+	pub label: String,
+	/// The icon.
+	#[serde(skip_serializing_if = "Option::is_none")]
+	pub icon:  Option<Icon>,
+}
+
+impl SelectionAction {
+	/// An action running `act`, called `label`.
+	pub fn new(act: impl Into<String>, label: impl Into<String>) -> Self {
+		Self { act: act.into(), label: label.into(), icon: None }
+	}
+
+	/// Sets the icon.
+	pub fn icon(mut self, icon: impl Into<Icon>) -> Self {
+		self.icon = Some(icon.into());
+		self
+	}
+}
+
 /// The column a `table`'s rows are sorted by.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Sort {

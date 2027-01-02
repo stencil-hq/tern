@@ -1441,6 +1441,14 @@ fn a_copied_container_mounts_only_its_selection_ends_and_copies_the_rest() {
 		.collect::<Vec<_>>()
 		.join("\n");
 	assert_eq!(selection_text(&d), expected);
+	// A part of the selection, one item of it here, brings none of the items
+	// covered around it.
+	let part = crate::input::text_between(
+		&d,
+		TextPos::new(&d, end_text, 0),
+		TextPos::new(&d, end_text, len),
+	);
+	assert_eq!(part, "row 150");
 }
 
 /// With the default selection policy, a selection still wants (and mounts)

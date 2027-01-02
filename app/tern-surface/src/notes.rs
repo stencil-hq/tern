@@ -28,6 +28,9 @@
 //! click on a marked range (one that selected nothing) or its badge, and
 //! the pointer coming onto or leaving them, queue [`Output::Note`] for the
 //! host to hand the note's owner.
+//!
+//! [`action`] offers the program's own action on a selection in its
+//! Markdown, clear of these badges.
 
 use stencil_term::{Kind, Node, Surface, surface::part};
 use stencil_ui::{
@@ -40,6 +43,8 @@ use crate::{
 	find, kinds,
 	view::{Cx, Mounted, Output, State},
 };
+
+pub(crate) mod action;
 
 /// Most ranges one note covers.
 pub const RANGES_MAX: usize = 16;
@@ -211,6 +216,21 @@ pub(crate) struct Notes {
 	hovered:   Option<usize>,
 	/// `main` hears the pointer for them.
 	listening: bool,
+	/// The program's action offered on the selection ([`action`]).
+	offer:     action::Offer,
+}
+
+impl Notes {
+	/// The boxes (window px in `main`) of the notes' badges.
+	fn badges(&self, ui: &mut Document) -> Vec<gfx::Rect> {
+		let mut boxes = Vec::new();
+		for drawn in &self.drawn {
+			if let (Some(at), Some(button)) = (drawn.badge, drawn.button) {
+				boxes.push(gfx::Rect::from_origin_size(at, ui.rect(button).raw().size()));
+			}
+		}
+		boxes
+	}
 }
 
 /// A note's last measurements and the overlay nodes that paint them.
@@ -263,10 +283,16 @@ pub(crate) fn set(ui: &mut Document, st: &mut State, notes: Vec<Note>) -> bool {
 	true
 }
 
-/// Measures and draws the notes when what they mark moved or laid out
-/// again since they were drawn; true when the DOM changed. The end of
-/// [`crate::View::fit`].
+/// Measures and draws the notes, and the action offered on the selection,
+/// when what they mark moved or laid out again since they were drawn; true
+/// when the DOM changed. The end of [`crate::View::fit`].
 pub(crate) fn fit(cx: &mut Cx<'_>) -> bool {
+	let notes = fit_notes(cx);
+	action::fit(cx) || notes
+}
+
+/// [`fit`], the notes.
+fn fit_notes(cx: &mut Cx<'_>) -> bool {
 	if cx.st.chrome.notes.list.is_empty() {
 		return false;
 	}

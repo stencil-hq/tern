@@ -26,6 +26,7 @@
 //! following into the text scrolled in ([`super::autoscroll`],
 //! [`dragging_text`], [`follow`]), so a selection reaches past the screen.
 
+use smallvec::SmallVec;
 use stencil_color::Rgba;
 
 use super::{
@@ -418,6 +419,23 @@ fn at(doc: &Document, pos: gfx::Vec2) -> Option<(Owner, usize, End)> {
 		})
 		.min_by(|a, b| a.2.total_cmp(&b.2))
 		.map(|(i, end, _)| (owner, i, end))
+}
+
+impl Document {
+	/// The boxes (viewport CSS px) in which a finger's press grabs a drag
+	/// handle shown at an end of the document text selection, before it
+	/// reaches anything drawn there.
+	pub fn selection_handles(&self) -> SmallVec<[gfx::Rect; 2]> {
+		if shown(self) != Some(Owner::Text) {
+			return SmallVec::new();
+		}
+		let look = self.host.caps.selection_handles;
+		ends(self, Owner::Text)
+			.into_iter()
+			.enumerate()
+			.filter_map(|(i, end)| Some(shape(look, end?, i == 0)?.target))
+			.collect()
+	}
 }
 
 /// A press (primary, by a finger or a pen touching as one, `touch`) or

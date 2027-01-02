@@ -206,13 +206,15 @@ struct Shown {
 /// the keys nor clicks what it lands on, unless the menu is out of sight; one
 /// on anything else (a toast, a banner, a bar) does. Either drops the
 /// selection only as it lifts, so a pan keeps it; a hold on no text opens the
-/// hold menu in its place.
+/// hold menu in its place. The program's action on the selection
+/// (`.sf-select-act`) is no more beside it than the menu is.
 fn press(doc: &mut Document, ev: &mut Event) {
 	let body = doc.body();
 	let Some(&Shown { layer, anchor }) = doc.state::<Shown>(body) else {
 		return;
 	};
-	if !doc.contains(layer) || doc.inclusive_ancestors(ev.target).any(|n| n == layer) {
+	let on_selection = |n| n == layer || doc.has_class(n, "sf-select-act");
+	if !doc.contains(layer) || doc.inclusive_ancestors(ev.target).any(on_selection) {
 		return;
 	}
 	if ev.button == PointerButton::Secondary {

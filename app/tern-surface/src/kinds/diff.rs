@@ -1403,7 +1403,7 @@ fn sync(cx: &mut Cx<'_>, node: &Node, m: &mut Mounted) {
 				return;
 			};
 			ev.stop();
-			view::queue_line(st, ui, &key, &act, fields, ev.mods);
+			view::queue_fields(st, ui, &key, &act, fields, ev.mods);
 		});
 	}
 	if let Some(epoch) = started {

@@ -1426,7 +1426,7 @@ impl Document {
 	/// Compares two nodes in document preorder without building a global index.
 	/// Connected nodes sort before disconnected nodes; disconnected nodes
 	/// compare equal.
-	pub(crate) fn compare_tree_order(&self, a: NodeId, b: NodeId) -> std::cmp::Ordering {
+	pub fn compare_tree_order(&self, a: NodeId, b: NodeId) -> std::cmp::Ordering {
 		use std::cmp::Ordering;
 		if a == b {
 			return Ordering::Equal;

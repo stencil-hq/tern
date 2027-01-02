@@ -1058,6 +1058,15 @@ class IconAction(TypedDict, total=False):
     title: str
 
 
+class SelectionAction(TypedDict, total=False):
+    """An action on text selected in an `md`; a click sends `act` (without `=`) with the `value`
+    `{text, from, to}`: what is selected and its bytes in the Markdown source."""
+
+    act: Required[str]
+    label: Required[str]
+    icon: IconName
+
+
 class Reaction(TypedDict, total=False):
     """A reaction chip of a `message`; `text` (an emoji) is its identity."""
 

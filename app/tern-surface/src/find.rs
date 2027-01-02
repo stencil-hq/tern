@@ -437,19 +437,35 @@ fn occurrence(ui: &Document, el: NodeId, query: &Query, nth: usize) -> Vec<gfx::
 /// elements of other surface nodes (`data-id`) and the view's decorations
 /// projected before a child ([`stencil_ui::Document::projected_owner`]).
 pub(crate) fn drawn_text(ui: &Document, el: NodeId) -> (String, Vec<(usize, NodeId, usize)>) {
-	/// Ends the line, unless the text is empty or ends one already.
-	fn brk(text: &mut String) {
-		if !text.is_empty() && !text.ends_with('\n') {
-			text.push('\n');
-		}
-	}
 	let mut text = String::new();
 	let mut runs = Vec::new();
+	walk_drawn(ui, el, |run| match run {
+		Some((n, t)) => {
+			runs.push((text.len(), n, t.len()));
+			text.push_str(t);
+		},
+		// Ends the line, unless the text is empty or ends one already.
+		None if !text.is_empty() && !text.ends_with('\n') => text.push('\n'),
+		None => {},
+	});
+	(text, runs)
+}
+
+/// The text nodes of [`drawn_text`].
+pub(crate) fn drawn_nodes(ui: &Document, el: NodeId) -> Vec<NodeId> {
+	let mut nodes = Vec::new();
+	walk_drawn(ui, el, |run| nodes.extend(run.map(|(n, _)| n)));
+	nodes
+}
+
+/// Hands `each` the text nodes of [`drawn_text`] in order, with `None` at
+/// either side of an element that is not inline.
+fn walk_drawn(ui: &Document, el: NodeId, mut each: impl FnMut(Option<(NodeId, &str)>)) {
 	// `None` closes an element that is not inline.
 	let mut stack = vec![Some(el)];
 	while let Some(next) = stack.pop() {
 		let Some(n) = next else {
-			brk(&mut text);
+			each(None);
 			continue;
 		};
 		let node = ui.node(n);
@@ -457,10 +473,7 @@ pub(crate) fn drawn_text(ui: &Document, el: NodeId) -> (String, Vec<(usize, Node
 			continue;
 		}
 		match &node.kind {
-			NodeKind::Text(t) => {
-				runs.push((text.len(), n, t.len()));
-				text.push_str(t);
-			},
+			NodeKind::Text(t) => each(Some((n, t))),
 			NodeKind::Element(_) => {
 				let style = &node.style().computed;
 				let other =
@@ -469,14 +482,13 @@ pub(crate) fn drawn_text(ui: &Document, el: NodeId) -> (String, Vec<(usize, Node
 					continue;
 				}
 				if !style.is(Property::Display, Keyword::Inline) {
-					brk(&mut text);
+					each(None);
 					stack.push(None);
 				}
 				stack.extend(node.children.iter().rev().map(|&c| Some(c)));
 			},
 		}
 	}
-	(text, runs)
 }
 
 /// The box around `boxes`.

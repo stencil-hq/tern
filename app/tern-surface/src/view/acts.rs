@@ -33,7 +33,8 @@ pub(super) fn resolve_acts(cx: &mut Cx<'_>) {
 				}
 				continue;
 			},
-			Do::Line(act, fields) => {
+			Do::Fields(..) if !cx.st.host.listens => continue,
+			Do::Fields(act, fields) => {
 				let mut ev = action_event(cx, &id, node, &act, None, mods);
 				if let Value::Object(ev) = &mut ev {
 					ev.extend(fields);
@@ -234,11 +235,17 @@ fn send_action(
 	item: Option<&str>,
 	mods: Modifiers,
 ) {
-	let ev = action_event(cx, id, node, act, item, mods);
+	let mut ev = action_event(cx, id, node, act, item, mods);
+	if item.is_none()
+		&& let Some(checked) = menu_check(cx.st, id, act)
+	{
+		// A check or radio entry of the node's context menu: its new state.
+		ev["checked"] = json!(checked);
+	}
 	cx.st.event(ev);
 }
 
-/// The event [`send_action`] sends.
+/// The event for action `act` on `node`, whatever asked for it.
 fn action_event(
 	cx: &Cx<'_>,
 	id: &str,
@@ -254,9 +261,6 @@ fn action_event(
 	};
 	if let Some(item) = item {
 		ev["item"] = json!(item);
-	} else if let Some(checked) = menu_check(cx.st, id, act) {
-		// A check or radio entry of the node's context menu: its new state.
-		ev["checked"] = json!(checked);
 	}
 	let names: Vec<&str> =
 		[(mods.shift, "shift"), (mods.secondary, "ctrl"), (mods.alt, "alt"), (mods.primary, "meta")]
@@ -652,10 +656,10 @@ pub fn queue_act(st: &mut State, id: &str, item: Option<&str>, act: &str, mods: 
 	st.dirty = true;
 }
 
-/// Queues `diff` node `id`'s line action `act` with the line's `fields`
-/// (`side`, `old`, `new`) for the next sync, after the composition under
-/// way ([`commit_composition`]).
-pub fn queue_line(
+/// Queues action `act` of node `id` with `fields` of its own in the event (a
+/// `diff` line's `side`, `old` and `new`, a selection's `value`) for the next
+/// sync, after the composition under way ([`commit_composition`]).
+pub fn queue_fields(
 	st: &mut State,
 	ui: &mut stencil_ui::Document,
 	id: &str,
@@ -667,7 +671,7 @@ pub fn queue_line(
 	st.pointer.acts.push(Act {
 		id: id.to_owned(),
 		item: None,
-		what: Do::Line(act.to_owned(), fields),
+		what: Do::Fields(act.to_owned(), fields),
 		mods,
 	});
 	st.dirty = true;

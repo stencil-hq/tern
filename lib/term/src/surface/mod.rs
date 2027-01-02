@@ -895,16 +895,19 @@ pub struct SurfaceEnv {
 pub struct SurfaceBlind {
 	/// A program's running background jobs as lines under its working row
 	/// (feature `jobs`).
-	pub jobs:       bool,
+	pub jobs:             bool,
 	/// A screen surface drawn in place of the inline one (feature
 	/// `inline`, [`Surfaces::stand_in`]).
-	pub inline:     bool,
+	pub inline:           bool,
 	/// A held key reported to the field listing it (feature `hold`).
-	pub hold:       bool,
+	pub hold:             bool,
 	/// An `md`'s claimed links acting for the program (feature `links`).
-	pub links:      bool,
+	pub links:            bool,
 	/// Phone pickers that select without activating (feature `picker-tap`).
-	pub picker_tap: bool,
+	pub picker_tap:       bool,
+	/// The badge of an `md`'s action on a selection (feature
+	/// `selection-action`).
+	pub selection_action: bool,
 }
 
 /// The program name and version a host announces to its children

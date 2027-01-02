@@ -117,6 +117,7 @@ from ._types import (
     Reaction,
     RuleVariant,
     ScrollVariant,
+    SelectionAction,
     SelectOption,
     SelectVariant,
     ShimmerMode,
@@ -405,13 +406,18 @@ def md(
     run: bool | None = None,
     icons: bool | None = None,
     head: str | None = None,
+    selection_action: SelectionAction | None = None,
     **common: Unpack[Common],
 ) -> Node:
     """Markdown; `stream` while the source is still arriving. `cwd` is the folder a shell code
     block's Run runs in (`~` the home, a relative path under the pane's folder), `run=False`
     offers no Run, `icons` draws code block heads as icons (their words in `title` and
-    `aria-label`), `head="always"` keeps them shown (default `"hover"`)."""
-    own = {"text": text, "stream": stream, "marks": marks, "cwd": cwd, "run": run, "icons": icons, "head": head}
+    `aria-label`), `head="always"` keeps them shown (default `"hover"`), `selection_action` is
+    offered on a selection in the text (terminal feature `selection-action`)."""
+    own = {
+        "text": text, "stream": stream, "marks": marks, "cwd": cwd, "run": run, "icons": icons, "head": head,
+        "selection_action": selection_action,
+    }  # fmt: skip
     return make("md", own, (), common)
 
 

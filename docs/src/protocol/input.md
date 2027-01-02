@@ -294,7 +294,7 @@ every key optional:
   node thrown.
 
 Hover, scrolling, text selection, tooltips and the context menu are Tern's
-own. Some kinds send events of their own without an `actions` prop:
+own; an `md` can offer an action on what is selected in it. Some kinds send events of their own without an `actions` prop:
 
 | Kind | Events |
 | --- | --- |
@@ -303,6 +303,7 @@ own. Some kinds send events of their own without an `actions` prop:
 | `table` with `sortable` | `action` `sort` with `value` `{"col","dir"}` on a header click ([Data](../elements/data.md#table)) |
 | `table` with `multi` | `change` with `value` the picked row ids; its `bar` buttons `action` with `value` the picked ids ([Data](../elements/data.md#table)) |
 | `table` button cells, row `menu` | `action` with the cell's `act` or the menu entry, `item` the row |
+| `md` with `selection_action` | `action` with its `act` and `value` `{"text","from","to"}` on a click on the badge at a selection: the selected text and its bytes in the Markdown source ([Markdown](../elements/text.md#md)) |
 | `button` | `action` with `act` its `actions.click`, else `"click"` ([Inputs and Buttons](../elements/input.md#button)) |
 | `select` | `change` with `value` the option picked; `toggle` with `open` when the pointer opens or closes its menu ([Inputs and Buttons](../elements/input.md#select)) |
 | `switch` | `change` with `value` the new state, `true` or `false` ([Inputs and Buttons](../elements/input.md#switch)) |
