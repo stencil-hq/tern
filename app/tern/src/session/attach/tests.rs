@@ -199,6 +199,41 @@ fn restart_is_one_replacement_even_if_the_mirror_missed_the_wake() {
 
 #[cfg(desktop)]
 #[test]
+fn close_window_publishes_final_layout_before_close_window() {
+	use crate::daemon::{
+		client,
+		identity::Identity,
+		wire::{Request, VERSION},
+	};
+
+	let (client, sent) = client::recording(VERSION, None);
+	let mut session = Session::new(crate::settings::Settings::default(), std::env::temp_dir(), true);
+	session.attach(client, Welcome {
+		ids:      1,
+		layout:   None,
+		identity: Identity::local(),
+		conn:     1,
+		build:    None,
+		version:  VERSION,
+		plugins:  None,
+		window:   Some(String::new()),
+	});
+	session.set_wake(stencil_thread::Wake::Noop);
+	session.new_tab();
+	sent.lock().clear();
+	session.close_window();
+	let sent = sent.lock();
+	let layout = sent
+		.iter()
+		.position(|r| matches!(r, Request::Layout(_) | Request::SwapLayout { .. }));
+	let close = sent.iter().position(|r| matches!(r, Request::CloseWindow));
+	assert!(layout.is_some(), "close_window publishes the final layout");
+	assert!(close.is_some(), "close_window sends CloseWindow");
+	assert!(layout < close, "layout must precede CloseWindow");
+}
+
+#[cfg(desktop)]
+#[test]
 fn restart_leaves_a_pane_as_kept_after_exit_as_it_was() {
 	use crate::daemon::{
 		client,
@@ -1831,6 +1866,66 @@ fn a_window_closed_for_good_leaves_its_daemon() {
 	}
 }
 
+/// The desktop exit hook must not let the process go before the daemon
+/// processes the close. Serve the remote links on a private socket so the
+/// very next inspection can check what a relaunch will see.
+#[cfg(desktop)]
+#[test]
+fn exit_drains_remote_closes_but_keeps_picked_and_mirrored_sessions() {
+	use crate::daemon::wire::ClientKind;
+
+	let dir = tempfile::tempdir().expect("tmp");
+	let mut s = attached(dir.path());
+	let socket = crate::daemon::private_socket(dir.path());
+	let connect = |kind, key: &str| Client::connect_as(&socket, kind, key).expect("connect");
+	for (name, key) in [("own", "3"), ("picked", "4"), ("mirrored", "5")] {
+		let (client, welcome) = connect(ClientKind::Window, key);
+		let host = s
+			.attach_client(name, client.clone(), welcome)
+			.expect("attach");
+		if name == "picked" {
+			s.host_mut(host).unwrap().picked = Some(key.to_owned());
+		}
+		s.publish();
+		assert!(client.inspect().expect("published").layout.is_some());
+	}
+	let (mirror, _) = connect(ClientKind::Window, "5");
+	s.close_window();
+	drop(s);
+	assert!(hosts::drain_remote_closes(Duration::from_secs(5)).is_empty());
+	for (key, kept) in [("3", false), ("4", true), ("5", true)] {
+		let (probe, welcome) = connect(ClientKind::Cli, key);
+		assert_eq!(welcome.layout.is_some(), kept, "session of window {key}");
+		probe.detach();
+	}
+	mirror.detach();
+}
+
+/// Sending a CloseWindow is not delivery. Until the following inspection
+/// answers, running out of grace must report that host, not hang or succeed.
+#[cfg(desktop)]
+#[test]
+fn exit_reports_a_remote_close_without_an_acknowledgement() {
+	use crate::daemon::wire::{Reply, Request, VERSION};
+
+	let (client, sent) = crate::daemon::client::recording(VERSION, None);
+	Session::close_remote("box".parse().unwrap(), String::new(), Some(client.clone()));
+	let deadline = Instant::now() + Duration::from_secs(5);
+	let id = loop {
+		if let [Request::CloseWindow, Request::Inspect { id }] = sent.lock().as_slice() {
+			break *id;
+		}
+		assert!(Instant::now() < deadline, "no inspection after CloseWindow");
+		thread::sleep(Duration::from_millis(5));
+	};
+	let missing = hosts::drain_remote_closes(Duration::ZERO);
+	client.hear(Reply::Inspect {
+		id,
+		inspect: Inspect { layout: None, panes: Vec::new(), clients: Vec::new(), revision: 0 },
+	});
+	assert_eq!(missing, ["box"]);
+}
+
 /// The update report: a window quitting with the app leaves this
 /// machine's daemon at once, keeping its sessions, so a launch while
 /// that Tern tears down (its process not gone yet) takes the first
@@ -1887,6 +1982,83 @@ fn a_quitting_window_leaves_its_daemon_and_a_launch_takes_its_sessions() {
 	let (_launch, welcome) =
 		Client::connect_window(&socket, "", Attach::Fresh).expect("the next launch");
 	assert_eq!(welcome.window.as_deref(), Some(""));
+}
+
+/// Detach disposes of a redial on either side of the handoff. Neither a
+/// late welcome nor one waiting in the inbox may close the kept layout or
+/// hold its key. A first welcome not shown yet is also only detached.
+#[cfg(native)]
+#[test]
+fn leaving_during_a_redial_releases_the_key_and_keeps_the_sessions() {
+	use crate::daemon::wire::ClientKind;
+
+	let dir = tempfile::tempdir().expect("tmp");
+	let mut s = attached(dir.path());
+	let socket = crate::daemon::private_socket(dir.path());
+	s.publish();
+	let old = s.host_mut(LOCAL).unwrap().link.client.take().unwrap();
+	assert!(old.inspect().unwrap().layout.is_some());
+	let (probe, _) = Client::connect_as(&socket, ClientKind::Cli, "2").unwrap();
+	let released = |conn| {
+		let deadline = Instant::now() + Duration::from_secs(5);
+		loop {
+			let inspect = probe.inspect().expect("inspect");
+			if !inspect.clients.iter().any(|c| c.conn == conn) {
+				assert!(inspect.layout.is_some(), "leaving erased the sessions");
+				break;
+			}
+			assert!(Instant::now() < deadline, "the abandoned redial still holds the key");
+			thread::sleep(Duration::from_millis(5));
+		}
+	};
+	let conn = old.conn_id();
+	old.detach();
+	released(conn);
+
+	let (remote, welcome) = Client::connect_as(&socket, ClientKind::Window, "3").unwrap();
+	let remote_conn = remote.conn_id();
+	s.attach_client("box", remote.clone(), welcome).unwrap();
+	s.publish();
+	assert!(remote.inspect().unwrap().layout.is_some());
+
+	let (arrived, ready) = flume::bounded(1);
+	let (release, gate) = flume::bounded(1);
+	let dial = socket.clone();
+	s.attached.redial = Some(redial_with(
+		Wake::Noop,
+		move || {
+			let result = Client::connect_window(&dial, "2", Attach::Restore)?;
+			arrived.send(result.0.conn_id()).unwrap();
+			gate.recv_timeout(Duration::from_secs(5)).unwrap();
+			Ok(result)
+		},
+		|| {},
+		None,
+	));
+	let conn = ready.recv_timeout(Duration::from_secs(5)).expect("redial");
+	s.leave_daemon();
+	release.send(()).unwrap();
+	released(conn);
+	released(remote_conn);
+	let (remote_probe, welcome) = Client::connect_as(&socket, ClientKind::Cli, "3").unwrap();
+	assert!(welcome.layout.is_some(), "detach erased the remote session");
+	remote_probe.detach();
+
+	for awaited in [false, true] {
+		let mut next = Session::new(s.settings.clone(), dir.path().to_owned(), true);
+		let (client, welcome) = Client::connect_window(&socket, "2", Attach::Restore).unwrap();
+		let conn = client.conn_id();
+		let (tx, rx) = flume::bounded(1);
+		tx.send((client, welcome)).unwrap();
+		next.attached.redial = Some(Redial { rx, closed: Default::default(), awaited });
+		if awaited {
+			next.close_window();
+		} else {
+			next.leave_daemon();
+		}
+		released(conn);
+	}
+	probe.detach();
 }
 
 /// A window closed for good while this machine's daemon is being

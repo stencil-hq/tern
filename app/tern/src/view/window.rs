@@ -513,7 +513,8 @@ fn build_menu_bar(app: &Tern, mac: bool) -> Menu {
 				.separator(),
 		),
 	)
-	.item(cmd_item(Command::ClosePane));
+	.item(cmd_item(Command::ClosePane))
+	.item(cmd_item(Command::CloseWindowEndSessions));
 	if !mac {
 		file_menu = file_menu.separator().item(named_cmd_item(
 			SETTINGS_ITEM,
@@ -630,7 +631,8 @@ const fn update_item(_app: &Tern) -> Option<Action> {
 
 /// A menu item driven directly by `command`'s id, label, and bound keys.
 fn cmd_item(command: Command) -> Action {
-	with_keys(Action::new(command.id(), command.label()), command)
+	// Palette labels are plain text; menus reserve `&` for access keys.
+	named_cmd_item(command.id(), command.label().replace('&', "&&"), command)
 }
 
 /// A menu item for `command` with a stable item `id` and custom `label`.
@@ -2648,7 +2650,8 @@ impl Tern {
 			return false;
 		}
 		keep_place(self, host);
-		super::windows::close(self);
+		let end_sessions = std::mem::take(&mut self.close_end_sessions);
+		super::windows::close(self, end_sessions);
 		host.close();
 		true
 	}
@@ -3506,6 +3509,7 @@ mod tests {
 			Command::SplitRight.id(),
 			Command::SplitDown.id(),
 			Command::ClosePane.id(),
+			Command::CloseWindowEndSessions.id(),
 			Command::Find.id(),
 			Command::ShowCommands.id(),
 			Command::Zoom.id(),
@@ -3517,6 +3521,12 @@ mod tests {
 			let bar = build_menu_bar(&app, mac);
 			let mut ids = Vec::new();
 			collect_ids(&resolve(&bar, target, "Tern"), &mut ids);
+			let end = Command::CloseWindowEndSessions;
+			let menu = Menu::new().item(cmd_item(end));
+			let [Entry::Item(item)] = &resolve(&menu, target, "Tern")[..] else {
+				panic!("expected a close action");
+			};
+			assert_eq!(item.label.replace("&&", "&"), end.label(), "{target:?}");
 			for expected in legacy_common {
 				assert!(ids.iter().any(|id| id == expected), "{target:?} missing {expected}");
 			}

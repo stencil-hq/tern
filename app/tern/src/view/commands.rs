@@ -874,6 +874,9 @@ pub enum Command {
 	/// [`super::tabbar::picked`]), or the window when no tab is open.
 	#[key(label = "core.commands.close_tab", icon = Icon::X)]
 	CloseTab,
+	/// Explicitly close this window and end sessions not open in another window.
+	#[key(label = "core.commands.close_window_end_sessions", icon = Icon::X)]
+	CloseWindowEndSessions,
 	/// Reopen the tab closed last, where it was
 	/// ([`crate::session::Session::reopen_closed_tab`]).
 	#[key(label = "core.commands.reopen_closed_tab", icon = Icon::Rewind)]
@@ -1909,6 +1912,9 @@ impl Command {
 					})
 			},
 			Self::ReopenClosedTab => app.session.closed_tabs().next().is_some(),
+			Self::CloseWindowEndSessions => {
+				cfg!(any(target_os = "macos", target_os = "linux", windows))
+			},
 			// A tidy title that differs from the one the tab has.
 			Self::TidyTabTitle => app
 				.session
@@ -2183,7 +2189,14 @@ impl Command {
 
 	/// Whether the command is destructive (the palette tints it).
 	pub const fn danger(self) -> bool {
-		matches!(self, Self::ClosePane | Self::CloseTab | Self::CloseSession | Self::Quit)
+		matches!(
+			self,
+			Self::ClosePane
+				| Self::CloseTab
+				| Self::CloseWindowEndSessions
+				| Self::CloseSession
+				| Self::Quit
+		)
 	}
 
 	/// Runs the command and re-renders.
@@ -2429,6 +2442,10 @@ impl Command {
 				if !super::tabbar::close_picked(app) {
 					super::guard::close_or_window(app, tab);
 				}
+				return;
+			},
+			Self::CloseWindowEndSessions => {
+				super::guard::close(app, super::guard::Target::WindowEnd);
 				return;
 			},
 			Self::BroadcastInput => {

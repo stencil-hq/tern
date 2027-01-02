@@ -124,29 +124,30 @@ const FONT_RANGE: (u16, u16) = (9, 28);
 #[derive(Default)]
 pub struct Notebooks {
 	/// The window's wake (`Doc::waker`).
-	wake:        stencil_thread::Wake,
+	wake:                  stencil_thread::Wake,
 	/// Decoded output and markdown images, shared by every block.
-	pub images:  output::Images,
+	pub images:            output::Images,
 	/// Cells copied or cut (pasted with V), with the text the system
 	/// clipboard got for them.
-	clip:        Option<(Vec<stencil_notebook::Cell>, String)>,
+	clip:                  Option<(Vec<stencil_notebook::Cell>, String)>,
 	/// Where V or ⇧V pastes once the clipboard was read.
-	paste_at:    Option<(u64, ops::Place)>,
-	/// A close goes on after its question was answered.
-	continuing:  bool,
+	paste_at:              Option<(u64, ops::Place)>,
+	/// A close goes on after its question was answered. Earlier database
+	/// answers still apply while the guard rechecks the same close.
+	pub(super) continuing: bool,
 	/// The folder dialogs used last, on its host.
-	last_dir:    Option<FileRef>,
+	last_dir:              Option<FileRef>,
 	/// Exports writing on workers: the file and its result.
-	exports:     Vec<(PathBuf, flume::Receiver<std::io::Result<()>>)>,
+	exports:               Vec<(PathBuf, flume::Receiver<std::io::Result<()>>)>,
 	/// Each other host's session for one-off asks (interpreters, exports,
 	/// removals, names), opened on the first.
-	hosts:       HashMap<HostId, crate::daemon::client::NotebookSession>,
+	hosts:                 HashMap<HostId, crate::daemon::client::NotebookSession>,
 	/// The host asks waiting for answers, by ticket.
-	tickets:     HashMap<u64, io::HostAsk>,
+	tickets:               HashMap<u64, io::HostAsk>,
 	/// The last ticket given.
-	ticket:      u64,
+	ticket:                u64,
 	/// A close or quit waiting for these blocks' saves to end.
-	after_saves: Option<(Vec<u64>, io::Then)>,
+	after_saves:           Option<(Vec<u64>, io::Then)>,
 }
 
 impl Notebooks {

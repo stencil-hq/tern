@@ -620,7 +620,11 @@ pub struct Tern {
 	/// Confirmations of programs' requests and pastes, waiting for answers.
 	pub asks:                 ask::Asks,
 	/// An approved close ([`guard`]), to finish during the host sync.
+	/// The window was asked to close and will tear down on its next sync.
 	pub close_window:         bool,
+	/// Whether the pending [`Self::close_window`] ends its sessions instead of
+	/// detaching.
+	pub close_end_sessions:   bool,
 	/// The window's questions and offers about this machine's daemon
 	/// ([`DaemonPrompts`]).
 	#[cfg(native)]
@@ -1017,6 +1021,7 @@ impl Tern {
 			links: termlinks::TermLinks::default(),
 			asks: ask::Asks::default(),
 			close_window: false,
+			close_end_sessions: false,
 			#[cfg(native)]
 			daemon_ux: DaemonPrompts::default(),
 			#[cfg(native)]

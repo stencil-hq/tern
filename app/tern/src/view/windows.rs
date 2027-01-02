@@ -22,10 +22,8 @@
 //! it in a window of its own, `launch`). Quitting keeps
 //! every window's sessions in the daemon for the next launch, each window
 //! leaving it as it quits rather than as the process exits
-//! (`leave_daemon`), as does
-//! closing the last window, which
-//! quits the app. Closing a window while others stay open closes it for
-//! good ([`close`]): its programs end and it does not come back. Windows
+//! (`leave_daemon`), as does closing any window. Only Close Window & End
+//! Sessions ends programs, and only when no other window shows them. Windows
 //! share the Stencil account. One carries the updater: the first, and once it
 //! closed the first of those still open ([`inherit`]). Each window's
 //! title is its session's name, so Mission Control and the Window menu tell
@@ -210,11 +208,13 @@ enum QuickWindow {
 /// own.
 struct Quitting {
 	/// The window that asked (`None` once it ran its quit, or closed).
-	asker:    Option<u64>,
+	asker:        Option<u64>,
 	/// The other windows that have not run their quit yet.
-	due:      Vec<u64>,
+	due:          Vec<u64>,
+	/// Only this window chose Close Window & End Sessions.
+	end_sessions: Option<u64>,
 	/// The last quit ran: the app quits.
-	finished: bool,
+	finished:     bool,
 }
 
 thread_local! {
@@ -1136,47 +1136,22 @@ pub fn open_keys() -> Vec<String> {
 	})
 }
 
-/// Whether closing window `app` now ends its sessions.
-///
-/// It does while another of the process's windows than the quick terminal
-/// stays open and no quit is under way. Closing the last window quits the
-/// app, which keeps them for the next launch.
-pub fn close_ends_sessions(app: &Tern) -> bool {
-	let Some(id) = slot_of(app) else {
-		return false;
-	};
-	REGISTRY.with_borrow(|r| {
-		let quick = r.quick_slot();
-		r.quitting.is_none()
-			&& r
-				.open
-				.iter()
-				.any(|(slot, _)| *slot != id && Some(*slot) != quick)
-	})
-}
-
-/// Window `app` closes now, running its side of quitting first.
+/// Detach window `app`, or end its sessions not mirrored in another window
+/// when the user explicitly chose Close Window & End Sessions.
 ///
 /// Closed notes within their Undo go, unsaved text and queued settings
-/// saves are written, as for ⌘Q. It closes for good
-/// ([`Session::close_window`]: its sessions end and no launch reopens it)
-/// when [`close_ends_sessions`], else keeping them (`leave_daemon`). The
-/// last open window quits the app with it, so it also installs a
-/// downloaded build; with the quick terminal open it quits through
-/// [`quit::instead_of_closing`] instead.
-///
-/// [`Session::close_window`]: crate::session::Session::close_window
-pub fn close(app: &mut Tern) {
+/// saves are written, as for ⌘Q. The last open window quits the app with it,
+/// so it also installs a downloaded build. With the quick terminal open,
+/// callers use [`quit::instead_of_closing`] first.
+pub fn close(app: &mut Tern, end_sessions: bool) {
 	#[cfg(any(target_os = "macos", target_os = "linux", windows))]
 	take_back(app);
-	let ends = close_ends_sessions(app);
 	let last = alone(app);
 	super::window::quit(app, last);
-	if ends {
+	if end_sessions {
 		app.session.close_window();
-	}
-	#[cfg(desktop)]
-	if !ends {
+	} else {
+		#[cfg(desktop)]
 		leave_daemon(app);
 	}
 	#[cfg(desktop)]
@@ -1185,8 +1160,9 @@ pub fn close(app: &mut Tern) {
 	}
 }
 
-/// Window `app` quits with the app, keeping its sessions: it leaves this
-/// machine's daemon now ([`Session::leave_daemon`]), so a launch while
+/// Window `app` quits with the app, keeping its sessions unless explicitly
+/// closed for good. It leaves this machine's daemon now
+/// ([`Session::leave_daemon`]), so a launch while
 /// the process tears down finds its key free and its sessions kept, not
 /// shown. Not when the quit starts Tern again: the Tern that follows takes
 /// the keys as they are, and `tern restart` ends a window still attached
@@ -1198,7 +1174,15 @@ pub fn close(app: &mut Tern) {
 pub(super) fn leave_daemon(app: &mut Tern) {
 	#[cfg(any(target_os = "macos", target_os = "linux", windows))]
 	take_back(app);
-	if !super::update::relaunches(app) {
+	let end_sessions = REGISTRY.with_borrow(|r| r.quitting.as_ref()?.end_sessions);
+	// The other windows have already quit. A lock taken during teardown
+	// can still prevent ending the sessions: detach instead.
+	if end_sessions.is_some()
+		&& end_sessions == slot_of(app)
+		&& super::guard::locked(app, super::guard::Target::WindowEnd).is_none()
+	{
+		app.session.close_window();
+	} else if !super::update::relaunches(app) {
 		app.session.leave_daemon();
 	}
 }
@@ -1623,11 +1607,11 @@ pub fn quitting(app: &Tern, asked: bool) -> Quit {
 	let (quit, wakes) = REGISTRY.with_borrow_mut(|r| {
 		let mut wakes: Vec<stencil_thread::Wake> = Vec::new();
 		if asked && r.quitting.is_none() {
-			let asker = r
+			let (asker, end_sessions) = r
 				.review
 				.take()
 				.and_then(|review| review.last())
-				.unwrap_or(id);
+				.unwrap_or((id, None));
 			wakes.extend(
 				r.open
 					.iter()
@@ -1640,7 +1624,7 @@ pub fn quitting(app: &Tern, asked: bool) -> Quit {
 				.map(|(slot, _)| *slot)
 				.filter(|&slot| slot != asker)
 				.collect();
-			r.quitting = Some(Quitting { asker: Some(asker), due, finished: false });
+			r.quitting = Some(Quitting { asker: Some(asker), due, end_sessions, finished: false });
 		}
 		let Registry { open, quitting, .. } = r;
 		let Some(q) = quitting else {

@@ -141,6 +141,7 @@ versions (`src/changelog.rs`).
 
 ### Changed
 
+- Closing a window keeps its terminals running; **Close Window & End Sessions** ends only sessions not open in another window
 - Tern keeps fewer idle worker threads on machines with more than 8 CPU cores
 - Resizing windows and panes that show long lists of text rows is faster
 - **App icon**: Tern has a new default icon, Stencil Minimal (black with cyan wings and a pink bar), plus 10 alternates such as Obsidian, Paper and Aurora Indigo in Settings › Appearance › App icon

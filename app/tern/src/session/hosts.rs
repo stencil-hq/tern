@@ -68,6 +68,27 @@ use crate::daemon::{
 #[cfg(native)]
 const CLOSE_RETRY_MOST: Duration = Duration::from_secs(30);
 
+// All windows close on the main thread. Keep one exit hook and one deadline
+// across hosts, including a window closed just before the last one.
+#[cfg(desktop)]
+thread_local! {
+	static REMOTE_CLOSES: std::cell::RefCell<Vec<(String, Receiver<()>)>> =
+		const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Hosts whose close was not acknowledged by the time the process must
+/// exit. Never wait on a window callback: an unreachable host retries for
+/// as long as the app is running.
+#[cfg(desktop)]
+pub(super) fn drain_remote_closes(wait: Duration) -> Vec<String> {
+	let deadline = Instant::now() + wait;
+	REMOTE_CLOSES
+		.take()
+		.into_iter()
+		.filter_map(|(host, done)| done.recv_deadline(deadline).err().map(|_| host))
+		.collect()
+}
+
 /// The shortest interval between lifecycle checks for a reconnecting host.
 #[cfg(desktop)]
 const CLOUD_RESUME_EVERY: Duration = Duration::from_secs(30);
@@ -2478,10 +2499,14 @@ impl Session {
 	/// The close is said again, after outages over a link dialled afresh,
 	/// until the daemon answers a question asked after it (answers come in
 	/// order); it is given up only when the host refuses this machine for
-	/// good. One still undelivered when Tern quits is lost: that window's
-	/// sessions keep running there, as after a quit.
+	/// good. On desktop the process gives outstanding closes a bounded
+	/// grace period after the window loop ends.
 	#[cfg(native)]
 	pub(super) fn close_remote(spec: HostSpec, key: String, client: Option<Client>) {
+		#[cfg(desktop)]
+		let (done, delivery) = flume::bounded(1);
+		#[cfg(desktop)]
+		let host = spec.name();
 		let spawned = stencil_thread::Builder::new(
 			"tern-close-window",
 			stencil_thread::Qos::Background,
@@ -2502,11 +2527,11 @@ impl Session {
 						Ok((client, welcome)) if welcome.window.as_ref().is_some_and(|w| *w != key) => {
 							tracing::info!("window kept nothing on its host");
 							client.detach();
-							return;
+							break;
 						},
 						Ok((client, _)) => client,
 						Err(error) if error.fatal() => {
-							tracing::warn!(error = %error, "cannot close a window on its host");
+							tracing::warn!(host = %spec.name(), %error, "cannot close a window on its host");
 							return;
 						},
 						Err(error) => {
@@ -2521,7 +2546,7 @@ impl Session {
 				if client.inspect().is_ok() {
 					tracing::info!("window closed on its host");
 					client.detach();
-					return;
+					break;
 				}
 				// A link the host refused for good is dialled afresh;
 				// another waits out its outage.
@@ -2532,10 +2557,28 @@ impl Session {
 				std::thread::sleep(wait);
 				wait = (wait * 2).min(CLOSE_RETRY_MOST);
 			}
+			#[cfg(desktop)]
+			let _ = done.send(());
 		});
 		if let Err(error) = spawned {
 			tracing::error!(error = %error, "cannot start closing a window on its host");
+			return;
 		}
+		#[cfg(desktop)]
+		REMOTE_CLOSES.with_borrow_mut(|pending| {
+			if pending.is_empty() {
+				stencil_platform::before_exit(|| {
+					for host in drain_remote_closes(Duration::from_secs(3)) {
+						tracing::warn!(
+							%host,
+							"window close unconfirmed on exit; sessions may still be running"
+						);
+					}
+				});
+			}
+			pending.retain(|(_, done)| !done.is_disconnected());
+			pending.push((host, delivery));
+		});
 	}
 
 	/// Disconnects from remote host `id` and forgets it: its sessions leave

@@ -407,11 +407,9 @@ impl Restored {
 pub(super) struct Redial {
 	/// The connection it reached and the welcome, once it did.
 	rx:      Receiver<(Client, Welcome)>,
-	/// Set as the window closes for good meanwhile
-	/// ([`Session::close_window`]): the worker then closes it at the daemon
-	/// it reaches instead of handing the connection over. The worker holds
-	/// it while it hands one over, so a connection it reached is either on
-	/// `rx` before the window looks or closed by the worker.
+	/// Held across sending a connection and across draining and dropping
+	/// `rx`: either the window takes the connection or the worker disposes
+	/// of it. Only a window closed for good sets it.
 	#[cfg(native)]
 	closed:  Arc<Mutex<bool>>,
 	/// The window waits for this daemon to open its sessions: it held its
@@ -423,12 +421,21 @@ pub(super) struct Redial {
 
 #[cfg(native)]
 impl Redial {
-	/// The window closed for good: the daemon this reaches, or reached
-	/// already, ends its sessions.
-	fn close(self) {
-		*self.closed.lock() = true;
-		if let Ok((client, _)) = self.rx.try_recv() {
-			client.close_window();
+	/// A window still awaiting its first welcome never showed the daemon's
+	/// sessions, so even a permanent close leaves those sessions alone.
+	fn leave(self, close: bool) {
+		let close = close && !self.awaited;
+		let reached = {
+			let mut closed = self.closed.lock();
+			*closed = close;
+			let reached = self.rx.try_recv();
+			drop(self.rx);
+			reached
+		};
+		if let Ok((client, _)) = reached {
+			if close {
+				client.close_window();
+			}
 			client.detach();
 		}
 	}
@@ -1393,7 +1400,7 @@ impl Session {
 		}
 		match Dial::start(self.waker(), restart) {
 			Ok(mut worker) => {
-				worker.closing = Some(Box::new(move || closing().close()));
+				worker.closing = Some(Box::new(move || closing().leave(true)));
 				self.attached.restart = Some(worker);
 			},
 			Err(error) => self.finish_restart(Err(RestartError::Failed(error.to_string()))),
@@ -2064,6 +2071,13 @@ impl Session {
 	/// redialled, the redial's worker says it there once it reaches one
 	/// ([`Redial::closed`]). The window publishes nothing more.
 	pub fn close_window(&mut self) {
+		if self.attached.closed {
+			return;
+		}
+		// Publish the final structure while the clients are still connected,
+		// so the daemon keeps it before `CloseWindow` arrives and a reopened
+		// session restores the right layout rather than a stale one.
+		self.publish();
 		#[cfg(native)]
 		{
 			self.attached.connecting = None;
@@ -2072,16 +2086,8 @@ impl Session {
 			}
 		}
 		#[cfg(native)]
-		let key = self.window_key.clone();
-		#[cfg(native)]
 		if let Some(redial) = self.attached.redial.take() {
-			// A window still waiting for its daemon showed none of the
-			// sessions there: they stay.
-			if !redial.awaited {
-				redial.close();
-			} else if let Ok((client, _)) = redial.rx.try_recv() {
-				client.detach();
-			}
+			redial.leave(true);
 		}
 		#[cfg(wasm)]
 		{
@@ -2099,7 +2105,7 @@ impl Session {
 			}
 			#[cfg(native)]
 			if let Some(spec) = host.spec.clone() {
-				let key = host.key.clone().unwrap_or_else(|| key.clone());
+				let key = host.key.clone().unwrap_or_else(|| self.window_key.clone());
 				Self::close_remote(spec, key, host.link.client.take());
 				continue;
 			}
@@ -2111,28 +2117,27 @@ impl Session {
 		self.attached.closed = true;
 	}
 
-	/// Leaves this machine's daemon as the window quits with the app, its
-	/// sessions kept for the next launch: its structure goes there once
-	/// more, then its connection ends now, after everything it sent, rather
+	/// Detaches the window from its daemons, its sessions kept for the
+	/// next launch: its structure goes to each once more, then each
+	/// connection ends now, after everything it sent, rather
 	/// than when the process exits (its reader holds it open until then).
 	/// A Tern still tearing down would otherwise go on showing its windows'
 	/// keys, and a launch meanwhile would get a key of its own and leave
 	/// their sessions running unseen. The daemon keeps them as for any
 	/// window that left without closing for good. A connection a redial
-	/// reached goes too; remote hosts' end with the process. The window
-	/// publishes nothing more.
+	/// reached goes too. The window publishes nothing more.
 	#[cfg(native)]
 	pub fn leave_daemon(&mut self) {
 		self.publish();
 		self.attached.connecting = None;
 		self.attached.restart = None;
-		if let Some(redial) = self.attached.redial.take()
-			&& let Ok((client, _)) = redial.rx.try_recv()
-		{
-			client.detach();
+		if let Some(redial) = self.attached.redial.take() {
+			redial.leave(false);
 		}
-		if let Some(client) = self.host_mut(LOCAL).and_then(|h| h.link.client.take()) {
-			client.detach();
+		for host in &mut self.hosts {
+			if let Some(client) = host.link.client.take() {
+				client.detach();
+			}
 		}
 		self.attached.closed = true;
 	}
@@ -4970,6 +4975,9 @@ fn redial_with(
 			let mut launch = Some(launch);
 			loop {
 				thread::sleep(delay);
+				if tx.is_disconnected() && !*closing.lock() {
+					return;
+				}
 				let span = tracing::debug_span!("daemon_redial_handshake").entered();
 				let result = dial();
 				drop(span);
