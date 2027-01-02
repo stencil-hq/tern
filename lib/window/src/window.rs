@@ -318,7 +318,7 @@ pub struct DocWindow<D: Doc> {
 	#[cfg(any(target_os = "macos", target_os = "linux"))]
 	unpaced_hold:           Option<f64>,
 	/// The display link's cap as last set ([`Host::set_frame_rate`]).
-	#[cfg(target_os = "macos")]
+	#[cfg(any(target_os = "macos", target_os = "ios", target_os = "android"))]
 	display_hz:             Option<f64>,
 	/// The latest host pointer move not yet dispatched, with its host event
 	/// time: moves arrive faster than frames and each one hit-tests, so only
@@ -915,7 +915,7 @@ impl<D: Doc> DocWindow<D> {
 	}
 
 	/// Caps the display at `hz` (`None`: its full rate) when that changed.
-	#[cfg(target_os = "macos")]
+	#[cfg(any(target_os = "macos", target_os = "ios", target_os = "android"))]
 	fn cap_display(&mut self, host: &mut Host, hz: Option<f64>) {
 		if self.display_hz != hz {
 			self.display_hz = hz;
@@ -1051,7 +1051,7 @@ impl<D: Doc> DocWindow<D> {
 			paced: true,
 			#[cfg(any(target_os = "macos", target_os = "linux"))]
 			unpaced_hold: None,
-			#[cfg(target_os = "macos")]
+			#[cfg(any(target_os = "macos", target_os = "ios", target_os = "android"))]
 			display_hz: None,
 			pending_move: None,
 			scrolls: Resampler::default(),
@@ -2133,7 +2133,7 @@ impl<D: Doc> DocWindow<D> {
 	/// An event or wake can retire another image long after the window
 	/// left the screen. No frame need follow to hand it back.
 	fn trim_after_turn(&mut self, host: &mut Host, pending: bool) {
-		#[cfg(target_os = "macos")]
+		#[cfg(any(target_os = "macos", target_os = "ios", target_os = "android"))]
 		let pending = pending || self.doc.ui().has_removed_images();
 		if pending {
 			self.trim_unseen(host);
@@ -2164,13 +2164,13 @@ impl<D: Doc> DocWindow<D> {
 				return;
 			}
 		}
-		#[cfg(target_os = "macos")]
+		#[cfg(any(target_os = "macos", target_os = "ios", target_os = "android"))]
 		self.doc.ui().release_removed_images(&mut self.renderer);
 		if std::mem::take(&mut self.left_screen) {
 			self.renderer.release_spares(&self.gpu);
 		}
 		trim(&mut self.renderer, &self.gpu, self.surface.as_ref(), &mut self.short_of_memory, host);
-		#[cfg(target_os = "macos")]
+		#[cfg(any(target_os = "macos", target_os = "ios", target_os = "android"))]
 		{
 			let proxy = host.proxy();
 			self.trim_waits = self.renderer.when_gpu_idle(move || proxy.wake());
@@ -2208,6 +2208,7 @@ impl<D: Doc> DocWindow<D> {
 		match event {
 			Event::Power(PowerEvent::Resume | PowerEvent::DisplayWake) => self.woke = true,
 			Event::Power(PowerEvent::LowMemory) => self.short_of_memory = true,
+			Event::AppPhase(stencil_platform::AppPhase::Background) => self.left_screen = true,
 			_ => {},
 		}
 		// A forwarded launch: its arguments, then its open requests.
@@ -2976,13 +2977,19 @@ impl<D: Doc> PlatformApp for DocWindow<D> {
 		let paced = paced.filter(|_| visible || ticking);
 		let more = more || ticking;
 		// Only paced work (or nothing) pending and no input for a while: the
-		// display may refresh at the motion rate.
-		#[cfg(target_os = "macos")]
+		// display may refresh at the motion rate (ProMotion on macOS/iOS,
+		// LTPO/VRR surface vote on Android). When the first static frame lands
+		// before `INPUT_HOLD_MS` has elapsed, schedule a one-shot wake at the
+		// quiet deadline so a static screen steps down without another event.
+		#[cfg(any(target_os = "macos", target_os = "ios", target_os = "android"))]
 		{
-			let quiet = self.now - self.input_at >= INPUT_HOLD_MS;
 			let policy = self.doc.ui().frame_policy();
-			let hz = policy.hz(AnimClass::Motion).filter(|_| quiet && !next);
+			let (hz, wake_in) =
+				display_cap_plan(self.now, self.input_at, next, visible, policy.hz(AnimClass::Motion));
 			self.cap_display(host, hz);
+			if let Some(wait_s) = wake_in {
+				host.request_frame_after(wait_s);
+			}
 		}
 		if let Some(generation) = waiting {
 			self.held = Some(Held {
@@ -3025,7 +3032,7 @@ impl<D: Doc> PlatformApp for DocWindow<D> {
 		self.perf.event();
 		if interactive(&event) {
 			self.input_at = (host.now() - self.start) * 1000.0;
-			#[cfg(target_os = "macos")]
+			#[cfg(any(target_os = "macos", target_os = "ios", target_os = "android"))]
 			self.cap_display(host, None);
 		}
 		self.a11y_acted |= echoed(&event);
@@ -3055,7 +3062,11 @@ impl<D: Doc> PlatformApp for DocWindow<D> {
 		let handled = self.timed(host, event, host.event_time());
 		self.sync(host);
 		self.deliver_queued(host);
-		host.request_frame();
+		if !cfg!(target_os = "ios") || on_screen(host) {
+			host.request_frame();
+		} else {
+			self.stale = true;
+		}
 		self.trim_after_turn(host, self.left_screen || self.short_of_memory);
 		handled
 	}
@@ -3100,7 +3111,42 @@ impl<D: Doc> PlatformApp for DocWindow<D> {
 		let wait = self.paced(now).unwrap_or(0.0);
 		self.deliver_queued(host);
 		self.trim_after_turn(host, self.trim_waits);
-		Self::request_paced(host, wait);
+		if !cfg!(target_os = "ios") || on_screen(host) {
+			Self::request_paced(host, wait);
+		} else {
+			self.stale = true;
+		}
+	}
+}
+
+/// Decides the display refresh cap and optional one-shot wake delay (in
+/// seconds) at app time `now` (ms) after input at `input_at` (ms).
+///
+/// While `now - input_at < INPUT_HOLD_MS`, returns `(None, Some(remaining_s))`
+/// when a visible frame finishes with no further work (`!next`) and a target
+/// `motion_hz` exists, so the display steps down as soon as the hold elapses
+/// even without another event.
+#[cfg(any(target_os = "macos", target_os = "ios", target_os = "android", test))]
+fn display_cap_plan(
+	now: f64,
+	input_at: f64,
+	next: bool,
+	visible: bool,
+	motion_hz: Option<f64>,
+) -> (Option<f64>, Option<f64>) {
+	let Some(target_hz) = motion_hz else {
+		return (None, None);
+	};
+	if next {
+		return (None, None);
+	}
+	let elapsed = now - input_at;
+	if elapsed >= INPUT_HOLD_MS {
+		(Some(target_hz), None)
+	} else if visible {
+		(None, Some(((INPUT_HOLD_MS - elapsed) / 1000.0).max(0.0)))
+	} else {
+		(None, None)
 	}
 }
 
@@ -3323,5 +3369,27 @@ mod pacing_tests {
 		assert!(!same_refresh(FrameTime { now: target, target }, target));
 		// A new target can arrive early, e.g. after changing displays.
 		assert!(!same_refresh(FrameTime { now: 19.999, target: 20.006 }, target));
+	}
+
+	#[test]
+	fn display_cap_schedules_one_shot_wake_at_quiet_deadline_on_static_frame() {
+		// Static visible frame before INPUT_HOLD_MS: keep full refresh now and
+		// arm a one-shot wake for the remaining hold duration.
+		let (hz, wake) = display_cap_plan(300.0, 100.0, false, true, Some(30.0));
+		assert_eq!(hz, None);
+		assert_eq!(wake, Some((INPUT_HOLD_MS - 200.0) / 1000.0));
+
+		// Once INPUT_HOLD_MS elapses on a static frame, step down immediately
+		// with no further wake scheduled.
+		let (hz, wake) = display_cap_plan(100.0 + INPUT_HOLD_MS, 100.0, false, true, Some(30.0));
+		assert_eq!(hz, Some(30.0));
+		assert_eq!(wake, None);
+
+		// When another frame is already requested (`next == true`), when
+		// hidden (`visible == false`), or when the policy imposes no cap, no
+		// extra quiet timer is scheduled.
+		assert_eq!(display_cap_plan(300.0, 100.0, true, true, Some(30.0)), (None, None));
+		assert_eq!(display_cap_plan(300.0, 100.0, false, false, Some(30.0)), (None, None));
+		assert_eq!(display_cap_plan(300.0, 100.0, false, true, None), (None, None));
 	}
 }

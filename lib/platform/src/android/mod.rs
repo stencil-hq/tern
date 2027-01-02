@@ -105,6 +105,7 @@ use android_activity::{
 	ndk::native_window::NativeWindow,
 };
 pub use host::{Host, Proxy};
+pub(crate) use ime::saving_power;
 pub(crate) use input::MULTI_CLICK;
 use jni::{JavaVM, jni_sig, jni_str, objects::JObject};
 use parking_lot::Mutex;
@@ -335,6 +336,8 @@ pub(crate) struct State {
 	frames:        frame::Frames,
 	/// User frame ceiling.
 	frame_gate:    crate::FrameGate,
+	/// Ambient display rate cap while quiet (`Host::set_frame_rate`).
+	frame_rate:    Cell<Option<f64>>,
 	/// The first successful native present has not released the launch screen.
 	starting:      Cell<bool>,
 	/// When a timed frame is due ([`now`]'s clock).
@@ -418,6 +421,7 @@ impl State {
 			frame: Cell::new(false),
 			frames: frame::Frames::new(),
 			frame_gate: crate::FrameGate::default(),
+			frame_rate: Cell::new(None),
 			starting: Cell::new(true),
 			due: Cell::new(None),
 			visible: Cell::new(false),
@@ -809,12 +813,23 @@ impl Looper {
 				let screen = *SCREEN_DP.lock();
 				self.state.read_config();
 				// Folding or another resolution may keep the surface.
-				if let Some(window) = self.state.window.borrow().as_ref() {
-					self.state.frames.configure(
-						&self.state.activity,
-						window,
-						self.state.frame_gate.limit(),
-					);
+				{
+					let window = self.state.window.borrow();
+					if let Some(window) = window.as_ref() {
+						self.state.frames.configure(
+							&self.state.activity,
+							window,
+							self.state.frame_gate.limit(),
+						);
+						if let Some(hz) = self.state.frame_rate.get() {
+							let rate = refresh::surface_vote(
+								self.state.frames.base_hz(),
+								Some(hz),
+								self.state.frame_gate.limit(),
+							);
+							self.state.frames.set_surface_rate(window, rate);
+						}
+					}
 				}
 				if self.attached && self.state.dark.get() != dark {
 					let dark = self.state.dark.get();
@@ -911,6 +926,17 @@ impl Looper {
 			self.app.attached(&mut self.host);
 			if let Some(phase) = self.phase.take() {
 				self.dispatch(Event::AppPhase(phase));
+			}
+		}
+		if let Some(hz) = self.state.frame_rate.get() {
+			let window = self.state.window.borrow();
+			if let Some(window) = window.as_ref() {
+				let rate = refresh::surface_vote(
+					self.state.frames.base_hz(),
+					Some(hz),
+					self.state.frame_gate.limit(),
+				);
+				self.state.frames.set_surface_rate(window, rate);
 			}
 		}
 		self.measure(false);

@@ -21,8 +21,10 @@ import android.graphics.Matrix;
 import android.graphics.Rect;
 import android.media.ExifInterface;
 import android.net.Uri;
+import android.os.BatteryManager;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.PowerManager;
 import android.provider.MediaStore;
 import android.provider.OpenableColumns;
 import android.provider.Settings;
@@ -201,6 +203,9 @@ public final class StencilActivity extends NativeActivity {
     /** The system runs short of memory: the native loop lets go of what it can make again. */
     private static native void nativeMemoryShort();
 
+    /** Pushes battery / Battery Saver state changes so native code never polls. */
+    private static native void nativeSavingPower(boolean saving);
+
     private static native void nativeNotificationClicked(String id, String action);
 
     private static native void nativeLiveUpdateAnswer(String grant, String ask, String answer);
@@ -235,6 +240,12 @@ public final class StencilActivity extends NativeActivity {
     private boolean shareOpen;
     private String shareTarget;
     private BroadcastReceiver shareReceiver;
+    // Cached battery / Battery Saver state updated via BroadcastReceiver so
+    // native power.rs never polls PowerManager or BatteryManager per frame.
+    private boolean unplugged;
+    private boolean powerSaveMode;
+    private volatile boolean savingPower;
+    private BroadcastReceiver powerReceiver;
     // requestPermissions' code for the camera permission ahead of a capture (camera.rs
     // asks with 1, storage.rs with 2, StencilNotifications with 3).
     private static final int CAPTURE_PERMISSION = 4;
@@ -254,6 +265,7 @@ public final class StencilActivity extends NativeActivity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        listenForPowerState();
         WebProfiles.onStartup(this);
         View decor = getWindow().getDecorView();
         decor.getViewTreeObserver().addOnPreDrawListener(new ViewTreeObserver.OnPreDrawListener() {
@@ -1156,6 +1168,7 @@ public final class StencilActivity extends NativeActivity {
      */
     public void nativeReady() {
         nativeReady = true;
+        nativeSavingPower(savingPower);
         if (pendingUrl != null) {
             String url = pendingUrl;
             pendingUrl = null;
@@ -1379,6 +1392,68 @@ public final class StencilActivity extends NativeActivity {
             params.preferredDisplayModeId = mode;
             window.setAttributes(params);
         }
+    }
+
+    /**
+     * Seeds battery / Battery Saver state once and listens for transitions on the UI
+     * thread so {@link #isSavingPower()} reads a cached flag with zero IPC.
+     */
+    private void listenForPowerState() {
+        if (powerReceiver != null) {
+            return;
+        }
+        try {
+            PowerManager pm = (PowerManager) getSystemService(Context.POWER_SERVICE);
+            powerSaveMode = pm != null && pm.isPowerSaveMode();
+            powerReceiver = new BroadcastReceiver() {
+                @Override
+                public void onReceive(Context context, Intent intent) {
+                    String action = intent != null ? intent.getAction() : null;
+                    if (Intent.ACTION_BATTERY_CHANGED.equals(action)) {
+                        int plugged = intent.getIntExtra(BatteryManager.EXTRA_PLUGGED, -1);
+                        unplugged = plugged == 0;
+                    } else if (PowerManager.ACTION_POWER_SAVE_MODE_CHANGED.equals(action)) {
+                        PowerManager mgr = (PowerManager) context.getSystemService(Context.POWER_SERVICE);
+                        powerSaveMode = mgr != null && mgr.isPowerSaveMode();
+                    }
+                    updateSavingPower();
+                }
+            };
+            IntentFilter filter = new IntentFilter();
+            filter.addAction(Intent.ACTION_BATTERY_CHANGED);
+            filter.addAction(PowerManager.ACTION_POWER_SAVE_MODE_CHANGED);
+            // ACTION_BATTERY_CHANGED is sticky, so registerReceiver returns the initial
+            // battery intent immediately while subscribing to future changes.
+            Intent battery = Build.VERSION.SDK_INT >= 33
+                    ? registerReceiver(powerReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
+                    : registerReceiver(powerReceiver, filter);
+            if (battery != null && Intent.ACTION_BATTERY_CHANGED.equals(battery.getAction())) {
+                int plugged = battery.getIntExtra(BatteryManager.EXTRA_PLUGGED, -1);
+                unplugged = plugged == 0;
+            }
+            updateSavingPower();
+        } catch (RuntimeException e) {
+            Log.w(TAG, "cannot watch battery state", e);
+            powerReceiver = null;
+        }
+    }
+
+    /** Updates cached battery/saver state and notifies native code if ready (UI thread). */
+    private void updateSavingPower() {
+        boolean next = powerSaveMode || unplugged;
+        boolean changed = savingPower != next;
+        savingPower = next;
+        if (nativeReady && changed) {
+            nativeSavingPower(next);
+        }
+    }
+
+    /**
+     * Whether the device runs in Battery Saver mode or unplugged on battery.
+     * Reads the event-driven cached flag with zero IPC.
+     */
+    public boolean isSavingPower() {
+        return savingPower;
     }
 
     /** Called by native code on the UI thread once the first native frame presented. */
@@ -1781,6 +1856,10 @@ public final class StencilActivity extends NativeActivity {
         if (shareReceiver != null) {
             unregisterReceiver(shareReceiver);
             shareReceiver = null;
+        }
+        if (powerReceiver != null) {
+            unregisterReceiver(powerReceiver);
+            powerReceiver = null;
         }
         super.onDestroy();
     }

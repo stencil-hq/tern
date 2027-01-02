@@ -58,6 +58,9 @@ pub(super) struct Frames {
 	clock:         Rc<Clock>,
 	unregister:    Option<Refresh>,
 	set_rate:      Option<SetRate>,
+	/// Preferred uncapped surface vote set by [`Self::configure`] (`0.0` until
+	/// configured, which resets the vote to the system default).
+	base_hz:       Cell<f32>,
 }
 
 impl Frames {
@@ -123,7 +126,27 @@ impl Frames {
 			clock,
 			unregister,
 			set_rate: symbol!(c"ANativeWindow_setFrameRate", SetRate),
+			base_hz: Cell::new(0.0),
 		}
+	}
+
+	/// Updates the surface's preferred frame rate vote without touching
+	/// window display modes: lightweight, seamless LTPO/VRR rate step-down
+	/// while the app is quiet or running paced ambient animation.
+	pub fn set_surface_rate(&self, window: &NativeWindow, hz: f32) {
+		if let Some(set_rate) = self.set_rate {
+			// SAFETY: the window is live; 0 is FRAME_RATE_COMPATIBILITY_DEFAULT.
+			let result = unsafe { set_rate(window.ptr().as_ptr(), hz, 0) };
+			if result != 0 {
+				tracing::debug!(result, hz, "cannot update the preferred display rate");
+			}
+		}
+	}
+
+	/// The uncapped baseline rate stored by [`Self::configure`] (`0.0` if no
+	/// mode has been configured yet).
+	pub fn base_hz(&self) -> f32 {
+		self.base_hz.get()
 	}
 
 	/// Votes for the highest refresh at the surface's resolution, lowered to
@@ -134,6 +157,7 @@ impl Frames {
 		match display_modes(app) {
 			Ok(modes) => {
 				if let Some((hz, mode)) = refresh::pick(&modes, limit) {
+					self.base_hz.set(hz);
 					// Some Android window managers cap NativeActivity at 60 Hz
 					// without a window preference, even with a faster surface vote.
 					super::ime::on_ui_thread(

@@ -17,7 +17,7 @@ use jni::{
 	objects::{JString, JValue},
 };
 
-use super::{IconRefusal, State, haptics, ime::on_ui_thread, now};
+use super::{IconRefusal, State, haptics, ime::on_ui_thread, now, refresh};
 #[cfg(feature = "share")]
 use crate::ShareData;
 #[cfg(feature = "tray")]
@@ -159,14 +159,41 @@ impl Host {
 	/// every refresh. Synchronous resize frames and frames for a returned
 	/// drawable are exempt.
 	pub fn set_frame_limit(&mut self, hz: Option<f64>) {
-		if self.state.frame_gate.set_limit(hz)
-			&& let Some(window) = self.state.window.borrow().as_ref()
-		{
-			self
-				.state
-				.frames
-				.configure(&self.state.activity, window, self.state.frame_gate.limit());
+		if self.state.frame_gate.set_limit(hz) {
+			let window = self.state.window.borrow();
+			if let Some(window) = window.as_ref() {
+				self.state.frames.configure(
+					&self.state.activity,
+					window,
+					self.state.frame_gate.limit(),
+				);
+				if let Some(frame_rate) = self.state.frame_rate.get() {
+					let rate = refresh::surface_vote(
+						self.state.frames.base_hz(),
+						Some(frame_rate),
+						self.state.frame_gate.limit(),
+					);
+					self.state.frames.set_surface_rate(window, rate);
+				}
+			}
 		}
+	}
+
+	/// Hints the display's seamless refresh rate while the app needs no more
+	/// (paced ambient animation or idle), letting an LTPO/120 Hz panel step
+	/// down to 30 or 60 Hz; `None` restores the user's frame limit (or the
+	/// display's configured baseline rate).
+	pub fn set_frame_rate(&mut self, hz: Option<f64>) {
+		if self.state.frame_rate.replace(hz) == hz {
+			return;
+		}
+		let window = self.state.window.borrow();
+		let Some(window) = window.as_ref() else {
+			return;
+		};
+		let rate =
+			refresh::surface_vote(self.state.frames.base_hz(), hz, self.state.frame_gate.limit());
+		self.state.frames.set_surface_rate(window, rate);
 	}
 
 	/// Requests a frame after `seconds` (an earlier pending request wins).

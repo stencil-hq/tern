@@ -13,6 +13,12 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Changed
+
+#### iOS & Android
+
+- Uses less battery while idle and in the background by stepping down 120 Hz displays, pacing animations on battery, and reducing wakeups
+
 ## 1.1.0
 
 ### Added

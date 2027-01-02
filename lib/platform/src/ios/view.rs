@@ -129,8 +129,13 @@ pub struct ViewIvars {
 	link: RefCell<Option<Retained<CADisplayLink>>>,
 	/// User frame ceiling.
 	frame_gate: crate::FrameGate,
+	/// Ambient display rate cap while quiet (`Host::set_frame_rate`).
+	frame_rate: Cell<Option<f64>>,
 	/// Full refresh rate of the screen the display link follows.
 	screen_hz: Cell<f64>,
+	/// The scene is in the background: no display-link ticks or frame timers
+	/// run.
+	backgrounded: Cell<bool>,
 	/// The app asked for another frame.
 	frame_requested: Cell<bool>,
 	/// Target of the update waiting for this layer's drawable, if any.
@@ -1345,7 +1350,9 @@ impl StencilView {
 			wake_queued: Arc::new(AtomicBool::new(false)),
 			link: RefCell::new(None),
 			frame_gate: crate::FrameGate::default(),
+			frame_rate: Cell::new(None),
 			screen_hz: Cell::new(60.0),
+			backgrounded: Cell::new(false),
 			frame_requested: Cell::new(false),
 			drawable_target: Cell::new(None),
 			timer: RefCell::new(None),
@@ -1726,6 +1733,42 @@ impl StencilView {
 		}
 	}
 
+	/// Caps the display link at `hz` frames a second while the app's frames
+	/// need no more (paced ambient animation or idle), letting ProMotion
+	/// drop from 120 Hz to 30 or 60 Hz; `None` restores the full range.
+	pub(crate) fn set_frame_rate(&self, hz: Option<f64>) {
+		let iv = self.ivars();
+		if iv.frame_rate.replace(hz) != hz
+			&& let Some(link) = iv.link.borrow().as_ref()
+		{
+			self.apply_frame_limit(link);
+		}
+	}
+
+	/// Pauses the display link and cancels pending frame timers when the
+	/// scene enters the background so no GPU-refused frame or idle wakeup
+	/// fires during background grace; returning to foreground clears it.
+	pub(crate) fn set_backgrounded(&self, on: bool) {
+		let iv = self.ivars();
+		if iv.backgrounded.replace(on) == on {
+			return;
+		}
+		if on {
+			if let Some(link) = iv.link.borrow().as_ref() {
+				link.setPaused(true);
+			}
+			if let Some(timer) = iv.timer.replace(None) {
+				timer.invalidate();
+			}
+			iv.timer_deadline.set(0.0);
+			iv.drawable_target.set(None);
+		} else if iv.frame_requested.get()
+			&& let Some(link) = iv.link.borrow().as_ref()
+		{
+			link.setPaused(false);
+		}
+	}
+
 	/// Applies the preferred range without changing the frame gate: the
 	/// system may choose a different refresh than the link requests.
 	fn apply_frame_limit(&self, link: &CADisplayLink) {
@@ -1735,11 +1778,18 @@ impl StencilView {
 		let maximum: isize = unsafe { msg_send![&*screen, maximumFramesPerSecond] };
 		let hz = if maximum > 0 { maximum as f64 } else { 60.0 };
 		iv.screen_hz.set(hz);
-		let range = if let Some(cap) = iv.frame_gate.limit().filter(|cap| *cap < hz) {
+		let user = iv.frame_gate.limit().filter(|cap| *cap < hz);
+		let ambient = iv.frame_rate.get().filter(|cap| *cap < hz);
+		let effective = match (user, ambient) {
+			(Some(a), Some(b)) => Some(a.min(b)),
+			(a, b) => a.or(b),
+		};
+		let range = if let Some(cap) = effective {
 			let cap = (hz / f64::from(crate::refreshes_per_frame(hz, Some(cap)))) as f32;
 			CAFrameRateRange::new(cap, cap, cap)
 		} else {
-			CAFrameRateRange::new(60.0, 120.0, 120.0)
+			let max = hz as f32;
+			CAFrameRateRange::new(60.0_f32.min(max), max, max)
 		};
 		link.setPreferredFrameRateRange(range);
 	}
@@ -1748,7 +1798,9 @@ impl StencilView {
 	pub(crate) fn request_frame(&self) {
 		let iv = self.ivars();
 		iv.frame_requested.set(true);
-		if let Some(link) = iv.link.borrow().as_ref() {
+		if !iv.backgrounded.get()
+			&& let Some(link) = iv.link.borrow().as_ref()
+		{
 			link.setPaused(false);
 		}
 	}
@@ -1760,6 +1812,10 @@ impl StencilView {
 			return;
 		}
 		let iv = self.ivars();
+		if iv.backgrounded.get() {
+			iv.frame_requested.set(true);
+			return;
+		}
 		let due = CACurrentMediaTime() + seconds;
 		if iv.timer.borrow().is_some() && iv.timer_deadline.get() <= due {
 			return;
@@ -2819,7 +2875,11 @@ impl StencilView {
 		// No frame runs before the first size: an app the system started in
 		// the background has no window yet, and its request waits for the
 		// first `resized`, which runs it ([`Self::notify_resize`]).
-		if !iv.frame_requested.get() || !iv.attached.get() || iv.reported.get().is_none() {
+		if !iv.frame_requested.get()
+			|| iv.backgrounded.get()
+			|| !iv.attached.get()
+			|| iv.reported.get().is_none()
+		{
 			link.setPaused(true);
 			return;
 		}
@@ -2878,7 +2938,7 @@ impl StencilView {
 			return;
 		}
 		iv.drawable_target.set(None);
-		if iv.attached.get() && CACurrentMediaTime() < target {
+		if iv.attached.get() && !iv.backgrounded.get() && CACurrentMediaTime() < target {
 			self.draw_requested(target, true);
 		}
 	}
@@ -2918,7 +2978,9 @@ impl StencilView {
 		self.ivars().resizing.set(on);
 	}
 
-	/// Size, scale or overscan changed: `resized` then a synchronous `frame`.
+	/// Size, scale or overscan changed: `resized` then a synchronous `frame`
+	/// (deferred while backgrounded so UIKit layout passes keep the display
+	/// link paused).
 	fn notify_resize(&self) {
 		let iv = self.ivars();
 		if !iv.attached.get() {
@@ -2929,17 +2991,24 @@ impl StencilView {
 		if previous == Some((size, scale, overscan)) || size.w <= 0.0 || size.h <= 0.0 {
 			return;
 		}
-		let requested = iv.frame_requested.replace(false);
+		let backgrounded = iv.backgrounded.get();
+		let requested = iv.frame_requested.replace(backgrounded);
 		let now = CACurrentMediaTime();
 		// Reported before the app runs: a size its callback sets
 		// ([`Self::place_frame`]) is reported after it against this one, and
 		// stays the last reported.
 		iv.reported.set(Some((size, scale, overscan)));
-		self.set_resizing(true);
+		if !backgrounded {
+			self.set_resizing(true);
+		}
 		let ran = self.with_client(|app, host| {
 			app.resized(host, size.as_size(), scale);
-			iv.frame_gate.ran(now);
-			app.frame(host, FrameTime { now, target: now });
+			if !iv.backgrounded.get() {
+				iv.frame_gate.ran(now);
+				app.frame(host, FrameTime { now, target: now });
+			} else {
+				iv.frame_requested.set(true);
+			}
 		});
 		self.set_resizing(false);
 		if ran.is_none() {
@@ -2956,7 +3025,7 @@ impl StencilView {
 			Some(_) => {},
 		}
 		if let Some(link) = iv.link.borrow().as_ref() {
-			link.setPaused(!iv.frame_requested.get());
+			link.setPaused(iv.backgrounded.get() || !iv.frame_requested.get());
 		}
 	}
 

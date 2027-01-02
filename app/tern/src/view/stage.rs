@@ -2076,12 +2076,9 @@ fn sheddable(panes: impl IntoIterator<Item = Held>) -> Vec<u64> {
 		.collect()
 }
 
-/// The system is short of memory: every pane out of sight lets go of its
-/// views as a sleeping one does ([`drop_views`], [`sheddable`]), and those
-/// in sight of the pictures scrolled out of them; all come back as they
-/// show. The window then lets go of what it no longer draws.
-pub(super) fn shed(app: &mut Tern) {
-	let phone = super::phone::client(app);
+/// Selects sheddable offscreen panes, drops their views, and releases idle
+/// decoded images across remaining views; returns the dropped pane ids.
+fn drop_offscreen_and_idle_images(app: &mut Tern, phone: bool, reason: &str) -> Vec<u64> {
 	let held: Vec<Held> = app
 		.stage
 		.panes
@@ -2097,14 +2094,34 @@ pub(super) fn shed(app: &mut Tern) {
 		})
 		.collect();
 	let dropped = sheddable(held);
-	tracing::info!(panes = dropped.len(), "memory short: dropping the views out of sight");
-	drop_views(app, &dropped);
-	if phone {
-		let_places_go(app, &dropped);
+	if !dropped.is_empty() {
+		tracing::info!(panes = dropped.len(), "{reason}");
+		drop_views(app, &dropped);
 	}
 	let Tern { ui, stage, .. } = app;
 	for view in &stage.panes {
 		view.surfaces.release_idle_images(ui);
+	}
+	dropped
+}
+
+/// Drops idle offscreen views and decoded images as a phone enters the
+/// background without triggering a full render or notification sweep.
+pub(super) fn release_background_caches(app: &mut Tern) {
+	let phone = super::phone::client(app);
+	drop_offscreen_and_idle_images(app, phone, "background: releasing offscreen views");
+}
+
+/// The system is short of memory: every pane out of sight lets go of its
+/// views as a sleeping one does ([`drop_views`], [`sheddable`]), and those
+/// in sight of the pictures scrolled out of them; all come back as they
+/// show. The window then lets go of what it no longer draws.
+pub(super) fn shed(app: &mut Tern) {
+	let phone = super::phone::client(app);
+	let dropped =
+		drop_offscreen_and_idle_images(app, phone, "memory short: dropping the views out of sight");
+	if phone {
+		let_places_go(app, &dropped);
 	}
 	app.render();
 }
