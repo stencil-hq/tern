@@ -11,8 +11,8 @@
 //!
 //! Fields Codex marks secret (`_meta.codex.isSecret`) show bullets, never
 //! their text. Enter moves to the next field, or submits on the last; it
-//! passes by omp's Other answer to a question it just picked an answer to
-//! (`<key>__other`), so one Enter answers a one-question omp ask.
+//! passes by the Other answer to a question it just picked an answer to
+//! ([`Field::other_to`]), so one Enter answers a one-question ask.
 //!
 //! A heading that already asks the first question (Codex's async questions)
 //! stands in for that field's title, so the question reads once.
@@ -42,6 +42,10 @@ pub const KEY: &str = "ask";
 /// Suffix of omp's free-text "Other" property: `<key>__other` answers choice
 /// `<key>` in the user's own words.
 const OTHER_SUFFIX: &str = "__other";
+/// Antigravity's, which it also hints at with [`OTHER_HINT`].
+const AGY_OTHER_SUFFIX: &str = "_other";
+/// The hint of a generated "Other" property, before the question.
+const OTHER_HINT: &str = "Optional free-form answer to: ";
 
 /// One choice of a choice field.
 struct Opt {
@@ -184,7 +188,7 @@ struct Field {
 	/// Typed text is shown as bullets.
 	secret:    bool,
 	/// The question a note field belongs to: a Codex `user_note` or an
-	/// [`OTHER_SUFFIX`] answer.
+	/// [`Self::other_to`] answer.
 	companion: Option<String>,
 	/// The note is the user's own answer instead of a picked one (omp's
 	/// Other), so Enter on its answered question passes it by.
@@ -327,6 +331,19 @@ impl Field {
 	/// Whether the field is typed into.
 	const fn typed(&self) -> bool {
 		matches!(self.kind, Kind::Text(_) | Kind::Number { .. } | Kind::Integer { .. })
+	}
+
+	/// The question this field takes an answer to in the user's own words, if
+	/// it is such a field.
+	fn other_to(&self) -> Option<&str> {
+		self.name.strip_suffix(OTHER_SUFFIX).or_else(|| {
+			let question = self.name.strip_suffix(AGY_OTHER_SUFFIX)?;
+			self
+				.note
+				.as_ref()?
+				.starts_with(OTHER_HINT)
+				.then_some(question)
+		})
 	}
 
 	/// The rows of a choice field: `(label, detail)`.
@@ -672,7 +689,7 @@ impl Ask {
 			let field = &fields[i];
 			if field.companion.is_none()
 				&& field.typed()
-				&& let Some(question) = field.name.strip_suffix(OTHER_SUFFIX)
+				&& let Some(question) = field.other_to()
 				&& let Some(parent) = fields.iter().find(|f| f.name == question && !f.typed())
 			{
 				// omp repeats the question in its generated hint. Keep any
@@ -680,7 +697,7 @@ impl Ask {
 				let repeated = field
 					.note
 					.as_deref()
-					.and_then(|note| note.strip_prefix("Optional free-form answer to: "))
+					.and_then(|note| note.strip_prefix(OTHER_HINT))
 					== Some(parent.label.as_str());
 				let question = question.to_owned();
 				let field = &mut fields[i];
@@ -812,10 +829,13 @@ impl Ask {
 			let selected = field.selected;
 			field.activate(selected);
 		}
-		let name = &self.fields[self.at].name;
+		let field = &self.fields[self.at];
+		let answered = field.chosen.is_some() || !field.picked.is_empty();
 		let next = (self.at + 1..self.fields.len()).find(|&i| {
 			let f = &self.fields[i];
-			!(f.other && f.companion.as_ref() == Some(name))
+			let other = f.other && f.companion.as_ref() == Some(&field.name);
+			// For omp, nothing checked is an answer as well.
+			!(other && (answered || f.name.ends_with(OTHER_SUFFIX)))
 		});
 		if let Some(next) = next {
 			self.at = next;
@@ -1439,6 +1459,14 @@ mod tests {
 		let mut ask = omp_ask(Some(json!({"type": "string"})));
 		assert!(matches!(ask.key_press(&Key::named("enter")), Step::Stay));
 		assert_eq!(ask.fields[ask.at].name, "more", "the next question, not the Other answer");
+
+		// Nothing checked is an answer too.
+		let mut ask = form(json!({"type": "object", "properties": {
+			"langs": {"type": "array", "title": "Which ones?",
+				"items": {"type": "string", "enum": ["rust", "go"]}},
+			"langs__other": {"type": "string", "title": "Which ones? — Other"},
+		}}));
+		assert_eq!(accepted(ask.key_press(&Key::named("enter"))), json!({}));
 	}
 
 	#[test]
@@ -1525,6 +1553,38 @@ mod tests {
 		ask.key_press(&Key::named("tab"));
 		assert_eq!(highlighted(&ask), ["dock.composer.dialog.ask.body.f2.options.0"]);
 		assert_eq!(accepted(ask.key_press(&Key::named("enter"))), json!({"db":"pg","more":true}));
+	}
+
+	/// agy 1.6.7's form for its `ask_question` tool.
+	#[test]
+	fn one_enter_answers_an_antigravity_question() {
+		let properties = json!({"type": "object", "properties": {
+			"q1": {"type": "string", "title": "Which color?", "oneOf": [
+				{"const": "1", "title": "red"}, {"const": "2", "title": "green"}]},
+			"q1_other": {"type": "string", "title": "Other",
+				"description": "Optional free-form answer to: Which color?"},
+		}});
+		let mut ask = form(properties);
+		ask.key_press(&Key::named("down"));
+		assert_eq!(accepted(ask.key_press(&Key::named("enter"))), json!({"q1": "2"}));
+	}
+
+	#[test]
+	fn enter_goes_on_to_the_next_field_when_it_answered_nothing_or_that_is_a_question_of_its_own() {
+		let colors = json!({"type": "array", "title": "Which colors?",
+			"items": {"type": "string", "enum": ["red", "green"]}});
+		let region = json!({"type": "string", "title": "Region", "enum": ["eu", "us"]});
+		let other = |hint: &str| json!({"type": "string", "title": "Other", "description": hint});
+		for (question, first, second) in [
+			("q1", colors, other("Optional free-form answer to: Which colors?")),
+			("region", region, other("A second region")),
+		] {
+			let other = format!("{question}_other");
+			let mut ask =
+				form(json!({"type": "object", "properties": {question: first, other: second}}));
+			assert!(matches!(ask.key_press(&Key::named("enter")), Step::Stay), "{question}");
+			assert_eq!(ask.at, 1, "{question}");
+		}
 	}
 
 	#[test]

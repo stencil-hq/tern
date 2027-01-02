@@ -3,7 +3,7 @@
 //! `ask` (`AskUserQuestion`), `plan_mode` (`ExitPlanMode`, `EnterPlanMode`,
 //! Codex plan review, Cursor's `cursor/create_plan`), `skill`,
 //! `agent_control` (`SendMessage`/`TaskStop`/`ListAgents`/`Monitor`,
-//! Antigravity's `send_message`/`manage_subagents`),
+//! Antigravity's `send_message`/`manage_subagents`/`swarm`/`post_message`),
 //! `review` (Codex guardian) and `compaction`. A native subagent
 //! (`subagent_spawned`) is a synthetic `task` call (`rawInput {name,
 //! prompt}`, titled by its name) drawn as Claude's agent card.
@@ -501,25 +501,31 @@ pub(super) fn ask(tool: &Tool, _cx: &Cx<'_>) -> Card {
 			card.body.push(waiting());
 		},
 		ToolStatus::Done => {
-			if let Some(answers) = answers(tool, &questions) {
-				let answered = answers
-					.iter()
-					.any(|a| a.value.is_some() || a.note.is_some());
-				if !answered {
+			let answers = answers(tool, &questions);
+			// Antigravity (1.6.7) doesn't send what the user answered.
+			let unsaid = tool.given.as_deref() == Some("ask_question") && output_text(tool).is_none();
+			if answers.is_some() || unsaid {
+				let answered = |a: &Answer| a.value.is_some() || a.note.is_some();
+				if answers.as_ref().is_some_and(|a| !a.iter().any(answered)) {
 					card.tone = Some("warning");
 				}
+				let rows = |i: usize, q: &Question| {
+					let mut rows = vec![question(&q.text)];
+					if let Some(answers) = &answers {
+						rows.extend(answer_rows(q, answers.get(i).unwrap_or(&Answer::NONE)));
+					}
+					rows
+				};
 				if let [q] = questions.as_slice() {
-					card.body.push(question(&q.text));
-					card
-						.body
-						.extend(answer_rows(q, answers.first().unwrap_or(&Answer::NONE)));
+					card.body.extend(rows(0, q));
 				} else {
-					for (i, (q, a)) in questions.iter().zip(&answers).enumerate() {
-						let mut rows = vec![question(&q.text)];
-						rows.extend(answer_rows(q, a));
-						card
-							.body
-							.push(ui::section().key(format!("q{i}")).children(rows).into());
+					for (i, q) in questions.iter().enumerate() {
+						card.body.push(
+							ui::section()
+								.key(format!("q{i}"))
+								.children(rows(i, q))
+								.into(),
+						);
 					}
 				}
 			} else {
@@ -548,6 +554,7 @@ fn questions(tool: &Tool) -> Vec<Question> {
 				let options = labels(q.get("options"));
 				let multi = q
 					.get("multiSelect")
+					.or_else(|| q.get("is_multi_select"))
 					.and_then(Value::as_bool)
 					.unwrap_or(false);
 				Some(Question { text: text.to_owned(), options, multi })
@@ -610,7 +617,12 @@ fn answers(tool: &Tool, questions: &[Question]) -> Option<Vec<Answer>> {
 	let text = output_text(tool)?;
 	let parsed: Vec<Answer> = questions
 		.iter()
-		.map(|q| Answer { value: quoted_answer(&text, &q.text), note: None })
+		.enumerate()
+		.map(|(i, q)| Answer {
+			value: quoted_answer(&text, &q.text)
+				.or_else(|| numbered_answer(&text, i + 1, questions.len())),
+			note:  None,
+		})
 		.collect();
 	parsed.iter().any(|a| a.value.is_some()).then_some(parsed)
 }
@@ -644,6 +656,25 @@ fn quoted_answer(text: &str, question: &str) -> Option<String> {
 			|| after.starts_with(' ')
 	})?;
 	Some(rest[..end].to_owned()).filter(|a| !a.trim().is_empty())
+}
+
+/// The answer to question `n` of `count` in Antigravity's result: `A<n>:
+/// <answer>` on a line of its own, up to the next question's.
+fn numbered_answer(text: &str, n: usize, count: usize) -> Option<String> {
+	let after = |n: usize| {
+		let mark = format!("A{n}: ");
+		let at = if text.starts_with(&mark) {
+			0
+		} else {
+			text.find(&format!("\n{mark}"))? + 1
+		};
+		Some((at, at + mark.len()))
+	};
+	let (_, start) = after(n)?;
+	let next = (n < count).then(|| after(n + 1)).flatten();
+	let end = next.map_or(text.len(), |(at, _)| at);
+	let answer = text.get(start..end)?.trim();
+	(!answer.is_empty()).then(|| answer.to_owned())
 }
 
 /// The muted `Waiting for your answer…` line of a pending question.
@@ -932,7 +963,8 @@ pub(super) fn skill(tool: &Tool, _cx: &Cx<'_>) -> Card {
 
 /// Messages to and control of running agents (Claude `SendMessage`,
 /// `TaskStop`, `ListAgents`, `Monitor`; Antigravity's `send_message`
-/// `{Recipient, Message}` and `manage_subagents {Action, ConversationIds}`):
+/// `{Recipient, Message}`, `manage_subagents {Action, ConversationIds}`,
+/// `swarm {action, …}` and `post_message {text}`, on its agents' board):
 /// a titled head with the recipient, task or description as target; the
 /// message as Markdown, the result as a note (`ListAgents`: Markdown), or a
 /// JSON tree when it is structured; inline without a body. Antigravity names
@@ -960,6 +992,39 @@ pub(super) fn agent_control(tool: &Tool, cx: &Cx<'_>) -> Card {
 			{
 				card.body.push(ui::md(message.trim()).key("message").into());
 			}
+			card
+		},
+		"post_message" => {
+			let mut card =
+				Card::new(stencil_i18n::tr!("view_tools_agents.send_message").into_owned(), "text");
+			if let Some(message) = input(tool, "text") {
+				let to: Vec<&str> = message
+					.split_whitespace()
+					.take_while(|word| word.starts_with('@'))
+					.collect();
+				card.target = (!to.is_empty()).then(|| to.join(" "));
+				card.body.push(ui::md(message.trim()).key("message").into());
+			}
+			card
+		},
+		"swarm" if input(tool, "action") == Some("kill") => {
+			let mut card =
+				Card::new(stencil_i18n::tr!("view_tools_agents.stop_agents", count = 1), "text");
+			card.target = input(tool, "name").map(str::to_owned);
+			card
+		},
+		"swarm" if input(tool, "action") == Some("add") => {
+			let mut card = Card::new(stencil_i18n::tr!("view_tools_agents.agent"), "text");
+			card.target = input(tool, "name").map(str::to_owned);
+			card.meta.extend(input(tool, "model").map(Into::into));
+			if let Some(brief) = input(tool, "brief") {
+				card.body.push(ui::md(brief.trim()).key("message").into());
+			}
+			card
+		},
+		"swarm" => {
+			let mut card = Card::new("swarm", "text");
+			card.target = first_input(tool, &["title", "model", "action"]);
 			card
 		},
 		"manage_subagents" if input(tool, "Action") == Some("kill") => {
@@ -1031,7 +1096,9 @@ pub(super) fn agent_control(tool: &Tool, cx: &Cx<'_>) -> Card {
 			card
 		},
 	};
-	if tool.status == ToolStatus::Done {
+	// What these two return only says that it was done.
+	let told = given == "post_message" || given == "swarm" && input(tool, "action") == Some("kill");
+	if tool.status == ToolStatus::Done && !told {
 		if let Some(text) = output_text(tool) {
 			card.body.push(if given == "ListAgents" {
 				ui::md(text.trim()).key("output").into()
@@ -1986,5 +2053,115 @@ mod tests {
 		assert_eq!(s(a[0], "status"), Some("done"));
 		assert_eq!(s(with_role(a[0], "omp.task.output")[0], "text"), Some("Parser looks fine."));
 		assert_eq!(with_role(a[0], "omp.task.assignment").len(), 1);
+	}
+
+	/// Antigravity's questions: options without descriptions, and the answers
+	/// numbered in a text.
+	#[test]
+	fn an_antigravity_question_shows_each_answer() {
+		let mut t = live();
+		let ask = |status: &str, text: Option<&str>| {
+			let content =
+				text.map(|text| json!({"type":"content","content":{"type":"text","text":text}}));
+			json!({"sessionUpdate":"tool_call","toolCallId":"q","name":"ask_question","title":"Run ask_question",
+				"kind":"other","status":status,"content":content.into_iter().collect::<Vec<_>>(),
+				"rawInput":{"questions":[
+					{"question":"Which store?","options":["SQLite","Redis"],"is_multi_select":false},
+					{"question":"Anything else?","options":["No"],"is_multi_select":true}]}})
+		};
+		apply(&mut t, &[ask(
+			"completed",
+			Some("Duration: 1m19s\nA1: Redis\nA2: Keep it small.\nA1: is no answer"),
+		)]);
+		let nodes = render(&t);
+		let card = tool(&nodes, "q");
+		assert_eq!(s(card, "role"), Some("omp.tool.ask"));
+		let answers = with_role(card, "omp.tool.answer");
+		let mut said: Vec<String> = answers.iter().map(|answer| texts_in(answer)).collect();
+		said.sort();
+		let said: Vec<&str> = said.iter().map(|said| said.trim()).collect();
+		assert_eq!(said, ["Redis", "“Keep it small.\nA1: is no answer”"]);
+
+		// What looks like the answer to one more question is part of the last.
+		let text = "A1: Redis\nA2: Keep the list:\nA3: verify backups";
+		apply(&mut t, &[ask("completed", Some(text))]);
+		let nodes = render(&t);
+		assert!(texts_in(tool(&nodes, "q")).contains("A3: verify backups"));
+
+		// agy 1.6.7 sends none: the questions are all there is to show.
+		let mut t = live();
+		apply(&mut t, &[ask("completed", None)]);
+		let nodes = render(&t);
+		let card = tool(&nodes, "q");
+		assert_eq!((s(card, "tone"), with_role(card, "omp.tool.answer").len()), (None, 0));
+		assert_eq!(all(card, "md").len(), 2);
+	}
+
+	#[test]
+	fn a_swarms_calls_read_as_what_they_do() {
+		let mut t = live();
+		let call = |id: &str, name: &str, input: Value| {
+			json!({"sessionUpdate":"tool_call","toolCallId":id,"name":name,"title":format!("Run {name}"),
+				"kind":"other","status":"completed","rawInput":input,
+				"content":[{"type":"content","content":{"type":"text","text":"{\"status\":\"ok\"}"}}]})
+		};
+		apply(&mut t, &[
+			call(
+				"add",
+				"swarm",
+				json!({"action":"add","name":"dgx-ops","model":"flash","brief":"Own the **DGX**."}),
+			),
+			call("kill", "swarm", json!({"action":"kill","name":"dgx-ops"})),
+			call("title", "swarm", json!({"action":"title","title":"Fleet upgrade"})),
+			call("post", "post_message", json!({"text":"@all Done."})),
+		]);
+		let nodes = render(&t);
+		for (id, title, target) in [
+			("add", "Agent", Some("dgx-ops")),
+			("kill", "Stop agent", Some("dgx-ops")),
+			("title", "swarm", Some("Fleet upgrade")),
+			("post", "Send message", Some("@all")),
+		] {
+			let card = tool(&nodes, id);
+			assert_eq!((s(card, "title"), s(card, "target")), (Some(title), target), "{id}");
+		}
+		assert!(texts_in(tool(&nodes, "post")).contains("@all Done."));
+		assert!(!texts_in(tool(&nodes, "post")).contains("status"), "only that it was done");
+		// Other agents' tools of those names.
+		apply(&mut t, &[
+			call("slack", "post_message", json!({"channel":"#ops","text":"Done."})),
+			call("docker", "swarm", json!({"command":"ls","stack":"web"})),
+		]);
+		let nodes = render(&t);
+		for id in ["slack", "docker"] {
+			let card = tool(&nodes, id);
+			assert_eq!(s(card, "role"), Some("omp.tool.tool"), "{id}");
+			assert!(!card.child_nodes().is_empty(), "{id}: its result");
+		}
+		apply(&mut t, &[
+			json!({"sessionUpdate":"tool_call_update","toolCallId":"post","status":"failed",
+			"content":[{"type":"content","content":{"type":"text","text":"Board is closed"}}]}),
+		]);
+		let nodes = render(&t);
+		assert!(texts_in(tool(&nodes, "post")).contains("Board is closed"));
+		let add = tool(&nodes, "add");
+		assert_eq!(add.props()["meta"], json!(["flash"]));
+		assert!(texts_in(add).contains("Own the **DGX**."));
+	}
+
+	/// All text in `node`.
+	fn texts_in(node: &Node<Msg>) -> String {
+		let own = node.props().get("text").and_then(Value::as_str);
+		let spans = node.props().get("spans").and_then(Value::as_array);
+		let spans = spans
+			.into_iter()
+			.flatten()
+			.filter_map(|span| span.get("t")?.as_str());
+		own.into_iter()
+			.chain(spans)
+			.map(str::to_owned)
+			.chain(node.child_nodes().iter().map(texts_in))
+			.collect::<Vec<_>>()
+			.join(" ")
 	}
 }

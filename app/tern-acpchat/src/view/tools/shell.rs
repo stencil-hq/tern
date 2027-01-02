@@ -17,12 +17,13 @@ use stencil_acp::acp;
 use tern_sdk::ui::{self, BadgeSpec, Node, Span};
 
 use super::{
-	Card, Clamp, Cx, absolute, content_body, display_path, error_message, error_text, input,
+	Card, Clamp, Cx, absolute, content_body, display_path, error_message, error_text, fail, input,
 	input_bool, input_value, note_text, output_text, plain_title, texts, tool_response,
 };
 use crate::{
 	model::{Tool, ToolStatus},
 	msg::Msg,
+	view::duration,
 };
 
 /// Titles agents give a shell call before its command is known (Claude's
@@ -217,7 +218,8 @@ pub(super) fn bash(tool: &Tool, cx: &Cx<'_>) -> Card {
 /// `write_stdin` is `Proc stdin` over the process's command and log; Claude's
 /// `KillShell` / `KillBash` is `Proc kill` · the shell id; `BashOutput` /
 /// `TaskOutput` is `Proc` · the job id with its state, the job row and its
-/// log (`omp.tool.proc.log`, following while the job runs).
+/// log (`omp.tool.proc.log`, following while the job runs). Antigravity's
+/// `schedule` is a timer.
 pub(super) fn proc(tool: &Tool, cx: &Cx<'_>) -> Card {
 	match tool
 		.given
@@ -228,6 +230,7 @@ pub(super) fn proc(tool: &Tool, cx: &Cx<'_>) -> Card {
 		Some("write_stdin") => stdin(tool, cx),
 		Some("killshell" | "killbash") => kill(tool),
 		Some("manage_task") if input(tool, "Action") == Some("kill") => kill(tool),
+		Some("schedule") => timer(tool),
 		_ => job(tool),
 	}
 }
@@ -250,6 +253,29 @@ fn stdin(tool: &Tool, cx: &Cx<'_>) -> Card {
 				.follow(run.running)
 				.into(),
 		);
+	}
+	card
+}
+
+/// Antigravity's `schedule`: when it goes off, or how often, and what it then
+/// tells the agent. Its result only says that it was set.
+fn timer(tool: &Tool) -> Card {
+	let mut card = Card::new(stencil_i18n::tr!("view_tools_shell.timer").into_owned(), "text");
+	card.target = input_value(tool, "DurationSeconds")
+		.and_then(Value::as_u64)
+		.map(|seconds| duration(seconds.saturating_mul(1000)))
+		.or_else(|| input(tool, "CronExpression").map(str::to_owned));
+	// By default, any message ends the wait.
+	let until = input(tool, "TimerCondition").filter(|condition| *condition != "any");
+	card.meta.extend(until.map(Into::into));
+	match input(tool, "Prompt") {
+		Some(prompt) => card.body.push(note_text(prompt.trim())),
+		None => card.inline = true,
+	}
+	if tool.status == ToolStatus::Error
+		&& let Some(message) = error_message(tool)
+	{
+		fail(&mut card, &message);
 	}
 	card
 }
@@ -1057,5 +1083,44 @@ mod tests {
 				assert_eq!(text, Some(output), "{}", case.name);
 			}
 		}
+	}
+
+	#[test]
+	fn an_antigravity_timer_says_when_it_goes_off_and_what_for() {
+		let mut t = live();
+		let timer = |id: &str, input: Value| {
+			json!({"sessionUpdate":"tool_call","toolCallId":id,"name":"schedule","title":"Run schedule",
+				"kind":"other","status":"completed","rawInput":input})
+		};
+		apply(&mut t, &[
+			timer(
+				"once",
+				json!({"DurationSeconds":65,"Prompt":"Check the soak","TimerCondition":"any"}),
+			),
+			timer("cron", json!({"CronExpression":"*/10 * * * *","Prompt":"Look again"})),
+		]);
+		let nodes = render(&t);
+		for (id, target, prompt) in
+			[("once", "1m 05s", "Check the soak"), ("cron", "*/10 * * * *", "Look again")]
+		{
+			let card = tool(&nodes, id);
+			let p = card.props();
+			assert_eq!(
+				(&p["role"], &p["title"], &p["target"]),
+				(&json!("omp.tool.proc"), &json!("Timer"), &json!(target))
+			);
+			assert!(format!("{:?}", all(card, "text")).contains(prompt), "{id}");
+		}
+		apply(&mut t, &[
+			json!({"sessionUpdate":"tool_call_update","toolCallId":"cron","status":"failed",
+			"content":[{"type":"content","content":{"type":"text","text":"Invalid cron expression"}}]}),
+		]);
+		let nodes = render(&t);
+		let card = format!("{:?}", all(tool(&nodes, "cron"), "text"));
+		assert!(card.contains("Look again") && card.contains("Invalid cron expression"), "{card}");
+
+		// Another agent's tool of that name.
+		apply(&mut t, &[timer("other", json!({"DurationSeconds":3600,"room":"A"}))]);
+		assert_eq!(tool(&render(&t), "other").props()["role"], "omp.tool.tool");
 	}
 }

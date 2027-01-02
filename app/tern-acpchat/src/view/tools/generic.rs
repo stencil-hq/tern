@@ -41,8 +41,13 @@ pub(super) fn generic(tool: &Tool, _cx: &Cx<'_>) -> Card {
 			.unwrap_or_else(|| stencil_i18n::tr!("view_tools_generic.tool").into_owned()),
 	};
 	let mut card = Card::new(title, "text");
-	card.target = args(tool)
-		.and_then(|a| args_summary(a, ARGS_CHARS))
+	// Antigravity says what a call is for. In a name of the form `mcp__…` the
+	// input is the server's own.
+	let given = tool.given.as_deref().unwrap_or_default();
+	card.target = super::input(tool, "toolSummary")
+		.filter(|_| !given.starts_with("mcp__"))
+		.map(str::to_owned)
+		.or_else(|| args(tool).and_then(|a| args_summary(a, ARGS_CHARS)))
 		.or_else(|| plain_title(tool).filter(|t| *t != card.title));
 	if mcp.is_some() {
 		card.preview = Some(Clamp::Lines(4));
@@ -163,8 +168,13 @@ mod tests {
 				"rawInput":{"Arguments":{"query":"retry"},"ServerName":"hindsight","ToolName":"hindsight_recall"}}),
 			json!({"sessionUpdate":"tool_call_update","toolCallId":"call_MCP","name":"call_mcp_tool","status":"completed",
 				"content":[{"type":"content","content":{"type":"text","text":"- Retries back off."}}],"rawOutput":"- Retries back off."}),
-			// Another MCP tool's own `Arguments` parameter is no wrapper.
-			json!({"sessionUpdate":"tool_call","toolCallId":"toolu_AR","name":"mcp__docs__search","rawInput":{"Arguments":{"query":"retry"},"workspace":"docs"},"status":"completed","title":"mcp__docs__search","kind":"other","content":[],"_meta":{"claudeCode":{"toolName":"mcp__docs__search"}}}),
+			// One of a server whose tools it always offers by name.
+			json!({"sessionUpdate":"tool_call","toolCallId":"call_EAGER","name":"mcp_my_docs_batch_search","title":"MCP Tool batch_search","kind":"execute","status":"completed",
+				"rawInput":{"cwd":"/work/app","queries":[{"pattern":"/next"}],"toolSummary":"Locate the /next route"},
+				"content":[{"type":"content","content":{"type":"text","text":"## Query 1"}}]}),
+			// Another MCP tool's own `Arguments` parameter is no wrapper, nor is
+			// its `toolSummary` what the call is for.
+			json!({"sessionUpdate":"tool_call","toolCallId":"toolu_AR","name":"mcp__docs__search","rawInput":{"Arguments":{"query":"retry"},"toolSummary":"none"},"status":"completed","title":"mcp__docs__search","kind":"other","content":[],"_meta":{"claudeCode":{"toolName":"mcp__docs__search"}}}),
 		]);
 		end(&mut t);
 		let nodes = render(&t);
@@ -206,6 +216,13 @@ mod tests {
 		assert!(all(empty, "json").is_empty(), "`{{}}` is no output, not a JSON tree");
 		assert_eq!(all(empty, "text").len(), 1, "(no output)");
 
+		let eager = tool(&nodes, "call_EAGER").props();
+		assert_eq!(eager["role"], "omp.tool.mcp__my_docs__batch_search");
+		assert_eq!(
+			(eager["title"].clone(), eager["target"].clone()),
+			(json!("my_docs/batch_search"), json!("Locate the /next route"))
+		);
+
 		let agy = tool(&nodes, "call_MCP").props();
 		assert_eq!(agy["role"], "omp.tool.mcp__hindsight__hindsight_recall");
 		assert_eq!(
@@ -214,7 +231,7 @@ mod tests {
 		);
 		assert_eq!(
 			tool(&nodes, "toolu_AR").props()["target"],
-			"Arguments={1 key}, workspace=\"docs\""
+			"Arguments={1 key}, toolSummary=\"none\""
 		);
 	}
 }

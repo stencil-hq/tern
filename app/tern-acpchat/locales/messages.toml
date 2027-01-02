@@ -13948,6 +13948,9 @@ vi = "Proc stdin"
 zh-Hans = "进程 stdin"
 zh-Hant = "程序 stdin"
 
+[view_tools_shell.timer]
+en = "Timer"
+
 [view_tools_shell.proc_kill]
 en = "Proc kill"
 ar = "إنهاء العملية"

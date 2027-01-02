@@ -13,6 +13,12 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Changed
+
+#### omp & agent chats
+
+- Antigravity's questions, timers, MCP and swarm calls show in a chat as what they do; one Enter answers a single question
+
 ## 1.1.0
 
 ### Added

@@ -802,9 +802,10 @@ pub fn meta_name(meta: Option<&acp::Meta>) -> Option<String> {
 /// `tool`:
 ///
 /// - MCP: a given `mcp__…` name; Codex `mcpToolCall` (`_meta.is_mcp_tool_call`
-///   or `rawInput {server, tool}`) and Antigravity's `call_mcp_tool` (`rawInput
-///   {ServerName, ToolName}`) → `mcp__<server>__<tool>`; Codex MCP startup
-///   failures (title `mcp__<server>__startup`) keep their title.
+///   or `rawInput {server, tool}`), Antigravity's `call_mcp_tool` (`rawInput
+///   {ServerName, ToolName}`) and its `mcp_<server>_<tool>` (`rawInput
+///   {toolSummary, …}`) → `mcp__<server>__<tool>`; Codex MCP startup failures
+///   (title `mcp__<server>__startup`) keep their title.
 /// - Codex items without a name: guardian reviews (`guardian_assessment:` ids)
 ///   → `review`; fuzzy file search (`fuzzyFileSearch.` ids) → `find`; collab
 ///   and legacy subagent items (`receiverThreadIds` / `agentThreadId`) →
@@ -868,6 +869,36 @@ fn alias(given: &str, tool: &Tool) -> &'static str {
 		"write_stdin" | "bashoutput" | "taskoutput" | "killshell" | "killbash" | "manage_task" => {
 			"proc"
 		},
+		// Antigravity's timer.
+		"schedule"
+			if tool.raw_input.as_ref().is_some_and(|input| {
+				let has = |key: &str| input.get(key).is_some();
+				has("Prompt") && (has("DurationSeconds") || has("CronExpression"))
+			}) =>
+		{
+			"proc"
+		},
+		// Antigravity's agents that share a board.
+		"swarm"
+			if tool
+				.raw_input
+				.as_ref()
+				.and_then(|input| input.get("action")?.as_str())
+				.is_some_and(|action| {
+					matches!(action, "add" | "kill" | "models" | "status" | "title")
+				}) =>
+		{
+			"agent_control"
+		},
+		"post_message"
+			if tool
+				.raw_input
+				.as_ref()
+				.and_then(Value::as_object)
+				.is_some_and(|input| input.len() == 1 && input.contains_key("text")) =>
+		{
+			"agent_control"
+		},
 		"read" | "read_file" | "view_image" | "webfetch" | "web_fetch" | "fetch" => "read",
 		"notebookedit" | "notebookread" => "notebook",
 		"edit" | "multiedit" | "apply_patch" | "patch" | "replace" | "str_replace" | "edit_file" => {
@@ -882,7 +913,7 @@ fn alias(given: &str, tool: &Tool) -> &'static str {
 		"todowrite" | "todo" | "taskcreate" | "taskupdate" | "tasklist" | "taskget"
 		| "updatetodos" => "todo",
 		"exitplanmode" | "enterplanmode" | "createplan" => "plan_mode",
-		"askuserquestion" | "ask" => "ask",
+		"askuserquestion" | "ask" | "ask_question" => "ask",
 		"skill" => "skill",
 		"sendmessage" | "taskstop" | "listagents" | "monitor" | "send_message"
 		| "manage_subagents" => "agent_control",
@@ -934,6 +965,19 @@ fn mcp_name(tool: &Tool) -> Option<String> {
 	if tool.given.as_deref() == Some("call_mcp_tool")
 		&& let (Some(server), Some(name)) = (field("ServerName"), field("ToolName"))
 	{
+		return Some(format!("mcp__{server}__{name}"));
+	}
+	// Antigravity's `mcp_<server>_<tool>`, which it always says the purpose of.
+	if field("toolSummary").is_some()
+		&& let Some(rest) = tool.given.as_deref().and_then(|g| g.strip_prefix("mcp_"))
+	{
+		// Live, its title is the tool's own name: the server's can have a `_`
+		// too.
+		let titled = tool.title.strip_prefix("MCP Tool ").and_then(|name| {
+			let server = rest.strip_suffix(name)?.strip_suffix('_')?;
+			Some((server, name))
+		});
+		let (server, name) = titled.or_else(|| rest.split_once('_'))?;
 		return Some(format!("mcp__{server}__{name}"));
 	}
 	if flagged && let Some(rest) = tool.title.strip_prefix("mcp.") {
