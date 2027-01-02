@@ -49,7 +49,8 @@
 //! picker, answered with contents instead of paths (`picker`). There is no
 //! native menu sheet, save dialog, message box or accessibility adapter
 //! yet. Android `WebView`s sit above the native surface (`webview`). The
-//! back camera streams through camera2 (`crate::camera`).
+//! back camera streams through camera2 (`crate::camera`). A voice call goes
+//! on off the screen under a microphone service (`voice`).
 
 #[cfg(feature = "associations")]
 pub mod associations;
@@ -83,6 +84,7 @@ mod share;
 #[cfg(feature = "spelling")]
 pub mod spelling;
 pub mod storage;
+pub mod voice;
 #[cfg(feature = "webview")]
 mod webview;
 
@@ -621,6 +623,7 @@ pub fn run(options: WindowOptions, app: Box<dyn App>) -> ! {
 	}
 	#[cfg(feature = "sound")]
 	crate::sound::stop_all();
+	voice::wait_closed();
 	tracing::info!("activity destroyed");
 	std::process::exit(0)
 }

@@ -103,7 +103,7 @@ pub mod inbox;
 pub mod launch_guard;
 pub mod layout;
 pub mod limits;
-#[cfg(desktop)]
+#[cfg(any(desktop, target_os = "android"))]
 pub mod live_audio;
 pub mod loopback;
 #[cfg(desktop)]

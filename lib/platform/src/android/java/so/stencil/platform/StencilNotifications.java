@@ -42,7 +42,7 @@ final class StencilNotifications {
     static final String EXTRA_ACTION = "so.stencil.platform.extra.NOTIFICATION_ACTION";
     /**
      * requestPermissions' code for PERMISSION (camera.rs asks with 1, storage.rs with 2,
-     * StencilActivity's capture with 4).
+     * StencilActivity's capture with 4, VoiceService with 5).
      */
     static final int PERMISSION_REQUEST = 3;
 

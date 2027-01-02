@@ -6,9 +6,11 @@ looks through (`tern remote`), that Tern can host the call's media: the
 WebRTC peer, the microphone and the speaker run there, while your program
 keeps the signaling and the conversation. omp's `/live` works this way.
 
-The microphone and speaker always move together. Tern opens the devices its
-user picked in Settings › Agents › Live voice (the system's defaults until
-then). The peer's offer carries one Opus audio track and an `oai-events` data
+The microphone and speaker always move together. On desktop, Tern opens the
+devices its user picked in Settings › Agents › Live voice (the system's defaults
+until then). On Android, it follows the system audio route: a connected headset
+that can be used for calls, else the loudspeaker.
+The peer's offer carries one Opus audio track and an `oai-events` data
 channel. Tern ignores what arrives on that channel, since your program reads
 the conversation's events another way.
 
@@ -34,8 +36,8 @@ of yours is open: the `hello` asked for them.
 ```
 
 `endpoints` lists the Terns on other machines that show your pane and can host
-audio: a desktop Tern recent enough to. A Tern on the machine your program
-runs on is never listed, as it shares your program's devices.
+audio: a recent Tern on desktop or Android. A Tern on the machine your
+program runs on is never listed, as it shares your program's devices.
 
 | Field | Meaning |
 | --- | --- |
@@ -70,7 +72,9 @@ Every query is answered with an `r` of the same name carrying its `call`, and
 the endpoint that took the call; a query for a call no endpoint holds (never
 offered, or already ended) fails with an error, except `live-close`, which
 always answers plainly. A `live-offer` naming no current endpoint, or a
-`call` already offered, fails. A query without its `call` (or a `live-answer`
+`call` already offered, fails. So does one to a phone that hosts another call
+or may not use its microphone: Android asks its user at the first call. A
+query without its `call` (or a `live-answer`
 without `sdp`, a `live-mute` without `muted`) gets an `error` event instead.
 
 ## Levels and end
@@ -85,7 +89,8 @@ speaker (`output`), each in `[0, 1]`, at most 20 times a second while they
 change: draw a meter with them.
 
 `live-ended` says a call ended on its own, with why in `error`: its peer
-failed, or the endpoint disconnected. Queries the call still waited on are
+failed, the endpoint disconnected, no `live-answer` came within 90 seconds of
+the offer, or a phone lost its microphone. Queries the call still waited on are
 answered with an error first. A call you closed ends without it. Once your
 program is gone (the shell's prompt) or its pane closes, Tern stops its
 calls.

@@ -222,6 +222,8 @@ public final class StencilActivity extends NativeActivity {
     private static native void nativeShared(String target);
     private static native String nativeShareType(String first, String next);
 
+    private static native void nativeVoice(long call, int state);
+
     // The request codes of the pickers' results (picker.rs).
     private static final int PICK_PHOTOS = 0x5701;
     private static final int TAKE_PHOTO = 0x5702;
@@ -236,7 +238,7 @@ public final class StencilActivity extends NativeActivity {
     private String shareTarget;
     private BroadcastReceiver shareReceiver;
     // requestPermissions' code for the camera permission ahead of a capture (camera.rs
-    // asks with 1, storage.rs with 2, StencilNotifications with 3).
+    // asks with 1, storage.rs with 2, StencilNotifications with 3, VoiceService with 5).
     private static final int CAPTURE_PERMISSION = 4;
     private static final String CAMERA_PERMISSION = "android.permission.CAMERA";
     // Android 13's photo picker, and how many pictures it may return at most.
@@ -1344,12 +1346,24 @@ public final class StencilActivity extends NativeActivity {
         return new PushStore(new File(context.getNoBackupFilesDir(), "push"));
     }
 
+    /** Called by native code on its thread: VoiceService.start for this activity. */
+    public void startVoice(long call, int sampleRate, int encoding) {
+        VoiceService.start(this, call, sampleRate, encoding, StencilActivity::nativeVoice);
+    }
+
+    /** Called by native code on its thread: VoiceService.stop, with its argument. */
+    public void stopVoice(long call) {
+        VoiceService.stop(call);
+    }
+
     @Override
     public void onRequestPermissionsResult(int requestCode, String[] permissions,
             int[] grantResults) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults);
         if (requestCode == StencilNotifications.PERMISSION_REQUEST) {
             StencilNotifications.answered(this, grantResults);
+        } else if (requestCode == VoiceService.PERMISSION_REQUEST) {
+            VoiceService.answered(this, grantResults);
         } else if (requestCode == CAPTURE_PERMISSION && pickRequest != 0
                 && pickAwaits == CAPTURE_PERMISSION) {
             // No results at all is a dialog the system took away: no picture either.
@@ -1782,6 +1796,8 @@ public final class StencilActivity extends NativeActivity {
             unregisterReceiver(shareReceiver);
             shareReceiver = null;
         }
+        // The process ends below, once native code closed the microphone.
+        VoiceService.gone();
         super.onDestroy();
     }
 

@@ -1383,6 +1383,10 @@ impl Session {
 	/// machine when it was there.
 	#[cfg(native)]
 	pub(super) fn drop_host_state(&mut self, id: HostId) {
+		// Its client went without a word of its calls, as when its user
+		// disconnects from it: no microphone stays open for them.
+		#[cfg(any(desktop, target_os = "android"))]
+		self.live.reconnected(id, None);
 		if let Some(host) = self.host_mut(id) {
 			host.git = None;
 		}

@@ -48,6 +48,16 @@
          promotion off in the app's notification settings. -->
     <uses-permission android:name="android.permission.POST_PROMOTED_NOTIFICATIONS" />
 
+    <!-- Voice calls with omp on another computer (/live): the microphone, asked
+         for at the first call, the foreground service that keeps a call going
+         when Tern leaves the screen, and the call's audio route (headset or
+         loudspeaker). Devices without a microphone still install it. -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <uses-feature android:name="android.hardware.microphone" android:required="false" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
+    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
+
     <!-- @PUSH_BEGIN@ -->
     <!-- Pushed notifications: what a remote host tells the phone while Tern
          does not run. firebase-messaging and play-services-cloud-messaging:
@@ -236,6 +246,12 @@
              Tern's own notifications may send to it. -->
         <receiver
             android:name="so.stencil.platform.NotificationReceiver"
+            android:exported="false" />
+        <!-- A voice call's microphone while Tern is off the screen, started
+             from the activity only. -->
+        <service
+            android:name="so.stencil.platform.VoiceService"
+            android:foregroundServiceType="microphone"
             android:exported="false" />
         <!-- Take Photo: lends the system's camera app the file in Tern's
              cache its picture is written to, by the capture intent's grant

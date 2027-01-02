@@ -129,6 +129,7 @@ versions (`src/changelog.rs`).
 
 #### iOS & Android
 
+- On Android, talk to omp on another computer with `/live` through your phone's microphone and speaker or a headset, also with the screen off
 - **Select text in chats**: hold a word in a message on a phone to select it, with Copy, Select Paragraph and Select Message; ⋯ opens the message menu, now with Quote, Ask Aside, Find and more
 - **Share links and text to Tern**: send a web page or selected text from another app to an agent chat, or pick New chat to start an agent with it waiting in the prompt
 - **Report from the phone**: search for Report performance issue to send a 20-second recording of a slowdown, or Report issue or feature request… to send feedback with a screenshot
@@ -243,6 +244,7 @@ versions (`src/changelog.rs`).
 - Notebooks whose first save failed or was cancelled could never finish saving to the same place, and choosing Reload when the file had changed on disk emptied them
 - PowerPoint slides show their layout or master background, tables have rows of the right height with their text, and charts saved with a fallback picture show it
 - AV1 videos in MP4 files could stop instead of looping or replaying; on Android, some H.264 videos did too, didn't play, or showed corrupted frames after seeking
+- On desktop, a `/live` call from another computer could leave the microphone open if you allowed it too late, disconnected from that computer or lost the connection to it
 - In Settings, the sidebar highlight no longer blanks or jumps as the selection slides, and the title, search and version line stay put while the pages scroll
 - Searching settings for a shortcut preset such as `kitty` or `tmux` did not find Shortcuts, and the Markdown view switch shortcut was mislabeled Use Selection for Find
 - Repeated options in pickers could overlap other rows, including `off` and `low` in omp's `/effort` menu
