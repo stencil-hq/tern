@@ -887,12 +887,19 @@ fn a_hovered_thought_copies_its_text_without_its_head() {
 			[Output::Copy { text: "Update the todo list.".into(), node: Some("a.k0".into()) }],
 			"expand {expand}: the click copies the body alone and folds nothing"
 		);
-		let body = pane.el("a.k0/body").expect("body drawn");
-		let text = pane.app.ui.rect(body).raw();
-		assert!(
-			!expand || text.x + text.w <= r.x + 0.5,
-			"the thought's first line keeps clear of the button: {text:?} vs {r:?}"
-		);
+		if expand {
+			let body = pane.el("a.k0/body").expect("expanded thought body drawn");
+			let text = pane.app.ui.rect(body).raw();
+			assert!(
+				text.x + text.w <= r.x + 0.5,
+				"the thought's first line keeps clear of the button: {text:?} vs {r:?}"
+			);
+		} else {
+			assert!(
+				pane.el("a.k0/body").is_none(),
+				"collapsed thought skips mounting hidden body until expanded"
+			);
+		}
 	}
 	let mut pane = Pane::new();
 	pane.phone = true;
@@ -23661,4 +23668,124 @@ fn a_line_break_waits_for_the_caret_an_arrow_moves() {
 			json!({"ev": "edit", "sf": "s1", "id": "ed", "from": 7, "to": 7, "text": "\n2. ", "cursor": 11, "len": 8})
 		)
 	);
+}
+
+#[test]
+fn collapsed_cards_sections_agents_and_checklists_hydrate_lazily_on_expand() {
+	let mut pane = Pane::new();
+	pane.main(&[
+		json!({"id": "c1", "k": "card", "p": {"head": "Card", "collapsible": true, "collapsed": true}, "c": [
+			{"id": "c1_body", "k": "text", "p": {"text": "card secret"}},
+		]}),
+		json!({"id": "sec1", "k": "section", "p": {"head": "Sec", "collapsible": true, "collapsed": true}, "c": [
+			{"id": "sec1_body", "k": "text", "p": {"text": "section secret"}},
+		]}),
+		json!({"id": "ag1", "k": "agent", "p": {"name": "Worker", "status": "done", "collapsible": true, "collapsed": true}, "c": [
+			{"id": "ag1_body", "k": "text", "p": {"text": "agent secret"}},
+		]}),
+		json!({"id": "ck1", "k": "checklist", "p": {"mode": "full", "phases": [
+			{"id": "p1", "title": "Done", "collapsed": true, "items": [
+				{"id": "i1", "text": "item one", "status": "done"},
+			]},
+		]}}),
+	]);
+	// Collapsed bodies and folded checklist phase items are not mounted
+	// initially.
+	assert!(pane.el("c1_body").is_none());
+	assert!(pane.el("sec1_body").is_none());
+	assert!(pane.el("ag1_body").is_none());
+	assert!(all(&pane, ".sf-ck-item").is_empty());
+
+	// Clicking each head expands and lazily mounts its hidden children, and a
+	// second click re-collapses and releases them again.
+	for (parent, head_cls, body_id) in [
+		("c1", "sf-card-head", "c1_body"),
+		("sec1", "sf-section-head", "sec1_body"),
+		("ag1", "sf-agent-row", "ag1_body"),
+	] {
+		let head = pane.child(pane.el(parent).unwrap(), head_cls);
+		pane.click(head);
+		pane.sync();
+		assert!(pane.el(body_id).is_some(), "{body_id} hydrates on expand");
+		let head = pane.child(pane.el(parent).unwrap(), head_cls);
+		pane.click(head);
+		pane.sync();
+		assert!(pane.el(body_id).is_none(), "{body_id} releases on re-collapse");
+	}
+	let ph = all(&pane, ".sf-ck-ph")[0];
+	pane.click(ph);
+	pane.sync();
+	assert_eq!(all(&pane, ".sf-ck-item").len(), 1, "folded phase items hydrate on unfold");
+	let ph = all(&pane, ".sf-ck-ph")[0];
+	pane.click(ph);
+	pane.sync();
+	assert!(all(&pane, ".sf-ck-item").is_empty(), "folded phase items release on re-fold");
+}
+
+#[test]
+fn collapsed_live_thought_keeps_inline_steps_in_every_chat_skin() {
+	for chat in [Chat::Reader, Chat::Spine, Chat::Console] {
+		let mut pane = Pane::new();
+		pane.chat = chat;
+		pane.work = true;
+		pane.thoughts = true;
+		let thought = json!({"id": "r0", "k": "col", "p": {"role": "omp.assistant"}, "c": [
+			{"id": "r0.k0", "k": "section", "p": {"role": "omp.thinking.live", "head": "r0.k0/head",
+				"collapsible": true, "collapsed": true}, "c": [
+				{"id": "r0.k0/head", "k": "text", "p": {"text": "Thinking…"}},
+				{"id": "r0.k0/body", "k": "md", "p": {
+					"text": "**Checking step one**\n\n**Checking step two**", "stream": true}},
+			]},
+		]});
+		pane.main(&[
+			json!({"id": "q", "k": "md", "p": {"text": "Why?"}}),
+			bash("t0", "Build it", "done"),
+			thought,
+			bash("t1", "Test it", "done"),
+			answer("a"),
+		]);
+		let body = pane
+			.el("r0.k0/body")
+			.unwrap_or_else(|| panic!("{chat:?}: collapsed inline thought body must stay mounted"));
+		let rect = pane.app.ui.rect(body).raw();
+		assert!(
+			rect.h > 0.0,
+			"{chat:?}: collapsed inline thought steps must remain visible, got {rect:?}"
+		);
+	}
+}
+
+#[test]
+fn reminder_checklist_keyboard_toggle_preserves_focus() {
+	let mut pane = Pane::new();
+	pane.main(&[json!({
+		"id": "ck_rem",
+		"k": "checklist",
+		"p": {
+			"mode": "reminder",
+			"phases": [{
+				"id": "p1",
+				"title": "Tasks",
+				"items": [
+					{"id": "i1", "text": "Finish tests", "status": "pending"},
+					{"id": "i2", "text": "Done item", "status": "done"}
+				]
+			}]
+		}
+	})]);
+	assert!(all(&pane, ".sf-ck-item").is_empty(), "closed reminder mounts no items");
+	let head = all(&pane, ".sf-ck-rh")[0];
+	pane.app.ui.focus(head);
+	pane.key(stencil_ui::Key::Enter);
+	pane.sync();
+	assert_eq!(all(&pane, ".sf-ck-item").len(), 1, "Enter opens pending reminder items");
+	assert_eq!(
+		pane.app.ui.focused(),
+		Some(head),
+		"reminder head must stay mounted and retain keyboard focus"
+	);
+	pane.key(stencil_ui::Key::Enter);
+	pane.sync();
+	assert!(all(&pane, ".sf-ck-item").is_empty(), "second Enter closes reminder items");
+	assert_eq!(pane.app.ui.focused(), Some(head), "reminder head retains focus after closing");
 }

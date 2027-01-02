@@ -13,6 +13,10 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Changed
+
+- Long agent chats use less memory: folded cards, sections, agents and todo phases are drawn only while open
+
 ## 1.1.0
 
 ### Added
