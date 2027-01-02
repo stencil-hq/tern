@@ -479,6 +479,9 @@ struct Turn {
 	/// The agent started it on its own (`_qwencode/start_turn`, or Claude's
 	/// [`ClaudeCycle`]): no prompt answer ends it.
 	agent:     bool,
+	/// The token of the window's request it answers
+	/// ([`crate::request::Prompt`]).
+	request:   Option<String>,
 }
 
 /// Which launch-option notices were shown (each once per chat).

@@ -19,6 +19,7 @@ use crate::{
 	osc,
 	overlay::Feed,
 	overlays::{auth, roster::Roster},
+	request::Outcome,
 	transcript::{self, Cost, End, now_ms},
 };
 
@@ -465,6 +466,7 @@ impl App {
 			stopping:  false,
 			preempted: false,
 			agent:     true,
+			request:   None,
 		});
 		ui.raw(osc::BUSY);
 	}
@@ -606,7 +608,11 @@ impl App {
 			steer.requeue(&mut self.prompts.queue);
 		}
 		self.prompts.claude = ClaudeCycle::default();
-		if self.prompts.turn.take().is_some() {
+		let status = status.map_or_else(|| "killed".to_owned(), |s| s.to_string());
+		let exited =
+			stencil_i18n::tr!("app_events.agent_exited", agent = self.name(), status = status);
+		if let Some(turn) = self.prompts.turn.take() {
+			turn.report(ui, || Outcome::Failed { error: exited.clone() });
 			self.transcript.end_turn(End::Interrupted, now_ms());
 			ui.raw(osc::IDLE);
 		}
@@ -614,13 +620,9 @@ impl App {
 		self.screen.child = None;
 		self.transcript.agent_gone(now_ms());
 		self.status.clear(ui);
-		let status = status.map_or_else(|| "killed".to_owned(), |s| s.to_string());
 		let tail = stderr[stderr.len().saturating_sub(STDERR_LINES)..].join("\n");
-		self.transcript.error(
-			stencil_i18n::tr!("app_events.agent_exited", agent = self.name(), status = status),
-			None,
-			tail,
-			vec![CardAction::Restart],
-		);
+		self
+			.transcript
+			.error(exited, None, tail, vec![CardAction::Restart]);
 	}
 }

@@ -24,6 +24,7 @@ use crate::{
 	overlay::{self, Feed},
 	overlays::picker::{self, Picker},
 	picks::{Pick, Picks},
+	request,
 	transcript::Fork,
 	view::dock::{Delivery, Queued},
 };
@@ -826,8 +827,10 @@ impl App {
 		}
 	}
 
-	/// Tells the daemon how to reopen the chat on session `id`.
+	/// Tells the daemon how to reopen the chat on session `id`, and windows
+	/// that it takes their requests.
 	fn report_session(&self, ui: &mut Ui, id: &acp::SessionId) {
+		ui.raw(&osc::user_var(request::CAPABILITY, "1"));
 		ui.raw(&osc::reopen(
 			self.launch.exe.as_deref(),
 			&self.launch.agent.id,

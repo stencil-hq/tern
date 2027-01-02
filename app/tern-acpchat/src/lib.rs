@@ -33,6 +33,7 @@ mod paste;
 mod picks;
 mod prompt;
 pub mod quota;
+pub mod request;
 mod search;
 mod sessions;
 mod transcript;

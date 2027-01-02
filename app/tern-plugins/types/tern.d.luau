@@ -1342,6 +1342,14 @@ export type AgentAskResult = {
 	status: "accepted" | "queued" | "busy" | "exited",
 }
 
+--- How a prompt sent with a `request_id` ended. `reply` is what the agent wrote, `nil` for no text; `truncated`
+--- marks the start of a reply too long to report (128 KiB).
+export type AgentOutcome =
+	{ status: "completed", reply: string?, truncated: boolean? }
+	| { status: "failed", error: string }
+	| { status: "cancelled" }
+	| { status: "undelivered" }
+
 --- A chat message; tools retain the TSP call's name, target, status, metadata and text.
 export type AgentMessage = {
 	role: "user" | "assistant", text: string, tools: { { [string]: any } },
@@ -1372,14 +1380,26 @@ declare extern type AgentsCx with
 	--- Synchronously queues/submits one prompt; native omp uses one atomic TSP send event.
 	--- Native prompts queue until sendable=true, even if already editable/focused; bootstrap false is not an error.
 	--- Blank/concurrent pending prompts or unsupported native omp error.
-	function ask(self, agent: number | string | Agent, text: string): ()
+	--- With `request_id`, sends once per window and plugin: the same id, pane and text again sends nothing, another
+	--- pane or text errors. It waits for the running turn and gets its own. Open `tern acp` chats on desktop only.
+	function ask(self, agent: number | string | Agent, text: string, opts: { request_id: string? }?): ()
 	--- Like ask, but reports immediate dispatch, queued admission, an occupied prompt slot, or a gone/ended agent.
 	--- Invalid arguments and unsupported delivery still error.
-	function try_ask(self, agent: number | string | Agent, text: string): AgentAskResult
+	--- With `request_id`, as `ask`; a resubmission answers as the first submission did.
+	function try_ask(
+		self, agent: number | string | Agent, text: string, opts: { request_id: string? }?
+	): AgentAskResult
 	--- Desktop async: resolves with last assistant text when idle; timeout is ms (default 30000).
 	--- Queued/newly submitted prompts are not idle; delivery errors reject the awaitable.
 	--- Carly uses await(...); plugins use :next(function(message, err, cx) ... end).
-	function wait(self, agent: number | string | Agent, opts: { timeout: number? }?): Awaitable<string?>
+	--- With `request_id`, resolves with how that prompt ended instead, also after the pane closed. A timeout leaves
+	--- the prompt running: wait again. Errors for an id this window did not send to the pane.
+	wait: ((
+		self: AgentsCx, agent: number | string | Agent, opts: { request_id: string, timeout: number? }
+	) -> Awaitable<AgentOutcome>)
+		& ((
+			self: AgentsCx, agent: number | string | Agent, opts: { timeout: number?, request_id: nil }?
+		) -> Awaitable<string?>)
 	--- Last messages in chronological order (default 50, max 1000); last=0 returns none.
 	--- Reads the omp.session TSP chat, excluding chrome/thinking; non-omp agents return {}.
 	function transcript(self, agent: number | string | Agent, opts: { last: number? }?): { AgentMessage }

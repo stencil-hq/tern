@@ -928,7 +928,7 @@ impl Pane {
 			.agent
 			.prompt
 			.take()
-			.map(|prompt| prompt.recipient_gone());
+			.and_then(|prompt| prompt.recipient_gone());
 		self.agent.pending = false;
 		self.agent.carly_turn = false;
 		self.exited = None;

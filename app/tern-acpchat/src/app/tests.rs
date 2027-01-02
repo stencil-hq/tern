@@ -12,6 +12,7 @@ use stencil_acp::{
 	catalog::{Launch as Via, Source},
 	ext::{QuotaStatus, SteerOutcome, cursor},
 };
+use stencil_encoding::base64::{Engine as _, STANDARD};
 use tern_sdk::ui::Node;
 
 use super::{
@@ -34,6 +35,7 @@ use super::{
 };
 use crate::{
 	model::{Block, CardAction, Tone},
+	request::{self, Outcome, Report},
 	transcript::End,
 	view::dock::{self, Delivery, Dock},
 };
@@ -205,6 +207,94 @@ fn enter_interrupts_a_running_turn_and_a_follow_up_waits_for_it() {
 	assert!(!running.drains());
 	assert_eq!(Gate { session: false, ..IDLE }.lane(Delivery::Interrupt), Lane::Queue);
 	assert!(!Gate { session: false, ..IDLE }.drains());
+}
+
+#[test]
+fn a_windows_request_gets_a_turn_and_an_answer_of_its_own() {
+	let mut chat = Chat::agy();
+	chat.app.draft.composer.set("unsent", None);
+	chat.request("a", "explain");
+	assert_eq!(chat.prompted(1), ["explain"]);
+	// Antigravity takes steers: one would mix into the answer.
+	chat.submit("and this", Delivery::Interrupt);
+	assert_eq!(chat.app.prompts.queue.len(), 1);
+	chat.stream("the answer");
+	assert_eq!(chat.reported(), []);
+	chat.answer(Some("explain"), Ok(json!({"stopReason": "end_turn"})));
+	let reply = Some("the answer".to_owned());
+	let completed = Outcome::Completed { reply, truncated: false };
+	assert_eq!(chat.reported(), [("a".to_owned(), completed)]);
+
+	// The user's own turn now runs: it takes no request and reports nothing.
+	assert_eq!(chat.prompted(2), ["explain", "and this"]);
+	chat.request("b", "late");
+	assert_eq!(chat.reported(), [("b".to_owned(), Outcome::Undelivered)]);
+	chat.stream("another answer");
+	chat.answer(Some("and this"), Ok(json!({"stopReason": "end_turn"})));
+	assert_eq!(chat.reported(), []);
+	assert_eq!(chat.prompted(2).len(), 2);
+	assert_eq!(chat.app.draft.composer.text, "unsent");
+
+	// A turn without text doesn't report the one before it.
+	chat.request("c", "quiet");
+	chat.answer(Some("quiet"), Ok(json!({"stopReason": "end_turn"})));
+	let silent = Outcome::Completed { reply: None, truncated: false };
+	assert_eq!(chat.reported(), [("c".to_owned(), silent)]);
+}
+
+#[test]
+fn a_windows_request_is_reported_however_its_turn_ends() {
+	let refused = |code, message: &str| RpcError { code, message: message.into(), data: None };
+	let failed = |error: &str| Outcome::Failed { error: error.into() };
+	type End = Box<dyn Fn(&mut Chat)>;
+	let cases: [(End, Outcome); 6] = [
+		(
+			Box::new(|chat| {
+				chat.app.cancel_turn(&mut chat.ui);
+				chat.answer(Some("go"), Ok(json!({"stopReason": "cancelled"})));
+			}),
+			Outcome::Cancelled,
+		),
+		(
+			Box::new(move |chat| chat.answer(Some("go"), Err(refused(-32603, "overloaded")))),
+			failed("overloaded"),
+		),
+		(
+			Box::new(move |chat| {
+				chat.answer(Some("go"), Err(refused(-32000, "sign in")));
+				assert!(chat.app.sign_in.resend.is_none(), "signing in must not send it again");
+			}),
+			failed("sign in"),
+		),
+		(
+			Box::new(move |chat| {
+				let withdrawn = refused(RpcError::REQUEST_CANCELLED, "withdrawn");
+				chat.answer(Some("go"), Err(withdrawn));
+			}),
+			Outcome::Cancelled,
+		),
+		(
+			Box::new(|chat| {
+				let closed = Event::Closed { status: None, stderr: Vec::new() };
+				chat.app.event(&mut chat.ui, closed);
+			}),
+			failed("Antigravity exited (killed)"),
+		),
+		(
+			Box::new(|chat| {
+				chat.submit("/new", Delivery::Interrupt);
+				chat.reply(|p| matches!(p, Pending::New(..)), Ok(json!({"sessionId": "s2"})));
+			}),
+			Outcome::Cancelled,
+		),
+	];
+	for (n, (end, outcome)) in cases.into_iter().enumerate() {
+		let mut chat = Chat::agy();
+		chat.request("a", "go");
+		assert_eq!(chat.reported(), [], "case {n}");
+		end(&mut chat);
+		assert_eq!(chat.reported(), [("a".to_owned(), outcome)], "case {n}");
+	}
 }
 
 #[test]
@@ -920,16 +1010,28 @@ fn a_subagents_pictures_upload_once_it_opens_the_latest_first() {
 const HELLO: &[u8] = b"\x1b_tsp;r;{\"r\":\"hello\",\"v\":1,\"credits\":2}\x1b\\";
 
 /// A terminal that reads what the test queues, Tern's `hello` reply first,
-/// and drops what the chat writes.
-struct Scripted(flume::Receiver<Vec<u8>>);
+/// and keeps the reports on windows' requests the chat writes.
+struct Scripted {
+	typed:   flume::Receiver<Vec<u8>>,
+	reports: flume::Sender<Report>,
+}
 
 impl tern_sdk::term::Terminal for Scripted {
-	fn write(&mut self, _: &[u8]) -> io::Result<()> {
+	fn write(&mut self, bytes: &[u8]) -> io::Result<()> {
+		let set = format!("\x1b]1337;SetUserVar={}=", request::REPORT);
+		if let Some(value) = bytes
+			.strip_prefix(set.as_bytes())
+			.and_then(|rest| rest.strip_suffix(b"\x07"))
+		{
+			let json = STANDARD.decode(value).expect("base64");
+			let report = serde_json::from_slice(&json).expect("a report");
+			self.reports.send(report).expect("the test");
+		}
 		Ok(())
 	}
 
 	fn read(&mut self, buf: &mut [u8], _: Option<Duration>) -> io::Result<Option<usize>> {
-		let Ok(bytes) = self.0.try_recv() else {
+		let Ok(bytes) = self.typed.try_recv() else {
 			return Ok(None);
 		};
 		buf[..bytes.len()].copy_from_slice(&bytes);
@@ -986,17 +1088,19 @@ fn collect_text(node: &Node<Msg>, out: &mut String) {
 /// A chat in session `s1` of a [`silent_agent_main`].
 struct Chat {
 	/// The chat.
-	app:    App,
+	app:     App,
 	/// Its TSP side.
-	ui:     Ui,
+	ui:      Ui,
 	/// What the terminal reads next.
-	input:  flume::Sender<Vec<u8>>,
+	input:   flume::Sender<Vec<u8>>,
+	/// How windows' requests ended.
+	reports: flume::Receiver<Report>,
 	/// A wake for each message the chat sends or reads.
-	wakes:  flume::Receiver<()>,
+	wakes:   flume::Receiver<()>,
 	/// Keeps the wakes coming.
-	_watch: traffic::Watch,
+	_watch:  traffic::Watch,
 	/// The chat's folder.
-	_cwd:   tempfile::TempDir,
+	_cwd:    tempfile::TempDir,
 }
 
 impl Chat {
@@ -1088,7 +1192,9 @@ impl Chat {
 		};
 		let (input, typed) = flume::unbounded();
 		input.send(HELLO.to_vec()).expect("the terminal");
-		let mut tern = Session::with_terminal(Scripted(typed), Options::new().record(None))
+		let (reported, reports) = flume::unbounded();
+		let terminal = Scripted { typed, reports: reported };
+		let mut tern = Session::with_terminal(terminal, Options::new().record(None))
 			.expect("the handshake")
 			.expect("a TSP session");
 		let sf = tern
@@ -1106,7 +1212,7 @@ impl Chat {
 		let client = Client::spawn(command, dir.to_owned(), Wake::Channel(woke)).expect("the agent");
 		let watch = client.watch_traffic();
 		app.agent.client = Some(client);
-		Self { app, ui, input, wakes, _watch: watch, _cwd: cwd }
+		Self { app, ui, input, reports, wakes, _watch: watch, _cwd: cwd }
 	}
 
 	/// The user runs `act` with `value` on node `id`, as Tern reports it.
@@ -1123,6 +1229,23 @@ impl Chat {
 			.expect("the action");
 		assert!(matches!(input, tern_sdk::Input::Msg(..)), "nothing on {id} takes {act}");
 		self.app.input(&mut self.ui, input);
+	}
+
+	/// A window sends `text` as its request `token`.
+	fn request(&mut self, token: &str, text: &str) {
+		self.app.render(&mut self.ui);
+		let event = json!({"ev": request::EVENT, "sf": SURFACE, "id": INPUT_ID,
+			"token": token, "text": text});
+		let bytes = format!("\x1b_tsp;e;{event}\x1b\\").into_bytes();
+		self.input.send(bytes).expect("the terminal");
+		let input = self.ui.tern.next(Some(Duration::ZERO));
+		let input = input.expect("reading the terminal").expect("the event");
+		self.app.input(&mut self.ui, input);
+	}
+
+	/// The reports on windows' requests since the last look.
+	fn reported(&self) -> Vec<(String, Outcome)> {
+		self.reports.drain().map(|r| (r.token, r.outcome)).collect()
 	}
 
 	/// The user picks `dir` from the composer bar's folder chip.
