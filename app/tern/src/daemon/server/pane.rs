@@ -154,9 +154,17 @@ pub(super) struct Pane {
 pub(super) struct FollowedTmux {
 	/// Where the tmux pane it shows works, as its server last said; `None`
 	/// while no tmux client is in front, or before its server answered.
-	pub(super) dir:    Option<PathBuf>,
+	pub(super) dir:         Option<PathBuf>,
 	/// A question to its server is on its way ([`Note::Tmux`]).
-	pub(super) asking: bool,
+	pub(super) asking:      bool,
+	/// When the in-flight query started (promoted to `answered_at` only on a
+	/// successful answer so failed queries retry at the next sweep).
+	pub(super) started_at:  Option<Instant>,
+	/// Start time of the last *successful* server observation, to back off
+	/// quiet panes.
+	pub(super) answered_at: Option<Instant>,
+	/// Pid of the tmux client last queried.
+	pub(super) client_pid:  Option<u32>,
 }
 
 impl Pane {
@@ -222,6 +230,34 @@ impl Pane {
 	/// Whether its program, still running, waits for a password.
 	pub(super) fn password_input(&self) -> bool {
 		self.open && self.exited.is_none() && self.term.password_input()
+	}
+
+	/// Whether this pane can run a live password-input check at all.
+	#[cfg(unix)]
+	pub(super) const fn can_password_poll(&self) -> bool {
+		self.shadow.is_none() && self.open && self.exited.is_none() && self.sleep.is_awake()
+	}
+
+	/// Whether this pane needs the fast 200 ms password check (its state is
+	/// not yet known, it is currently waiting for a password, or it had recent
+	/// output/input). Quiet hidden panes fall back to the 2 s sweep; panes
+	/// shown in an attached window are kept on the fast cadence separately so
+	/// silent `tcsetattr(~ECHO)` transitions still arm Secure Keyboard Entry.
+	#[cfg(unix)]
+	pub(super) fn needs_fast_password_poll(&self, now: Instant) -> bool {
+		if !self.can_password_poll() {
+			return false;
+		}
+		self.password != Some(false)
+			|| now.saturating_duration_since(self.wrote_at.max(self.last_input_at))
+				< FAST_PASSWORD_WINDOW
+	}
+
+	/// Whether this pane needs a 200 ms wake for either password or foreground
+	/// checking.
+	#[cfg(unix)]
+	pub(super) fn needs_fast_terminal_poll(&self, now: Instant) -> bool {
+		(self.front_due && self.reads_front()) || self.needs_fast_password_poll(now)
 	}
 
 	/// Whether the processes in front of its terminal are looked at: a user's

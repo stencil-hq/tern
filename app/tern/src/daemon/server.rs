@@ -205,12 +205,18 @@ const CLAIM_CHECK: Duration = Duration::from_secs(1);
 /// command read where their programs work, and panes with a tmux client in
 /// front ask its server where its pane works ([`Daemon::follow_dirs`]).
 const FOLLOW_EVERY: Duration = Duration::from_secs(2);
-/// How often, while a window is attached, the panes are checked for a
-/// program waiting for a password ([`Daemon::check_passwords`]), and those
-/// that wrote for another program in front ([`Daemon::check_fronts`]):
-/// nothing signals a terminal turning its echo off or changing hands.
+/// How often, while a window is attached and a pane recently had activity or
+/// is waiting for a password, the active panes are checked for echo-off
+/// passwords ([`Daemon::check_passwords`]) or foreground changes
+/// ([`Daemon::check_fronts`]): nothing signals a terminal turning its echo off
+/// or changing hands. Quiet panes fall back to [`FOLLOW_EVERY`].
 #[cfg(unix)]
 const TERMINALS_EVERY: Duration = Duration::from_millis(200);
+/// How long after a pane's last output or input it stays on the fast
+/// [`TERMINALS_EVERY`] password-check cadence before falling back to
+/// [`FOLLOW_EVERY`].
+#[cfg(unix)]
+const FAST_PASSWORD_WINDOW: Duration = Duration::from_secs(5);
 /// The id block each window gets (see [`Reply::Welcome`]).
 const ID_BLOCK: u64 = 1 << 32;
 /// The snapshot size past which an older network window gets the screen
@@ -1591,13 +1597,49 @@ impl Daemon {
 		self.update_sleep_state(id);
 	}
 
-	/// [`Daemon::check_password`] for every pane whose windows' news is old.
+	/// Whether `pane` is currently shown in any ready window (or an attached
+	/// window has not yet sent its first `Request::Shown`). Shown panes keep
+	/// the fast [`TERMINALS_EVERY`] password check even when quiet so silent
+	/// termios echo-off transitions immediately arm automatic Secure Keyboard
+	/// Entry.
 	#[cfg(unix)]
-	fn check_passwords(&mut self) {
+	fn pane_shown_in_window(&self, pane: u64) -> bool {
+		self.clients.values().any(|c| {
+			c.conn.ready
+				&& c.conn.kind.is_window()
+				&& !c.key.closed
+				&& (!c.view.said || c.view.shown.contains(&pane))
+		})
+	}
+
+	/// Whether any pane currently needs the fast [`TERMINALS_EVERY`] poll:
+	/// it wrote since the last foreground check, has an unknown/active
+	/// password state, had output/input within [`FAST_PASSWORD_WINDOW`], or
+	/// is shown in an attached window (where automatic Secure Keyboard Entry
+	/// relies on timely echo-off detection).
+	#[cfg(unix)]
+	fn fast_terminal_poll_needed(&self, now: Instant) -> bool {
+		self.panes.iter().any(|(&id, p)| {
+			p.needs_fast_terminal_poll(now) || (p.can_password_poll() && self.pane_shown_in_window(id))
+		})
+	}
+
+	/// [`Daemon::check_password`] for every pane whose windows' news is old.
+	/// When `fast_only` is true, skips quiet hidden panes that are not waiting
+	/// for a password (those are still swept every [`FOLLOW_EVERY`]) while
+	/// keeping shown panes on the fast cadence for Secure Keyboard Entry.
+	#[cfg(unix)]
+	fn check_passwords(&mut self, fast_only: bool, now: Instant) {
 		let changed: Vec<u64> = self
 			.panes
 			.iter()
-			.filter(|(_, p)| p.shadow.is_none() && p.password != Some(p.password_input()))
+			.filter(|&(&id, p)| {
+				p.shadow.is_none()
+					&& (!fast_only
+						|| p.needs_fast_password_poll(now)
+						|| (p.can_password_poll() && self.pane_shown_in_window(id)))
+					&& p.password != Some(p.password_input())
+			})
 			.map(|(&id, _)| id)
 			.collect();
 		for id in changed {
@@ -1628,7 +1670,12 @@ impl Daemon {
 	/// they were last told.
 	#[cfg(not(windows))]
 	fn tell_front(&mut self, id: u64, front: Option<u32>) {
-		let program = front.and_then(process::program);
+		self.tell_front_program(id, front.and_then(process::program));
+	}
+
+	/// [`Self::tell_front`] when the caller already resolved `program`.
+	#[cfg(not(windows))]
+	fn tell_front_program(&mut self, id: u64, program: Option<String>) {
 		let Some(pane) = self.panes.get_mut(&id).filter(|p| p.front != program) else {
 			return;
 		};
@@ -1690,9 +1737,11 @@ impl Daemon {
 			let timeout = self
 				.push_wait(Instant::now())
 				.map_or(timeout, |ms| timeout.min(ms));
-			// A daemon nobody watches does not poll the panes' terminals.
+			// Only wake at TERMINALS_EVERY while a window is attached and at
+			// least one pane recently had I/O or is waiting for a password;
+			// completely quiet panes stay on the 1 s loop / FOLLOW_EVERY sweep.
 			#[cfg(unix)]
-			let timeout = if self.watched() {
+			let timeout = if self.watched() && self.fast_terminal_poll_needed(Instant::now()) {
 				let left = TERMINALS_EVERY.saturating_sub(asked.elapsed()).as_millis();
 				timeout.min(i32::try_from(left).unwrap_or(i32::MAX))
 			} else {
@@ -1750,6 +1799,10 @@ impl Daemon {
 			}
 			if followed.elapsed() >= FOLLOW_EVERY {
 				self.follow_dirs();
+				#[cfg(unix)]
+				if self.watched() {
+					self.check_passwords(false, Instant::now());
+				}
 				followed = Instant::now();
 			}
 			#[cfg(hosts)]
@@ -1759,9 +1812,10 @@ impl Daemon {
 			self.sweep_sqlites(Instant::now());
 			#[cfg(unix)]
 			if asked.elapsed() >= TERMINALS_EVERY && self.watched() {
-				self.check_passwords();
+				let now = Instant::now();
+				self.check_passwords(true, now);
 				self.check_fronts();
-				asked = Instant::now();
+				asked = now;
 			}
 			self.answer_waits();
 			self.attention_due(Instant::now());
@@ -2250,9 +2304,11 @@ impl Daemon {
 				.panes
 				.get(&id)
 				.and_then(|pane| process::front(&pane.term));
-			self.tell_front(id, front);
-			if !self.follow_tmux(id, front) {
-				self.follow_dir(id);
+			let program = front.and_then(process::program);
+			self.tell_front_program(id, program.clone());
+			let is_tmux = program.as_deref().is_some_and(tmux::is_tmux);
+			if !self.follow_tmux(id, front.filter(|_| is_tmux)) {
+				self.follow_dir_with(id, front);
 			}
 		}
 		self.check_resumes();
@@ -2373,6 +2429,9 @@ impl Daemon {
 			return false;
 		};
 		let Some(client) = client else {
+			pane.tmux.started_at = None;
+			pane.tmux.answered_at = None;
+			pane.tmux.client_pid = None;
 			if pane.tmux.dir.take().is_some() {
 				let dir = pane.dir().to_string_lossy().into_owned();
 				tracing::debug!(id, dir = %dir, "tmux left the pane; back to its shell's directory");
@@ -2381,8 +2440,21 @@ impl Daemon {
 			self.tmux_unhost(id);
 			return false;
 		};
-		if !pane.tmux.asking {
+		let now = Instant::now();
+		let same_client = pane.tmux.client_pid == Some(client.pid);
+		let quiet = same_client
+			&& pane.tmux.answered_at.is_some_and(|at| {
+				pane.wrote_at <= at
+					&& pane.last_input_at <= at
+					&& now.saturating_duration_since(at) < Duration::from_secs(10)
+			});
+		if !pane.tmux.asking && !quiet {
 			pane.tmux.asking = true;
+			pane.tmux.started_at = Some(now);
+			if !same_client {
+				pane.tmux.answered_at = None;
+			}
+			pane.tmux.client_pid = Some(client.pid);
 			let notes = Arc::clone(&self.notes);
 			let asked = stencil_thread::Builder::new("tern-daemon-tmux", stencil_thread::Qos::User)
 				.spawn(move || {
@@ -2392,6 +2464,7 @@ impl Daemon {
 			if let Err(error) = asked {
 				tracing::warn!(id, error = %error, "cannot ask tmux where its pane works");
 				pane.tmux.asking = false;
+				pane.tmux.started_at = None;
 			}
 		}
 		true
@@ -2407,9 +2480,13 @@ impl Daemon {
 			return;
 		};
 		pane.tmux.asking = false;
+		let started = pane.tmux.started_at.take();
 		let Some(answer) = answer else {
 			return;
 		};
+		if pane.tmux.client_pid == Some(client.pid) {
+			pane.tmux.answered_at = started.or_else(|| Some(Instant::now()));
+		}
 		if pane.exited.is_none() {
 			self.tmux_host(id, client, answer.session);
 		}
@@ -2447,6 +2524,12 @@ impl Daemon {
 	/// is not where the pane started. Nothing where that costs too much
 	/// ([`process::FOLLOWS`]).
 	fn follow_dir(&mut self, id: u64) {
+		self.follow_dir_with(id, None);
+	}
+
+	/// [`Self::follow_dir`] reusing an already-resolved foreground `worker` pid
+	/// when the caller just called [`process::front`].
+	fn follow_dir_with(&mut self, id: u64, resolved_worker: Option<u32>) {
 		if !process::FOLLOWS {
 			return;
 		}
@@ -2455,12 +2538,15 @@ impl Daemon {
 		};
 		// The job in front (the program itself, unless it handed the
 		// terminal to another), or the command a shell leading it waits on.
-		let pid = pane
-			.term
-			.foreground_pgid()
-			.and_then(|g| u32::try_from(g).ok())
-			.or_else(|| pane.term.child_pid());
-		let Some(dir) = pid.and_then(process::worker).and_then(process::cwd) else {
+		let worker = resolved_worker.or_else(|| {
+			pane
+				.term
+				.foreground_pgid()
+				.and_then(|g| u32::try_from(g).ok())
+				.or_else(|| pane.term.child_pid())
+				.and_then(process::worker)
+		});
+		let Some(dir) = worker.and_then(process::cwd) else {
 			return;
 		};
 		if pane.moved_to.as_deref() == Some(Path::new(&dir)) {

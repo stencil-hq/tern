@@ -13,6 +13,10 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Changed
+
+- The session daemon wakes less often while panes are quiet and releases idle save-cache, remote compression, and closed surface buffers back to the system
+
 ## 1.1.0
 
 ### Added
