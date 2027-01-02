@@ -682,3 +682,61 @@ mod tests {
 		run_files(port.0, &set, &AtomicBool::new(true));
 	}
 }
+
+#[cfg(test)]
+mod probe {
+	use std::{fs, io::{Seek, Write}, time::{Duration, Instant}};
+
+	use windows_sys::Win32::Storage::FileSystem::{FILE_NOTIFY_CHANGE_LAST_WRITE, FILE_NOTIFY_CHANGE_SIZE};
+
+	use super::*;
+
+	fn heard(watch: &mut Watch, port: HANDLE) -> Vec<String> {
+		let mut out = Vec::new();
+		let end = Instant::now() + Duration::from_millis(1200);
+		while Instant::now() < end {
+			let Ok(Some(c)) = next(port, 200) else { continue };
+			watch.pending = false;
+			let bytes: Vec<u8> = watch.buffer.iter().flat_map(|w| w.to_ne_bytes()).take(c.bytes as usize).collect();
+			let mut at = 0;
+			while at + 12 <= bytes.len() {
+				let w = |i: usize| u32::from_ne_bytes(bytes[i..i + 4].try_into().unwrap());
+				let (nx, action, len) = (w(at) as usize, w(at + 4), w(at + 8) as usize);
+				let name: Vec<u16> = bytes[at + 12..at + 12 + len].chunks(2).map(|b| u16::from_ne_bytes([b[0], b[1]])).collect();
+				out.push(format!("{}:{}", ["?", "add", "del", "MOD", "from", "to"][action as usize], String::from_utf16_lossy(&name)));
+				if nx == 0 { break }
+				at += nx;
+			}
+			watch.arm().unwrap();
+		}
+		out
+	}
+
+	#[test]
+	fn probe_filters() {
+		let scenarios: [(&str, fn(&Path)); 9] = [
+			("append", |d| fs::OpenOptions::new().append(true).open(d.join("sub\\f.txt")).unwrap().write_all(b"y").unwrap()),
+			("rewrite same size (truncating)", |d| fs::write(d.join("sub\\f.txt"), "abcd").unwrap()),
+			("overwrite same size in place", |d| { let mut f = fs::OpenOptions::new().write(true).open(d.join("sub\\f.txt")).unwrap(); f.rewind().unwrap(); f.write_all(b"wxyz").unwrap(); }),
+			("write, handle kept open 1s", |d| { let mut f = fs::OpenOptions::new().append(true).open(d.join("sub\\f.txt")).unwrap(); f.write_all(b"z").unwrap(); std::thread::sleep(Duration::from_secs(1)); drop(f); }),
+			("create in sub", |d| fs::write(d.join("sub\\new.txt"), "n").unwrap()),
+			("delete in sub", |d| fs::remove_file(d.join("sub\\old.txt")).unwrap()),
+			("index.lock rename in .git", |d| { fs::write(d.join(".git\\index.lock"), "i").unwrap(); fs::rename(d.join(".git\\index.lock"), d.join(".git\\index")).unwrap(); }),
+			("read a file", |d| { let _ = fs::read(d.join("sub\\f.txt")).unwrap(); }),
+			("list a dir", |d| { let _ = fs::read_dir(d.join("sub")).unwrap().count(); }),
+		];
+		for (filter, name) in [(TREE_FILTER, "now"), (TREE_FILTER | FILE_NOTIFY_CHANGE_LAST_WRITE, "+LAST_WRITE"), (TREE_FILTER | FILE_NOTIFY_CHANGE_SIZE, "+SIZE")] {
+			for (what, act) in scenarios {
+				let dir = tempfile::tempdir().unwrap();
+				for sub in ["sub", ".git"] { fs::create_dir(dir.path().join(sub)).unwrap(); }
+				fs::write(dir.path().join("sub\\f.txt"), "abcd").unwrap();
+				fs::write(dir.path().join("sub\\old.txt"), "abcd").unwrap();
+				std::thread::sleep(Duration::from_millis(300));
+				let port = Port::new().unwrap();
+				let mut watch = Watch::open(dir.path(), port.0, ROOT, true, filter, TREE_WORDS).unwrap();
+				act(dir.path());
+				println!("PROBE {name:<12} {what:<34} {}", heard(&mut watch, port.0).join("  "));
+			}
+		}
+	}
+}

@@ -1,0 +1,22 @@
+# Throwaway: what ReadDirectoryChangesW reports per filter, and all stencil-os tests.
+name: Watch probe (scratch)
+on:
+   push:
+      branches: [scratch/windows-watch]
+permissions:
+   contents: read
+jobs:
+   probe:
+      runs-on: windows-latest
+      timeout-minutes: 30
+      steps:
+         - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+         - name: Build
+           run: cargo test -p stencil-os --tests --locked --no-run
+         - name: Probe
+           timeout-minutes: 4
+           run: cargo test -p stencil-os --lib --locked -- probe_filters --nocapture --test-threads 1
+         - name: All stencil-os tests
+           if: always()
+           timeout-minutes: 8
+           run: cargo test -p stencil-os --tests --locked --no-fail-fast -- --skip probe_filters
