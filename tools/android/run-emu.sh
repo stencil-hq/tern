@@ -44,7 +44,9 @@ export ANDROID_SERIAL=$serial
 
 adb install -r -t target/android/Tern.apk >/dev/null
 adb logcat -c
-adb shell am start -S -W -n so.stencil.tern/so.stencil.platform.StencilActivity >/dev/null
+# As the home screen does: through the launcher alias, not the activity itself.
+adb shell am start -S -W -a android.intent.action.MAIN -c android.intent.category.LAUNCHER \
+	-n so.stencil.tern/.LauncherDefault >/dev/null
 sleep "$wait"
 mkdir -p "$(dirname "$shot")"
 adb exec-out screencap -p >"$shot"

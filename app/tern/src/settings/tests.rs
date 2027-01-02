@@ -234,6 +234,50 @@ fn app_icon_defaults_to_stencil_minimal_and_round_trips_locally() {
 	}
 }
 
+/// `NativeActivity` takes the library from the component launched, and an
+/// alias does not inherit its target's `lib_name`: one without its own
+/// crashes as its icon is tapped.
+#[test]
+fn every_app_icon_has_an_android_launcher_alias_that_finds_the_library() {
+	use quick_xml::{
+		Reader, XmlVersion,
+		events::{BytesStart, Event},
+	};
+
+	fn attribute(element: &BytesStart, name: &str) -> String {
+		let attribute = element.try_get_attribute(name).unwrap().unwrap();
+		attribute
+			.normalized_value(XmlVersion::Implicit1_0)
+			.unwrap()
+			.into_owned()
+	}
+
+	let mut reader = Reader::from_str(include_str!("../../../../tools/android/AndroidManifest.xml"));
+	let mut alias = None;
+	let mut launchable = Vec::new();
+	loop {
+		match reader.read_event().unwrap() {
+			Event::Start(start) if start.name().as_ref() == "activity-alias" => {
+				alias = Some(attribute(&start, "android:name"));
+			},
+			Event::End(end) if end.name().as_ref() == "activity-alias" => alias = None,
+			Event::Empty(empty) if empty.name().as_ref() == "meta-data" => {
+				if let Some(alias) = &alias
+					&& attribute(&empty, "android:name") == "android.app.lib_name"
+					&& attribute(&empty, "android:value") == "tern"
+				{
+					launchable.push(alias.clone());
+				}
+			},
+			Event::Eof => break,
+			_ => {},
+		}
+	}
+	let expected = AppIconStyle::ALL
+		.map(|style| format!(".Launcher{}", style.alternate_name().unwrap_or("Default")));
+	assert_eq!(launchable, expected);
+}
+
 #[test]
 fn a_background_file_survives_a_bad_sibling() {
 	let input = br#"{"background":{"source":{"file":"~/Pictures/sky.gif"},"fade_ms":"slow"}}"#;

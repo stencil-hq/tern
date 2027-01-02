@@ -99,7 +99,9 @@
         <!-- Launcher aliases for Settings › Appearance › App icon. The default
              alias starts enabled; StencilActivity.setAppIcon enables the chosen
              alias before disabling the previous one so the launcher never sees
-             zero entries. -->
+             zero entries. Each names the library itself: NativeActivity reads
+             lib_name from the component launched, and an alias does not inherit
+             its target's meta-data. -->
         <activity-alias
             android:name=".LauncherDefault"
             android:targetActivity="so.stencil.platform.StencilActivity"
@@ -107,6 +109,7 @@
             android:label="Tern"
             android:enabled="true"
             android:exported="true">
+            <meta-data android:name="android.app.lib_name" android:value="tern" />
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
@@ -119,6 +122,7 @@
             android:label="Tern"
             android:enabled="false"
             android:exported="true">
+            <meta-data android:name="android.app.lib_name" android:value="tern" />
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
@@ -131,6 +135,7 @@
             android:label="Tern"
             android:enabled="false"
             android:exported="true">
+            <meta-data android:name="android.app.lib_name" android:value="tern" />
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
@@ -143,6 +148,7 @@
             android:label="Tern"
             android:enabled="false"
             android:exported="true">
+            <meta-data android:name="android.app.lib_name" android:value="tern" />
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
@@ -155,6 +161,7 @@
             android:label="Tern"
             android:enabled="false"
             android:exported="true">
+            <meta-data android:name="android.app.lib_name" android:value="tern" />
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
@@ -167,6 +174,7 @@
             android:label="Tern"
             android:enabled="false"
             android:exported="true">
+            <meta-data android:name="android.app.lib_name" android:value="tern" />
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
@@ -179,6 +187,7 @@
             android:label="Tern"
             android:enabled="false"
             android:exported="true">
+            <meta-data android:name="android.app.lib_name" android:value="tern" />
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
@@ -191,6 +200,7 @@
             android:label="Tern"
             android:enabled="false"
             android:exported="true">
+            <meta-data android:name="android.app.lib_name" android:value="tern" />
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
@@ -203,6 +213,7 @@
             android:label="Tern"
             android:enabled="false"
             android:exported="true">
+            <meta-data android:name="android.app.lib_name" android:value="tern" />
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
@@ -215,6 +226,7 @@
             android:label="Tern"
             android:enabled="false"
             android:exported="true">
+            <meta-data android:name="android.app.lib_name" android:value="tern" />
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
@@ -227,6 +239,7 @@
             android:label="Tern"
             android:enabled="false"
             android:exported="true">
+            <meta-data android:name="android.app.lib_name" android:value="tern" />
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />

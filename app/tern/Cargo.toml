@@ -276,6 +276,7 @@ workplane = []
 luau-jit = ["tern-plugins/luau-jit"]
 
 [dev-dependencies]
+quick-xml.workspace = true
 stencil-checkout.workspace = true
 tempfile.workspace = true
 

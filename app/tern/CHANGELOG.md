@@ -13,6 +13,12 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Fixed
+
+#### iOS & Android
+
+- Tern crashed when opened from its home screen icon on Android
+
 ## 1.1.0
 
 ### Added

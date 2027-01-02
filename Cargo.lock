@@ -9906,6 +9906,7 @@ dependencies = [
  "prost-build",
  "protox",
  "qrcodegen",
+ "quick-xml 0.42.0",
  "regex",
  "rqrr",
  "rsa",
