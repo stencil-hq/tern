@@ -13,6 +13,10 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Added
+
+- Native output for `brew upgrade` shows each package’s version change, download progress and size, and keeps confirmation prompts and errors in view
+
 ## 1.1.0
 
 ### Added
