@@ -13,6 +13,12 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Fixed
+
+#### Tabs
+
+- A new tab's background no longer stops partway across the tab before filling it when the tab bar is full
+
 ## 1.1.0
 
 ### Added

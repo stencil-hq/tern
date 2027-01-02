@@ -1,0 +1,26 @@
+# A new tab in a full bar, its title growing while the active fill is on its way
+# to it (as its shell reports where it is): the bar scrolls on to show the whole
+# tab, and the fill reaches the tab's end in flight as it does at rest.
+size 1280 400 2
+ready
+rename "identify the blurred gradient"
+tab new
+rename "compile the release branch"
+tab new
+rename "logs from the staging host"
+tab new
+rename "notes for the weekly review"
+tab new
+rename "benchmark the terminal grid"
+tab new
+rename "documentation site preview"
+wait 900
+freeze-anims
+tab new
+motion-at 50
+rename "~/d/g/r/refined-github"
+motion-at 250
+shot tab-add-full-retitled
+thaw
+wait 900
+shot tab-add-full-retitled-settled

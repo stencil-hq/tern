@@ -265,6 +265,17 @@ impl Motion {
 			self.slides.push((root, anim, from));
 		}
 	}
+
+	/// Keeps its view over what the strip, scrolled to `origin` (px of
+	/// [`place`]), shows.
+	fn look_from(&mut self, ui: &mut Document, origin: Vec2) {
+		if let Some((layer, at)) = &mut self.view
+			&& *at != origin
+		{
+			*at = origin;
+			lay(ui, *layer, origin);
+		}
+	}
 }
 
 /// Where the active fill sits: what [`ride`] plans it from and to.
@@ -1263,10 +1274,15 @@ pub fn follow(app: &mut Tern) {
 	if reveal && let Some(root) = active_root(app) {
 		app.ui
 			.scroll_into_view(root, stencil_ui::ScrollBlock::Nearest);
-		let at = app.ui.node(host).scroll;
-		let motion = app.tabbar.motion.as_mut();
-		if let Some((_, to)) = motion.and_then(|m| m.scroll.as_mut()) {
-			*to = at;
+		let origin = scrolled(app, strip_zoom(app));
+		let Tern { ui, tabbar, .. } = app;
+		if let Some(motion) = &mut tabbar.motion {
+			if let Some((_, to)) = &mut motion.scroll {
+				*to = ui.node(host).scroll;
+			}
+			// A tab that grew mid-motion (a new one's title coming in) scrolls
+			// the strip on: left behind, the view would cut the fill off.
+			motion.look_from(ui, origin);
 		}
 	} else {
 		hand_off(app);
@@ -1309,10 +1325,8 @@ fn hand_off(app: &mut Tern) {
 		});
 		ui.anim_set_keyframes(*anim, keys);
 	}
-	if let Some((layer, origin)) = &mut motion.view {
-		*origin = local(zoom, ui.node(host).scroll);
-		lay(ui, *layer, *origin);
-	}
+	let origin = local(zoom, ui.node(host).scroll);
+	motion.look_from(ui, origin);
 }
 
 /// The pointer moved: the pill comes back. Only a move to another place:
@@ -2974,6 +2988,49 @@ mod tests {
 		assert!(
 			view.x <= tab.x + 0.5 && tab.x + tab.w <= view.x + view.w + 0.5,
 			"the view covers the tab the fill lands on: {view:?} {tab:?}"
+		);
+	}
+
+	/// A new tab's title growing in a full strip (its shell reports where it
+	/// is) scrolls the strip on while the fill flows to the tab: the view the
+	/// fill rides in goes along, rather than cutting the fill off short of
+	/// the tab's end until the motion is over, and the fill does not jump.
+	#[test]
+	fn a_new_tab_growing_mid_ride_keeps_its_whole_fill() {
+		let (mut app, roots) = crowded(Settings::default());
+		select(&mut app, roots.len() - 1);
+		frame(&mut app, 2000.0, roots[0]);
+		frame(&mut app, 4000.0, roots[0]);
+		app.session.new_tab();
+		app.session.tabs.last_mut().unwrap().name = Some("short".into());
+		app.render();
+		for now in [4000.0, 4010.0, 4050.0] {
+			frame(&mut app, now, roots[0]);
+		}
+		let scroll = |app: &Tern| app.ui.node(app.tabbar.tabs).scroll.x;
+		let glide = app
+			.tabbar
+			.motion
+			.as_ref()
+			.and_then(|m| m.glide)
+			.expect("the fill rides");
+		let layer = app.ui.parent(glide).expect("the fill rides in a layer");
+		let (before, was) = (scroll(&app), app.ui.rect_now(glide).raw().x);
+		app.session.tabs.last_mut().unwrap().name = Some("a much longer title".into());
+		app.render();
+		let tab = active_root(&app).expect("the new tab is open");
+		frame(&mut app, 4050.0, tab);
+		app.ui.update(4050.0);
+		let on = scroll(&app) - before;
+		assert!(on > 20.0, "the strip scrolled on by {on}");
+		let now = app.ui.rect_now(glide).raw().x;
+		assert!((now - was).abs() < 1.0, "the fill went from {was} to {now}");
+		frame(&mut app, 4300.0, tab);
+		assert!(moving(&app), "the fill is still on its way");
+		let [view, tab] = [layer, tab].map(|n| app.ui.rect_now(n).raw());
+		assert!(
+			view.x <= tab.x + 0.5 && tab.right() <= view.right() + 0.5,
+			"the view covers the new tab: {view:?} {tab:?}"
 		);
 	}
 
