@@ -169,6 +169,8 @@ enum Cmd {
 	Status(u64, Option<block::Status>),
 	/// An effect for windows.
 	Effect(Target, Effect),
+	/// Signal this plugin's local window halves (`tern.wake_windows`).
+	WakeWindows,
 	/// Input for a pane's pty (`tern.pane.write`).
 	Write(u64, Vec<u8>),
 }
@@ -326,6 +328,15 @@ fn install(lua: &Lua, tern: &Table, host: &Rc<HostState>) -> mlua::Result<()> {
 	)?;
 	tern.set("pane", pane)?;
 
+	let h = Rc::clone(host);
+	tern.set(
+		"wake_windows",
+		lua.create_function(move |_, ()| {
+			h.push(Cmd::WakeWindows);
+			Ok(())
+		})?,
+	)?;
+
 	let chrome = lua.create_table()?;
 	let h = Rc::clone(host);
 	chrome.set(
@@ -480,7 +491,7 @@ trait Effects {
 		let pane = match target {
 			Target::Pane(pane) => Some(pane),
 			Target::Client { pane, .. } | Target::Window { pane, .. } => pane,
-			Target::All => None,
+			Target::All | Target::Local => None,
 		};
 		if let Some(key) = window {
 			return Target::Window { pane, key };
@@ -940,6 +951,9 @@ impl Worker {
 		})?;
 		vm.set_locale(active_locale());
 		vm.join(children);
+		for (name, value) in shared.process_env.iter() {
+			Vm::set_process_env(vm.lua(), name, value);
+		}
 		let manifest = &package.manifest;
 		let host = Rc::new(HostState {
 			declared_blocks: manifest.blocks.iter().map(|b| b.id.clone()).collect(),
@@ -2416,6 +2430,10 @@ impl Worker {
 				Some(Out::Effects { to: last, effects }) if *last == to => effects.push(effect),
 				_ => self.out.push(Out::Effects { to, effects: vec![effect] }),
 			},
+			Cmd::WakeWindows => self.out.push(Out::Effects {
+				to:      Target::Local,
+				effects: vec![Effect::Wake(self.plugin.clone())],
+			}),
 			Cmd::Write(pane, bytes) => self.out.push(Out::PaneWrite { pane, bytes }),
 		}
 	}

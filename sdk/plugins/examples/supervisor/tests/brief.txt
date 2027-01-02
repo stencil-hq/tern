@@ -1,0 +1,26 @@
+# Exercise the real agent and Carly APIs without a model, a live user session or GitHub.
+ready
+agent-command "printf 'A ready> \\033]1337;SetUserVar=omp_session_file=L3RtcC9wcm9qZWN0LWEuanNvbmw=\\007\\033_tsp;q;{\"q\":\"hello\",\"v\":[1],\"app\":\"omp\",\"features\":[\"send\"]}\\033\\134\\033_tsp;o;{\"id\":\"a\",\"mode\":\"inline\",\"role\":\"omp.session\"}\\033\\134\\033]7501;state=blocked:app=omp\\007'; exec cat >/dev/null"
+block agent
+expect "A ready>"
+carly open
+carly lua "return cx.sessions:create({name='second project', cwd='/tmp'})"
+carly ok
+carly close
+ready
+agent-command "stty -echo -icanon; printf 'B ready> \\033]1337;SetUserVar=omp_session_file=L3RtcC9wcm9qZWN0LWIuanNvbmw=\\007\\033_tsp;q;{\"q\":\"hello\",\"v\":[1],\"app\":\"omp\",\"features\":[\"send\"]}\\033\\134\\033_tsp;o;{\"id\":\"b\",\"mode\":\"inline\",\"role\":\"omp.session\"}\\033\\134\\033_tsp;f;{\"sf\":\"b\",\"s\":1,\"ops\":[[\"add\",\"field\",\"b\",null,{\"id\":\"field\",\"k\":\"editor\",\"p\":{\"role\":\"omp.editor\",\"text\":\"\",\"sendable\":true}}],[\"focus\",\"field\"]]}\\033\\134\\033]7501;state=done:app=omp\\007'; exec tr -d '\\033'"
+block agent
+expect "B ready>"
+carly open
+carly lua "s = plugins.supervisor; local b = await(s.brief()); for _,a in b.agents do if a.state == 'waiting_input' then first = a elseif a.state == 'idle' then second = a end end; assert(first.cwd ~= second.cwd); assert(first.session and second.session and first.session ~= second.session); return b.github.enabled"
+carly ok
+carly last "false"
+carly lua "return await(s.handoff(first.pane, first.session, 'Do not interrupt'))"
+carly last "waiting_input"
+carly lua "return await(s.handoff(second.pane, first.session, 'Wrong session'))"
+carly last "session_changed"
+carly lua "return await(s.handoff(second.pane, second.session, 'Inspect the billing change'))"
+carly ok
+carly close
+expect "Inspect the billing change"
+expect-gone "Wrong session"

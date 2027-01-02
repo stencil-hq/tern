@@ -94,6 +94,17 @@ fn replace(ui: &mut Document, name: &str, css: &str) {
 	}
 }
 
+/// The daemon already broadcasts local wakes. Without one the host worker
+/// runs in a single window and this process handles its siblings.
+#[cfg(native)]
+pub(crate) fn wake(app: &mut Tern, plugin: &str) {
+	#[cfg(desktop)]
+	if !app.session.attached() {
+		super::windows::wake_plugin_peers(app, plugin);
+	}
+	crate::plugins::host_wake(app, plugin);
+}
+
 /// Does what host plugins asked of the window since the last poll.
 pub fn effects(app: &mut Tern) {
 	let effects = app.session.out.take_plugin_effects();
@@ -107,6 +118,10 @@ pub fn effects(app: &mut Tern) {
 				stencil_kit::toast_level(&mut app.ui, level, &text, sub.as_deref().unwrap_or_default());
 			},
 			Effect::Copy(text) => app.ui.copy(text),
+			#[cfg(native)]
+			Effect::Wake(plugin) => wake(app, &plugin),
+			#[cfg(wasm)]
+			Effect::Wake(_) => {},
 			// A browser's plugin UI changed one of this window's own
 			// settings (approved, under a gesture there): only the keys a
 			// lease may change, through the settings' own validation.

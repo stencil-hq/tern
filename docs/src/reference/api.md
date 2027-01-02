@@ -66,6 +66,7 @@ serves both entries.
 | `tern.block.define` | yes | no | [Host](api-host.md#ternblockdefine) |
 | `tern.lens.define` | yes | no | [Host](api-host.md#ternlensdefine) |
 | `tern.pane.write`, `tern.pane.list` | yes | no | [Host](api-host.md#ternpane) |
+| `tern.wake_windows` | yes | no | [Host](api-host.md#ternwake_windows) |
 | `tern.on` | host events | window events | [Host](api-host.md#ternon), [Window](api-window.md#ternon), [Events](events.md) |
 | `tern.command`, `tern.bind`, `tern.override` | no | yes | [Window](api-window.md) |
 | `tern.route.open`, `tern.route.link` | no | yes | [Window](api-window.md#ternrouteopen) |

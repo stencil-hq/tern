@@ -634,6 +634,24 @@ fn a_clis_open_goes_through_a_window_that_takes_opens() {
 }
 
 #[test]
+fn host_plugin_children_use_the_serving_daemons_socket() {
+	let host = r#"
+local tern = require("tern")
+tern.process.run({"/bin/sh", "-c", 'printf %s "$TERN_DAEMON_SOCKET"'}, function(r)
+	tern.kv.set("socket", r.stdout)
+end)
+"#;
+	let d = Daemon::start("child-socket", config_dir(None, &[("child", host)]));
+	let (_window, _) = connect(&d.socket);
+	let kv = d.config.path().join("plugin-data/child/kv.json");
+	let socket = eventually("the child reporting its daemon", || {
+		let stored: Value = serde_json::from_slice(&std::fs::read(&kv).ok()?).ok()?;
+		stored.get("socket").cloned()
+	});
+	assert_eq!(socket, json!(d.socket));
+}
+
+#[test]
 fn host_hooks_hear_commands_and_spawn_filters_shape_shells() {
 	/// A plugin whose spawn filter takes 200 ms: skipped.
 	const SLOW: &str = r#"

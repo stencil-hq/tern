@@ -1,0 +1,14 @@
+ready
+carly open
+carly lua "local s = plugins.supervisor; one = await(s.prioritize('Ship billing')); local same = await(s.prioritize(' Ship billing ')); assert(same.id == one.id); two = await(s.prioritize('Review CLI')); assert(two.id ~= one.id); return await(s.complete(one.id))"
+carly ok
+carly close
+session new "another project"
+ready
+carly open
+carly lua "local b = await(plugins.supervisor.brief()); assert(#b.priorities == 1 and b.priorities[1].text == 'Review CLI'); return b.priorities[1].id"
+carly ok
+carly lua "local s = plugins.supervisor; local nextItem = await(s.prioritize('Check release')); assert(nextItem.id ~= one.id); return await(s.complete(one.id))"
+carly last "No open priority"
+carly lua "local b = await(plugins.supervisor.brief()); assert(#b.priorities == 2 and b.priorities[2].text == 'Check release'); return b.priorities"
+carly ok

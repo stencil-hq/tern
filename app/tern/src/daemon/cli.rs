@@ -76,7 +76,7 @@ pub(crate) const COMMANDS: [&str; 36] = [
 /// flag they name).
 pub(crate) const SYNTAX: [(&str, &str); 54] = [
 	("ls", "tern ls [--json]                          "),
-	("inspect", "tern inspect [--json]                     "),
+	("inspect", "tern inspect [--windows] [--json]         "),
 	("new", "tern new session NAME [LAUNCH]                "),
 	("new", "tern new tab [SESSION [--create]] [--no-agent] [LAUNCH]  "),
 	("split", "tern split BLOCK right|down [--no-agent] [LAUNCH]  "),
@@ -101,7 +101,7 @@ pub(crate) const SYNTAX: [(&str, &str); 54] = [
 	("send", "tern send BLOCK mouse press|release|move COL ROW [--button B] [--mods M]"),
 	("capture", "tern capture BLOCK [--html|--ansi] [--scrollback] [--surfaces]"),
 	("process", "tern process BLOCK [--json]"),
-	("agents", "tern agents [--all-windows] [--json]      "),
+	("agents", "tern agents [--all-windows|--summary] [--json]  "),
 	("agents", "tern agents transcript AGENT [--last N] [--json]"),
 	("agents", "tern agents wait AGENT [--until STATE,...] [--timeout SECONDS] [--json]"),
 	("events", "tern events [--filter KIND,...]           "),
@@ -564,6 +564,18 @@ fn run(name: &str, args: &Args) -> Result<ExitCode, Fail> {
 				print_json(&tree)?;
 			} else {
 				out(&tree_text(&tree, false));
+			}
+			Ok(ExitCode::SUCCESS)
+		},
+		("inspect", []) if args.has("--windows") => {
+			args.allow(&["--windows"])?;
+			let keys = args.script()?.window_keys()?;
+			if json {
+				print_json(&keys)?;
+			} else {
+				for key in keys {
+					out(&format!("{}\n", script::spell_window(&key)));
+				}
 			}
 			Ok(ExitCode::SUCCESS)
 		},
@@ -1150,6 +1162,24 @@ fn run(name: &str, args: &Args) -> Result<ExitCode, Fail> {
 			}
 			Ok(ExitCode::SUCCESS)
 		},
+		("agents", []) if args.has("--summary") => {
+			args.allow(&["--summary"])?;
+			// A full Script inspects all panes, including opt-outs.
+			let socket = control_socket()?;
+			let pane = if args.has("--window") {
+				None
+			} else {
+				script::pane_here(&socket)
+			};
+			let (client, _) = Client::connect_as(&socket, ClientKind::Cli, &args.window())?;
+			let rows = agents::summary(&client, pane)?;
+			if json {
+				print_json(&rows)?;
+			} else {
+				out(&agents::summary_text(&rows));
+			}
+			Ok(ExitCode::SUCCESS)
+		},
 		("agents", []) => {
 			args.allow(&["--all-windows"])?;
 			let everywhere = args.has("--all-windows");
@@ -1596,21 +1626,27 @@ fn restart(json: bool) -> Result<ExitCode, Fail> {
 	Ok(ExitCode::SUCCESS)
 }
 
+/// The daemon for control commands.
+fn control_socket() -> io::Result<std::path::PathBuf> {
+	script::socket().ok_or_else(|| {
+		io::Error::new(
+			io::ErrorKind::NotFound,
+			stencil_i18n::tr!("daemon.cli.no_directory_s_socket",).into_owned(),
+		)
+	})
+}
+
+/// Connect just for control commands, without loading panes or layout.
+fn control_client(args: &Args) -> Result<(Client, super::client::Welcome), Fail> {
+	Ok(Client::connect_as(&control_socket()?, ClientKind::Cli, &args.window())?)
+}
+
 /// `tern record [DIR]` (`stop`: `tern record stop`): starts (or stops) the
 /// recording of the window `--window` names, else the window showing the
 /// pane it runs in, through the daemon's control relay
 /// ([`crate::record`]), and says where it goes.
 fn record(args: &Args, dir: Option<&Path>, stop: bool) -> Result<ExitCode, Fail> {
-	let socket = script::socket().ok_or_else(|| {
-		io::Error::new(
-			io::ErrorKind::NotFound,
-			stencil_i18n::tr!("daemon.cli.no_directory_s_socket",).into_owned(),
-		)
-	})?;
-	let key = args
-		.value("--window")
-		.map_or_else(script::window, str::to_owned);
-	let (client, welcome) = Client::connect_as(&socket, ClientKind::Cli, &key)?;
+	let (client, welcome) = control_client(args)?;
 	if welcome.version < wire::CONTROL_LEVEL {
 		return Err(Fail::Io(io::Error::new(
 			io::ErrorKind::Unsupported,

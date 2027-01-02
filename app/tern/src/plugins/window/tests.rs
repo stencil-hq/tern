@@ -1786,6 +1786,59 @@ fn a_queued_event_drains_and_returns_to_idle_without_listeners() {
 	}
 }
 
+#[test]
+fn a_host_wake_reaches_only_its_own_window_plugin() {
+	let dir = tempfile::tempdir().unwrap();
+	let entry = r#"
+		heard = {}
+		tern.on("host_wake", function(cx)
+			table.insert(heard, cx:window_key())
+		end)
+	"#;
+	let alpha = start(dir.path(), "alpha", entry);
+	let beta = start(dir.path(), "beta", entry);
+	let mut app = event_app(vec![alpha, beta]);
+	app.session.set_window_key(String::from("2"));
+	host_wake(&mut app, "alpha");
+	assert_eq!(heard(&app.plugins.registry.plugins[0]), ["2"]);
+	assert!(heard(&app.plugins.registry.plugins[1]).is_empty());
+}
+
+#[cfg(desktop)]
+#[test]
+fn an_in_process_host_wake_reaches_the_window_suppressing_notifications() {
+	use crate::view::{notices, plugins, windows};
+	let dir = tempfile::tempdir().unwrap();
+	let open = |key: &str| {
+		let plugin = start(
+			dir.path(),
+			"reviews",
+			r#"
+			heard = {}
+			tern.on("host_wake", function(cx)
+				table.insert(heard, cx:window_key())
+			end)
+		"#,
+		);
+		let mut app = event_app(vec![plugin]);
+		app.session.set_window_key(key.to_owned());
+		windows::attach(&mut app, stencil_thread::Wake::Noop);
+		app
+	};
+	let mut background = open("1");
+	let mut foreground = open("2");
+	background
+		.ui
+		.handle_input(stencil_ui::InputEvent::WindowFocus(false));
+	windows::focus(&mut foreground, true);
+	assert!(!notices::post_for_plugin(&mut background, "reviews", notices::PluginNotice::default()));
+	plugins::wake(&mut background, "reviews");
+	windows::hear_plugin_peers(&mut foreground);
+	windows::hear_plugin_peers(&mut background);
+	assert_eq!(heard(&foreground.plugins.registry.plugins[0]), ["2"]);
+	assert_eq!(heard(&background.plugins.registry.plugins[0]), ["1"]);
+}
+
 /// `window_start` may message a host half (`cx.hosts:send`), so it waits for
 /// the ones this window is still loading.
 #[test]

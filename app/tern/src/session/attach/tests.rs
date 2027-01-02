@@ -2056,9 +2056,14 @@ fn a_window_closed_while_its_daemon_is_redialled_is_closed_there() {
 	};
 	// What the daemon keeps for window 2: a launch would reopen it.
 	let kept = || {
-		let (probe, welcome) = connect(ClientKind::Cli, "2");
+		let (probe, _) = connect(ClientKind::Cli, "2");
+		let kept = probe
+			.inspect()
+			.expect("window 2's structure")
+			.layout
+			.is_some();
 		probe.detach();
-		welcome.layout.is_some()
+		kept
 	};
 	eventually("window 2's structure kept", &kept);
 	// The daemon went away: the window redials it.
@@ -2447,10 +2452,15 @@ fn a_window_closed_during_a_failed_restart_is_closed_at_the_next_daemon() {
 	};
 	// What the daemon keeps for window 2: a launch would reopen it.
 	let kept = || {
-		let (probe, welcome) =
+		let (probe, _) =
 			Client::connect_as(&socket, ClientKind::Cli, "2").expect("the daemon answers");
+		let kept = probe
+			.inspect()
+			.expect("window 2's structure")
+			.layout
+			.is_some();
 		probe.detach();
-		welcome.layout.is_some()
+		kept
 	};
 	eventually("window 2's structure kept", &kept);
 	let (release, gate) = flume::bounded(1);
@@ -2612,9 +2622,14 @@ fn a_restart_takes_the_windows_that_quit_even_before_they_left() {
 	let id = welcome.ids + 1;
 	quitting.publish(format!(r#"{{"panes":[{{"id":{id}}}]}}"#));
 	let kept = || {
-		let (probe, welcome) = Client::connect_as(&socket, ClientKind::Cli, "2").expect("probe");
+		let (probe, _) = Client::connect_as(&socket, ClientKind::Cli, "2").expect("probe");
+		let kept = probe
+			.inspect()
+			.expect("window 2's structure")
+			.layout
+			.is_some();
 		probe.detach();
-		welcome.layout.is_some()
+		kept
 	};
 	while !kept() {
 		assert!(Instant::now() < deadline, "window 2's structure kept");

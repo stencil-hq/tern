@@ -645,6 +645,17 @@ tern.command({
 })
 ```
 
+### `tern.wake_windows()`
+
+Signals this plugin's [`host_wake`](events.md#host_wake) handlers in open
+windows on this machine. Without a daemon, it signals windows running
+without a daemon in the same process. Remote clients and other plugins
+don't hear it.
+
+Use this after a background task changes state. The signal carries no data
+and isn't replayed: keep the result in the host half and have the window
+ask for it with `cx.hosts:send("local", ...)` on wake and when it loads.
+
 ### The spawn filter
 
 ```lua

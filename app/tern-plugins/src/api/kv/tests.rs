@@ -76,6 +76,40 @@ fn external(error: &mlua::Error) -> &(dyn Error + 'static) {
 }
 
 #[test]
+fn locked_updates_share_one_sequence_across_host_workers() {
+	let tmp = tempfile::tempdir().unwrap();
+	let worker = || {
+		let root = tmp.path().to_owned();
+		stencil_thread::Builder::new("kv-counter", stencil_thread::Qos::User)
+			.spawn(move || {
+				let host = vm(&root, Context::Host);
+				let kv: Table = host.api().get("kv").unwrap();
+				let locked: Function = kv.get("locked").unwrap();
+				let get: Function = kv.get("get").unwrap();
+				let set: Function = kv.get("set").unwrap();
+				let add = host
+					.lua()
+					.create_function(move |_, ()| {
+						let next = get.call::<Option<u32>>("counter")?.unwrap_or(0) + 1;
+						set.call::<()>(("counter", next))?;
+						Ok(next)
+					})
+					.unwrap();
+				(0..10)
+					.map(|_| locked.call::<u32>(&add).unwrap())
+					.collect::<Vec<_>>()
+			})
+			.unwrap()
+	};
+	let a = worker();
+	let b = worker();
+	let mut ids = a.join().unwrap();
+	ids.extend(b.join().unwrap());
+	ids.sort_unstable();
+	assert_eq!(ids, (1..=20).collect::<Vec<_>>());
+}
+
+#[test]
 fn editing_a_returned_table_does_not_change_subsequent_reads_or_writes() {
 	let store = Store::new();
 	fs::create_dir_all(store.path.parent().unwrap()).unwrap();

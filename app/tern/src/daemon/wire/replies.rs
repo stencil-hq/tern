@@ -15,6 +15,7 @@ pub enum Reply {
 		/// First id of the window's block.
 		ids:      u64,
 		/// The saved structure (JSON) of the window's key, if any.
+		/// Omitted for scripts from [`CONTROL_PANE_LEVEL`] on.
 		layout:   Option<String>,
 		/// How many snapshots follow.
 		panes:    u32,

@@ -1303,6 +1303,53 @@ fn agent_answer(row: Value, pending: bool, reply: Option<&str>) -> Value {
 }
 
 #[test]
+fn agents_summary_follows_the_pane_unless_a_window_is_named() {
+	let d = daemon("moved-summary");
+	let (first, _) = connect(&d.socket);
+	let (second, welcome) =
+		Client::connect_as(&d.socket, ClientKind::Window, "2").expect("a second window");
+	let pane = welcome.ids + 1;
+	second.start(Spawn {
+		pane,
+		cwd: std::env::temp_dir().to_string_lossy().into_owned(),
+		program: "/bin/sh".into(),
+		args: vec!["-i".into()],
+		cols: 80,
+		rows: 24,
+		theme: None,
+		keep_open: false,
+		prompt: None,
+		plugin: None,
+		limits: None,
+		reopens: None,
+		folder_of: None,
+	});
+	for window in [&first, &second] {
+		window.take_controls();
+		window.inspect().expect("the daemon answers");
+	}
+	for (extra, expected) in [(&[][..], &second), (&["--window", ""][..], &first)] {
+		let child = command(&d.socket, &["agents", "--summary", "--json"])
+			.args(extra)
+			.env("TERN_WINDOW_KEY", "")
+			.env("TERN_PANE_SOCKET", &d.socket)
+			.env("TERN_PANE", pane.to_string())
+			.stdout(Stdio::piped())
+			.spawn()
+			.expect("run from a pane started under the first key");
+		let call = eventually("the selected window's summary request", || {
+			expected.updates().into_iter().find_map(|u| match u {
+				Update::ControlCall { call, line, .. } if line == "agents summary" => Some(call),
+				_ => None,
+			})
+		});
+		expected.answer_control(call, json!({"ok":true,"agents":[{"pane":pane}]}).to_string());
+		let output = child.wait_with_output().expect("the summary returns");
+		assert_eq!(serde_json::from_str::<Value>(printed(&output)).unwrap(), json!([{"pane":pane}]));
+	}
+}
+
+#[test]
 fn agents_asks_the_windows_for_their_agents_and_waits_until_one_is_idle() {
 	let d = daemon("agents");
 	let (first, _) = connect(&d.socket);
@@ -1314,6 +1361,8 @@ fn agents_asks_the_windows_for_their_agents_and_waits_until_one_is_idle() {
 		window.take_controls();
 		window.inspect().expect("the daemon answers");
 	}
+	assert_eq!(json_of(&d.socket, &["inspect", "--windows", "--json"]), json!(["", "2"]));
+	assert_eq!(ok(&d.socket, &["inspect", "--windows"]), "\"\"\n2\n");
 	let windows = [&first, &second];
 	let list = |index: usize, _: &str| {
 		Some(json!({
@@ -1331,6 +1380,24 @@ fn agents_asks_the_windows_for_their_agents_and_waits_until_one_is_idle() {
 	row["window"] = json!("2");
 	let rows: Value = serde_json::from_str(printed(&output)).expect("JSON rows");
 	assert_eq!(rows, json!([row]));
+
+	// The window, not the CLI, chooses which chats and fields may cross the
+	// relay.
+	let args = ["agents", "--summary", "--json", "--window", "2"];
+	let summary = json!({"pane": 8, "state": "working", "host": 0, "cwd": "/repo"});
+	let (output, asked) = tern_answered(&d.socket, &windows, &args, |index, _| {
+		assert_eq!(index, 1);
+		Some(json!({"ok": true, "agents": [summary]}))
+	});
+	assert_eq!(asked, ["agents summary"]);
+	assert_eq!(serde_json::from_str::<Value>(printed(&output)).unwrap(), json!([summary]));
+
+	// An older window cannot safely answer. Do not retry with the full list.
+	let (output, asked) = tern_answered(&d.socket, &windows, &args, |_, _| {
+		Some(json!({"ok": false, "error": "unknown command"}))
+	});
+	assert!(!output.status.success());
+	assert_eq!(asked, ["agents summary"]);
 
 	// Both native windows answer, but the connected web window is skipped.
 	let (output, asked) = tern_answered(&d.socket, &windows, &["agents", "--all-windows"], list);

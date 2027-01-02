@@ -1133,11 +1133,13 @@ tern.on: (name: string, fn: (...any) -> ...any) -> ()
 ```
 
 Subscribes `fn` to window event `name`. The handler receives the payload and
-a fresh `cx`, except `window_start`, which receives only `cx`.
+a fresh `cx`, except `window_start`, `host_wake` and `unload`, which receive
+only `cx`.
 
 | Event | Handler |
 | --- | --- |
 | `window_start` | `(cx)` |
+| `host_wake` | `(cx)`: this plugin's local host half called [`tern.wake_windows()`](api-host.md#ternwake_windows) |
 | `focus` | `({pane, tab}, cx)` |
 | `pane_created`, `pane_closed` | `({pane}, cx)` |
 | `pane_exited` | `({pane, status}, cx)`: a pane's program exited, even if the pane stays open |
@@ -2265,13 +2267,19 @@ Operations on a loading or failed notebook raise the real loading/file error.
 `cx.agents:list()` returns agents across every session: agent blocks, and shells
 running omp (typed at the prompt; they have no `command`), both of
 `kind = "agent"`: `{pane, command, model, cwd, state, last_message, pid,
-omp_session_file, acp_session}`. Unknown metadata is absent (`nil`). `pid` is
+omp_session_file, omp_target, acp_session}`. Unknown metadata is absent (`nil`). `pid` is
 the integer PID of the live local PTY child. It is `nil` for remote panes,
 panes without a live local child, and local daemons that have not reported a
 PID. If the agent was started from an existing shell, the PID identifies the
 shell, not necessarily the agent. `omp_session_file` is the session file an omp
 agent reported, a path on the pane's host and the one `tern inspect --json`
-lists; other agents have none. `acp_session` is the session a `tern acp` chat
+lists. A shell can retain that path after the chat exits. `omp_target` is
+an opaque comparison key for a live native omp chat. To hand off a prompt,
+match a non-nil key in a fresh list in the same window immediately before
+`try_ask`; a different host connection, terminal, surface, adoption or session
+invalidates the key. Current commands identified as SSH and remote working
+directories have no key. This compares reported metadata, not proof of a
+program's identity or location. `acp_session` is the session a `tern acp` chat
 reported, as `<agent>:<session>` (`agy:…`, `claude:…`); other agents have none.
 Targets accept pane ids, handles returned by `cx.agents:get`, and resolve specs
 such as `"@focused"` or an agent title. From a shell, `tern agents --json`
@@ -2286,8 +2294,10 @@ prints the same rows, `tern agents transcript AGENT` an agent's messages, and
   chat. If the recipient chat closes or is replaced before delivery, the
   prompt is discarded and `wait` rejects. Returns no value; raises if the
   prompt cannot be admitted.
-- `try_ask(agent, text) -> {status: string}`: same dispatch and queue behavior,
-  with a locale-independent admission status:
+- `try_ask(agent, text, {queue?}?) -> {status: string}`: same dispatch and queue
+  behavior by default. Pass `{queue = false}` to get `"busy"` instead of
+  retaining a pending prompt in the window. This doesn't bypass normal
+  terminal input buffering (for example, during a daemon wake). Status values:
   - `"accepted"`: Tern dispatched the prompt. This does not mean the agent
     acknowledged it or started a turn.
   - `"queued"`: Tern is holding the prompt until the pane is ready.

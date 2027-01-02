@@ -171,6 +171,67 @@ fn a_stop_waits_for_text_only_the_file_hub_has() {
 
 #[cfg(hosts)]
 #[test]
+fn host_wakes_reach_all_local_windows_but_not_a_remote_viewer() {
+	use tern_plugins::{
+		clock::Clock,
+		effect::Effect,
+		host::Runtime,
+		manifest::{Paths, Switches},
+	};
+
+	let tmp = tempfile::tempdir().unwrap();
+	let plugins = tmp.path().join("plugins");
+	let dir = plugins.join("probe");
+	std::fs::create_dir_all(&dir).unwrap();
+	std::fs::write(
+		dir.join("plugin.toml"),
+		"schema=1\nid='probe'\nname='Probe'\nversion='1'\nhost='host.luau'\n",
+	)
+	.unwrap();
+	std::fs::write(
+		dir.join("host.luau"),
+		r#"tern.on("message", function() tern.wake_windows(); return true end)"#,
+	)
+	.unwrap();
+	let (_wake, mut daemon) = profile_daemon();
+	let first = welcomed(&mut daemon, 1);
+	let second = welcomed(&mut daemon, 2);
+	let remote = join(&mut daemon, 3);
+	daemon.request(3, remote_hello(wire::VERSION, ""));
+	daemon.hubs.plugins = Some(Runtime::load(
+		Paths { plugins, data: tmp.path().join("data") },
+		Switches::default(),
+		stencil_thread::Wake::Noop,
+		Clock::default(),
+	));
+	daemon.request(1, Request::PluginMessage {
+		ticket: 1,
+		plugin: String::from("probe"),
+		data:   String::from("{}"),
+	});
+	let until = Instant::now() + Duration::from_secs(5);
+	while !daemon.hubs.plugins.as_ref().unwrap().quiet() {
+		assert!(Instant::now() < until, "probe plugin busy");
+		daemon.plugins_ready();
+	}
+	let wakes = |frames: &Frames| {
+		received(frames)
+			.filter_map(|r| match r {
+				Reply::Effects { effects } => {
+					Some(serde_json::from_str::<Vec<Effect>>(&effects).unwrap())
+				},
+				_ => None,
+			})
+			.flatten()
+			.collect::<Vec<_>>()
+	};
+	assert_eq!(wakes(&first), [Effect::Wake("probe".into())]);
+	assert_eq!(wakes(&second), [Effect::Wake("probe".into())]);
+	assert!(wakes(&remote).is_empty());
+}
+
+#[cfg(hosts)]
+#[test]
 fn only_windows_that_own_host_looks_change_the_plugin_locale() {
 	use stencil_i18n::Locale;
 
@@ -2457,14 +2518,23 @@ fn a_script_edit_goes_in_only_over_the_structure_it_was_made_from() {
 	};
 	let window = join(&mut daemon, 1);
 	daemon.note(Note::Request(1, hello(ClientKind::Window)));
+	let base = String::from(r#"{"panes":[{"id":7}],"spaces":[1]}"#);
+	daemon.note(Note::Request(1, Request::Layout(base.clone())));
 	let (a, b) = (join(&mut daemon, 2), join(&mut daemon, 3));
 	daemon.note(Note::Request(2, hello(ClientKind::Cli)));
 	daemon.note(Note::Request(3, hello(ClientKind::Cli)));
 	heard(&window);
-	heard(&a);
+	// A CLI that only relays control commands never needs the layout.
+	assert!(matches!(&heard(&a)[..], [Reply::Welcome { layout: None, .. }]));
 	heard(&b);
-	let base = String::from(r#"{"panes":[{"id":7}],"spaces":[1]}"#);
-	daemon.note(Note::Request(1, Request::Layout(base.clone())));
+	let legacy = join(&mut daemon, 4);
+	let mut older = hello(ClientKind::Cli);
+	if let Request::Hello { version, .. } = &mut older {
+		*version = wire::CONTROL_PANE_LEVEL - 1;
+	}
+	daemon.note(Note::Request(4, older));
+	assert!(matches!(&heard(&legacy)[..], [Reply::Welcome { layout: Some(s), .. }] if *s == base));
+	daemon.note(Note::Gone(4));
 	// Two scripts load the window's structure…
 	let (loaded, layout) = inspect(&mut daemon, 2, &a);
 	assert_eq!(layout.as_deref(), Some(base.as_str()));

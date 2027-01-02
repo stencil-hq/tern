@@ -4,7 +4,7 @@
 use serde::{Deserialize, Serialize};
 
 /// One request from host Lua to windows: `{"toast":{"level","text","sub"}}`,
-/// `{"open":"target"}` or `{"copy":"text"}`.
+/// `{"open":"target"}`, `{"copy":"text"}` or `{"wake":"plugin"}`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Effect {
@@ -22,6 +22,8 @@ pub enum Effect {
 	Open(String),
 	/// Put text on the clipboard.
 	Copy(String),
+	/// Wake this plugin's window half on the host's machine only.
+	Wake(String),
 	/// Change one of the window's own settings a plugin UI may change
 	/// ([`crate::replica::cap::SETTINGS`], `settings.write`, under a gesture
 	/// in that window): sent by the daemon running a browser's VM to that

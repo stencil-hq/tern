@@ -267,7 +267,7 @@ pub struct Pane {
 	/// screen and surface.
 	pub hibernated:           bool,
 	/// Awaiting confirmation of an atomic restart; its old program may survive.
-	pub(super) restarting:    bool,
+	pub(crate) restarting:    bool,
 	/// Request id of the in-flight atomic restart (`Request::RestartPane`), if
 	/// any.
 	pub(crate) restart_id:    Option<u64>,
@@ -970,6 +970,22 @@ impl Pane {
 	/// Joins keys and pastes sent to the new mirror to the same ordered queue
 	/// as input from the frozen one, without holding protocol acknowledgments.
 	pub(crate) fn install_mirror(&mut self, mut term: stencil_term::Terminal) {
+		// Resync can replace a chat without replaying its OSC events. Keep
+		// a matching live report, but don't revive stale shell variables.
+		if let Some(handle) = &self.commands.handles.handle {
+			let (key, value) = match handle {
+				shell_events::SessionHandle::Omp(file) => (shell_events::OMP_SESSION_VAR, file),
+				shell_events::SessionHandle::Acp(session) => (shell_events::ACP_SESSION_VAR, session),
+			};
+			if !term
+				.screen()
+				.user_vars()
+				.iter()
+				.any(|(k, v)| k == key && v == value)
+			{
+				self.commands.handles.handle = None;
+			}
+		}
 		self.wake_draft = None;
 		if let Some(queue) = self.wake_input.as_ref().filter(|q| q.pending()) {
 			if !queue.direct_input(&term) {

@@ -1415,6 +1415,11 @@ impl Screen {
 			}
 		}
 		let mut surface = Surface::new(key, id, mode, buffer);
+		if restored.is_some()
+			&& let Some(n) = message.param("adoptions").and_then(|s| s.parse().ok())
+		{
+			surface.adoptions = n;
+		}
 		surface.closed = mode == SurfaceMode::Block;
 		if mode == SurfaceMode::Block
 			&& restored.is_some()
@@ -1489,6 +1494,7 @@ impl Screen {
 			surface.paged = None;
 		}
 		surface.closed = false;
+		surface.adoptions = surface.adoptions.wrapping_add(1);
 		surface.seq = 0;
 		surface.acked = 0;
 		surface.quiet = quiet;
@@ -2411,7 +2417,11 @@ impl Screen {
 			} else {
 				String::new()
 			};
-			let params = format!("key={};buf={buf}{seeded}{hibernated}{span}", surface.key.get());
+			let mut params = format!("key={};buf={buf}{seeded}{hibernated}{span}", surface.key.get());
+			if surface.adoptions != 0 {
+				use std::fmt::Write as _;
+				let _ = write!(params, ";adoptions={}", surface.adoptions);
+			}
 			out.extend_from_slice(&wire::encode_with("o", &params, &Value::Object(open)));
 			if detached {
 				continue;

@@ -80,15 +80,17 @@ pub fn find<'a>(
 
 /// The chat surface ([`Surface::chat`]) of agent `pane`, live or ended.
 pub fn chat(pane: &Pane) -> Option<&Surface> {
-	pane
+	let surfaces = pane
 		.term
 		.as_ref()
 		.or(pane.ended.as_ref())?
 		.screen()
-		.surfaces()
-		.iter()
-		.rev()
-		.find(|surface| surface.chat())
+		.surfaces();
+	// Adopting a kept chat reopens it in place, not at the end of the list.
+	surfaces
+		.live()
+		.filter(|surface| surface.chat())
+		.or_else(|| surfaces.iter().rev().find(|surface| surface.chat()))
 }
 
 /// Whether the agent's program is gone: its state's `exited`, without the
@@ -234,10 +236,11 @@ impl QueuedPrompt {
 	}
 }
 
-/// A running surface is unique within a terminal instance. Across wake, only
-/// a matching session report can establish which new surface owns the prompt.
+/// A listener is unique within a terminal instance, even when another
+/// program adopts a kept surface. Across wake, only a matching session
+/// report can establish which new surface owns the prompt.
 struct ChatTarget {
-	surface: Option<(u64, SurfaceId)>,
+	surface: Option<(u64, (SurfaceId, u64))>,
 	session: Option<SessionHandle>,
 }
 
@@ -263,7 +266,7 @@ impl ChatTarget {
 			.live()
 			.filter(|s| is_chat(pane, screen, s))?;
 		Some(Self {
-			surface: Some((pane.terminal_instance(), surface.key())),
+			surface: Some((pane.terminal_instance(), surface.listener_key())),
 			session: pane.wake_target(),
 		})
 	}
@@ -277,11 +280,15 @@ impl ChatTarget {
 		live: Option<&Surface>,
 	) -> Result<bool, DeliveryError> {
 		let instance = pane.terminal_instance();
-		if let Some((_, key)) = self.surface.filter(|(bound, _)| *bound == instance) {
-			if screen.surfaces().get(key).is_none_or(|s| !s.listens()) {
+		if let Some((_, listener)) = self.surface.filter(|(bound, _)| *bound == instance) {
+			if screen
+				.surfaces()
+				.get(listener.0)
+				.is_none_or(|s| !s.listens() || s.listener_key() != listener)
+			{
 				return Err(DeliveryError::ChatGone);
 			}
-			if !live.is_some_and(|s| s.key() == key) {
+			if !live.is_some_and(|s| s.listener_key() == listener) {
 				return Ok(false);
 			}
 		} else if self.session.is_none() {
@@ -309,7 +316,7 @@ impl ChatTarget {
 				return Err(DeliveryError::ChatGone);
 			}
 		}
-		self.surface = Some((instance, surface.key()));
+		self.surface = Some((instance, surface.listener_key()));
 		Ok(true)
 	}
 }
@@ -592,7 +599,13 @@ impl Admission {
 }
 
 /// The one admission path for an existing conversation.
-fn admit(app: &mut Tern, id: Option<u64>, prompt: &str, carly: bool) -> Result<Admission, String> {
+fn admit(
+	app: &mut Tern,
+	id: Option<u64>,
+	prompt: &str,
+	carly: bool,
+	queue: bool,
+) -> Result<Admission, String> {
 	if prompt.trim().is_empty() {
 		return Err(
 			stencil_i18n::tr!("cli.plugins_ops_agents.agent_prompt_must_not_be_blank").into_owned(),
@@ -607,31 +620,34 @@ fn admit(app: &mut Tern, id: Option<u64>, prompt: &str, carly: bool) -> Result<A
 	if exited(pane) {
 		return Ok(Admission::Exited);
 	}
-	if let Some(error) = &pane.agent.error {
-		if pane.agent.prompt.is_some() {
-			return Err(error.clone());
-		}
-		// A failed wake resolved the old prompt. A new prompt is a new attempt.
-		pane.agent.error = None;
+	if let Some(error) = &pane.agent.error
+		&& pane.agent.prompt.is_some()
+	{
+		return Err(error.clone());
 	}
 	if pane.agent.prompt.is_some() || pane.agent.pending {
 		return Ok(Admission::Busy);
 	}
-	let admission =
-		if let Some(delivery) = ready(pane, prompt, None).map_err(DeliveryError::message)? {
-			type_prompt(pane, prompt, delivery);
-			Admission::Accepted
-		} else {
-			let mut queued = QueuedPrompt::new(prompt.to_owned());
-			queued.chat = ChatTarget::capture(pane);
-			if queued.chat.is_none() && pane.agent.command.is_none() {
-				queued.launch = Some((pane.terminal_instance(), pane.commands.generation));
-			}
-			pane.agent.prompt = Some(queued);
-			pane.agent.pending = true;
-			app.session.wake_pane(id);
-			Admission::Queued
-		};
+	let delivery = ready(pane, prompt, None).map_err(DeliveryError::message)?;
+	if delivery.is_none() && !queue {
+		return Ok(Admission::Busy);
+	}
+	// Only a new admission supersedes a failed wake's delivery error.
+	pane.agent.error = None;
+	let admission = if let Some(delivery) = delivery {
+		type_prompt(pane, prompt, delivery);
+		Admission::Accepted
+	} else {
+		let mut queued = QueuedPrompt::new(prompt.to_owned());
+		queued.chat = ChatTarget::capture(pane);
+		if queued.chat.is_none() && pane.agent.command.is_none() {
+			queued.launch = Some((pane.terminal_instance(), pane.commands.generation));
+		}
+		pane.agent.prompt = Some(queued);
+		pane.agent.pending = true;
+		app.session.wake_pane(id);
+		Admission::Queued
+	};
 	if carly && let Some(pane) = app.session.pane_mut(id) {
 		pane.agent.carly_turn = true;
 	}
@@ -646,7 +662,7 @@ fn admit(app: &mut Tern, id: Option<u64>, prompt: &str, carly: bool) -> Result<A
 /// A blank prompt, an agent gone, exited or failing, or one with a prompt
 /// pending.
 pub fn submit(app: &mut Tern, id: u64, prompt: &str) -> Result<(), String> {
-	admit(app, Some(id), prompt, false)?.into_result()
+	admit(app, Some(id), prompt, false, true)?.into_result()
 }
 
 /// Prompts agent `id` ([`submit`]); `carly` marks Carly's turn
@@ -656,11 +672,12 @@ pub fn submit(app: &mut Tern, id: u64, prompt: &str) -> Result<(), String> {
 ///
 /// As [`submit`].
 pub fn ask(app: &mut Tern, id: u64, prompt: &str, carly: bool) -> Result<(), String> {
-	admit(app, Some(id), prompt, carly)?.into_result()
+	admit(app, Some(id), prompt, carly, true)?.into_result()
 }
 
 /// Prompts as [`ask`] does, reporting admission rather than raising for a
 /// pending prompt, an ended agent, or a target that no longer exists.
+/// With `queue` off, a pane that cannot dispatch now is busy.
 ///
 /// # Errors
 ///
@@ -670,8 +687,9 @@ pub fn try_ask(
 	id: Option<u64>,
 	prompt: &str,
 	carly: bool,
+	queue: bool,
 ) -> Result<&'static str, String> {
-	Ok(match admit(app, id, prompt, carly)? {
+	Ok(match admit(app, id, prompt, carly, queue)? {
 		Admission::Accepted => "accepted",
 		Admission::Queued => "queued",
 		Admission::Busy => "busy",

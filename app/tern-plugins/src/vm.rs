@@ -28,6 +28,7 @@ use std::{
 	borrow::Cow,
 	cell::{Cell, RefCell},
 	collections::{BTreeMap, HashMap},
+	ffi::{OsStr, OsString},
 	fmt, io,
 	path::{self, Component, Path, PathBuf},
 	rc::{Rc, Weak},
@@ -517,7 +518,7 @@ pub(crate) struct State {
 	pub(crate) data: PathBuf,
 	/// Environment variables the owner sets for every child `tern.process`
 	/// starts ([`Vm::set_process_env`]), before the call's own `env`.
-	pub(crate) process_env: RefCell<Vec<(String, String)>>,
+	pub(crate) process_env: RefCell<Vec<(String, OsString)>>,
 	/// Wakes the owner.
 	pub(crate) wake: Wake,
 	/// What timers, sleeps and `tern.now` read.
@@ -970,7 +971,7 @@ impl Vm {
 	/// `tern.process` in the VM of `lua` starts from now on (a window's
 	/// `TERN_WINDOW_KEY`); a call's own `env` still wins. A Lua no [`Vm`]
 	/// made is left alone.
-	pub fn set_process_env(lua: &Lua, name: &str, value: &str) {
+	pub fn set_process_env(lua: &Lua, name: &str, value: impl AsRef<OsStr>) {
 		let Some(state) = lua
 			.app_data_ref::<Weak<State>>()
 			.and_then(|state| state.upgrade())
@@ -978,6 +979,7 @@ impl Vm {
 			return;
 		};
 		let mut env = state.process_env.borrow_mut();
+		let value = value.as_ref();
 		match env.iter_mut().find(|(n, _)| n == name) {
 			Some((_, v)) => value.clone_into(v),
 			None => env.push((name.to_owned(), value.to_owned())),

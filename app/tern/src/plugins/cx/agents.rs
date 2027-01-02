@@ -1,6 +1,7 @@
 //! Agent blocks at conversation level, shared by Carly and window plugins.
 
 use std::{
+	hash::Hash,
 	path::Path,
 	rc::Rc,
 	time::{Duration, Instant},
@@ -243,6 +244,68 @@ pub fn row(app: &Tern, pane: &Pane) -> Json {
 	row_with_message(app, pane, last_message(pane))
 }
 
+/// A native omp recipient, never a terminal prompt. A shell can retain its
+/// last child's session variable; require the live chat too. Host slots and
+/// surface wire names are both reusable.
+fn omp_recipient(app: &Tern, pane: &Pane, foreground: Option<&str>) -> Option<impl Hash> {
+	if pane.hibernated || pane.waking || pane.restarting || pane.acp_session().is_some() {
+		return None;
+	}
+	let term = pane.term.as_ref()?;
+	let screen = term.screen();
+	let surfaces = screen.surfaces();
+	let surface = surfaces.live()?;
+	if surfaces.app() != Some("omp") || !surface.listens() || !surface.chat() {
+		return None;
+	}
+	// A local shell can be carrying a chat over SSH. Its TSP greeting
+	// identifies the application, not where the recipient is running.
+	let ssh = |word: &str| {
+		crate::program::Program::of_process(word.trim_matches(['\'', '"']), &[])
+			== crate::program::Program::Ssh
+	};
+	if pane.dir.host.is_some()
+		|| pane.command_word().is_some_and(ssh)
+		|| pane.block_word().is_some_and(ssh)
+		|| foreground.is_some_and(ssh)
+	{
+		return None;
+	}
+	let file = pane.omp_session()?;
+	if !screen
+		.user_vars()
+		.iter()
+		.any(|(name, value)| name == crate::session::shell_events::OMP_SESSION_VAR && value == file)
+	{
+		return None;
+	}
+	let host = app.session.host(crate::session::hosts::host_of(pane.id))?;
+	// A reconnect keeps the old chat visible until its mirror catches up.
+	// A replacement snapshot can also be waiting for the UI to install it.
+	if host.link.state != crate::session::hosts::HostState::Connected
+		|| host.link.client().is_some_and(|client| {
+			let id = crate::session::hosts::native(pane.id);
+			!client.in_sync(id) || client.screen_waits(id)
+		}) {
+		return None;
+	}
+	Some((
+		host.instance(),
+		host.link.incarnation,
+		pane.id,
+		pane.terminal_instance(),
+		term.screen_id(),
+		surface.listener_key(),
+		file,
+	))
+}
+
+/// The comparison key for a handoff. Listing summaries needs only eligibility.
+fn omp_target(app: &Tern, pane: &Pane, foreground: Option<&str>) -> Option<String> {
+	let key = stencil_hash::hash(omp_recipient(app, pane, foreground)?);
+	Some(format!("{key:016x}"))
+}
+
 /// The agent row using a last message the caller already extracted.
 fn row_with_message(app: &Tern, pane: &Pane, message: Option<String>) -> Json {
 	let mut value = pane_info(app, pane);
@@ -259,6 +322,7 @@ fn row_with_message(app: &Tern, pane: &Pane, message: Option<String>) -> Json {
 	value["delivery_error"] = json!(pane.agent.error);
 	value["last_message"] = message.into();
 	value["omp_session_file"] = json!(pane.omp_session());
+	value["omp_target"] = omp_target(app, pane, value["foreground_program"].as_str()).into();
 	value["acp_session"] = json!(pane.acp_session());
 	value
 }
@@ -275,6 +339,23 @@ pub(crate) fn wait_row(app: &Tern, pane: &Pane) -> Json {
 pub fn rows(app: &Tern) -> Vec<Json> {
 	agents(&app.session, AgentScope { all_sessions: true })
 		.map(|pane| row(app, pane))
+		.collect()
+}
+
+/// Live native omp chats for cross-window briefings. Build the allowlist here:
+/// neither a chat's text nor its handoff key should enter the control relay.
+pub(crate) fn summary(app: &Tern) -> Vec<Json> {
+	agents(&app.session, AgentScope { all_sessions: true })
+		.filter(|pane| !exited(pane))
+		.filter_map(|pane| {
+			omp_recipient(app, pane, app.session.foreground_program(pane).as_deref())?;
+			Some(json!({
+				"pane": lua_id(pane.id),
+				"host": crate::session::hosts::host_of(pane.id),
+				"cwd": pane.dir.path.to_string_lossy(),
+				"state": state(pane),
+			}))
+		})
 		.collect()
 }
 
@@ -392,29 +473,37 @@ impl UserData for AgentsCx<'_> {
 			let id = resolve(&app, spec)?;
 			ops::ask(&mut app, id, &text, cx.caller.is_carly()).map_err(mlua::Error::runtime)
 		});
-		methods.add_method("try_ask", |lua, cx, (spec, text): (Value, Value)| {
-			let Value::String(text) = text else {
-				return Err(mlua::Error::FromLuaConversionError {
-					from:    text.type_name(),
-					to:      "string".into(),
-					message: None,
-				});
-			};
-			let text = text.to_str()?;
-			let mut app = borrow(&cx.app)?;
-			let id = resolve_id(&app, spec)?;
-			if id
-				.and_then(|id| app.session.pane(id))
-				.is_some_and(|pane| !pane.is_agent())
-			{
-				return Err(not_agent());
-			}
-			let status = ops::try_ask(&mut app, id, &text, cx.caller.is_carly())
-				.map_err(mlua::Error::runtime)?;
-			let result = lua.create_table_with_capacity(0, 1)?;
-			result.set("status", status)?;
-			Ok(result)
-		});
+		methods.add_method(
+			"try_ask",
+			|lua, cx, (spec, text, opts): (Value, Value, Option<Table>)| {
+				let Value::String(text) = text else {
+					return Err(mlua::Error::FromLuaConversionError {
+						from:    text.type_name(),
+						to:      "string".into(),
+						message: None,
+					});
+				};
+				let text = text.to_str()?;
+				let queue = opts
+					.map(|opts| opts.get::<Option<bool>>("queue"))
+					.transpose()?
+					.flatten()
+					.unwrap_or(true);
+				let mut app = borrow(&cx.app)?;
+				let id = resolve_id(&app, spec)?;
+				if id
+					.and_then(|id| app.session.pane(id))
+					.is_some_and(|pane| !pane.is_agent())
+				{
+					return Err(not_agent());
+				}
+				let status = ops::try_ask(&mut app, id, &text, cx.caller.is_carly(), queue)
+					.map_err(mlua::Error::runtime)?;
+				let result = lua.create_table_with_capacity(0, 1)?;
+				result.set("status", status)?;
+				Ok(result)
+			},
+		);
 		methods.add_method("interrupt", |_, cx, spec: Value| {
 			let mut app = borrow(&cx.app)?;
 			let id = resolve(&app, spec)?;
@@ -577,6 +666,97 @@ pub(crate) mod tests {
 			assert(not pcall(function() cx.agents:ask(tui, 'hello') end))
 			",
 		);
+	}
+
+	#[test]
+	fn agents_summary_control_reply_only_contains_live_opted_in_chat_metadata() {
+		use crate::view::sessworld::Sess;
+
+		let mut app = Tern::new(Session::new(Settings::default(), PathBuf::from("/tmp"), true));
+		let mut chat = || {
+			let id = app
+				.session
+				.new_agent(PathBuf::from("/project"), String::from("omp"), None);
+			fixture(&mut app.session, id);
+			id
+		};
+		let live = chat();
+		let opted_out = chat();
+		let exited = chat();
+		let unbound = chat();
+		for id in [live, opted_out, exited] {
+			report_omp_session(&mut app.session, id, "private.jsonl");
+		}
+		app.session.poll();
+		app.session.pane_mut(opted_out).unwrap().agent.no_agent = true;
+		app.session.pane_mut(exited).unwrap().exited = Some(0);
+		assert!(last_message(app.session.pane(live).unwrap()).is_some());
+		assert!(app.session.pane(unbound).unwrap().omp_session().is_none());
+
+		let command: Sess = "agents summary".parse().unwrap();
+		command.run(&mut app).unwrap();
+		let reply = stencil_harness::control::reply(Ok(command.answer(&app)));
+		assert_eq!(
+			serde_json::from_str::<Json>(&reply).unwrap(),
+			json!({"ok": true, "agents": [{
+				"pane": live, "host": hosts::host_of(live), "cwd": "/project", "state": "idle",
+			}]})
+		);
+	}
+
+	#[cfg(desktop)]
+	#[test]
+	fn a_retained_chat_is_not_live_until_its_host_and_mirror_are_current() {
+		use crate::daemon::{
+			client::{Client, Welcome},
+			identity::Identity,
+			wire::{Reply, VERSION},
+		};
+
+		let mut app = Tern::new(Session::new(Settings::default(), std::env::temp_dir(), true));
+		let client = Client::replaying(VERSION);
+		let host = app
+			.session
+			.attach_client("box", client.clone(), Welcome {
+				ids:      1 << 20,
+				layout:   None,
+				identity: Identity::local(),
+				conn:     1,
+				build:    None,
+				version:  VERSION,
+				plugins:  None,
+				window:   None,
+			})
+			.unwrap();
+		app.session.set_wake(stencil_thread::Wake::Noop);
+		let id = app.session.new_agent("/project".into(), "omp".into(), None);
+		assert_eq!(hosts::host_of(id), host);
+		fixture(&mut app.session, id);
+		report_omp_session(&mut app.session, id, "chat.jsonl");
+		app.session.poll();
+		let synced = || {
+			client.replay(Reply::Synced {
+				pane:       hosts::native(id),
+				seq:        0,
+				lines:      0,
+				replayed:   true,
+				gone:       false,
+				generation: 0,
+				child_pid:  None,
+			})
+		};
+		synced();
+		let before = summary(&app);
+		assert_eq!(before[0]["host"], host);
+		app.session.set_host_state(host, hosts::HostState::Stalled);
+		assert!(summary(&app).is_empty());
+		client.drops();
+		client.reconnects(VERSION);
+		app.session
+			.set_host_state(host, hosts::HostState::Connected);
+		assert!(summary(&app).is_empty());
+		synced();
+		assert_eq!(summary(&app), before);
 	}
 
 	#[test]
@@ -1384,12 +1564,16 @@ pub(crate) mod tests {
 			};
 			let lua = mlua::Lua::new();
 			lua.globals().set("pane", lua_id(id)).expect("pane");
+			app.session.pane_mut(id).unwrap().agent.error = Some("failed wake".into());
 			agent_lua(
 				&lua,
 				&mut app,
 				&plugin,
 				r"
+				assert(cx.agents:try_ask(pane, 'never send later', {queue=false}).status == 'busy')
+				assert(cx.agents:list()[1].delivery_error == 'failed wake')
 				assert(cx.agents:try_ask(pane, '  first\nsecond  ').status == 'queued')
+				assert(cx.agents:list()[1].delivery_error == nil)
 				assert(not pcall(function() cx.agents:try_ask(pane, '  ') end))
 				",
 			);
@@ -1742,6 +1926,155 @@ pub(crate) mod tests {
 			format!("\x1b]1337;SetUserVar=omp_session_file={reported}\x07").as_bytes(),
 		);
 		assert_eq!(files(&mut app), (Some(path.to_owned()), None));
+	}
+
+	#[test]
+	fn an_omp_message_keeps_its_session_but_a_new_mirror_replaces_it() {
+		let mut app = Tern::new(Session::new(Settings::default(), PathBuf::from("/tmp"), true));
+		let id = app
+			.session
+			.new_agent(PathBuf::from("/tmp"), String::from("omp"), None);
+		fixture(&mut app.session, id);
+		report_omp_session(&mut app.session, id, "first.jsonl");
+		let marks = b"\x1b]133;A\x07\x1b]133;B\x07\x1b]133;C\x07reply\x1b]133;D;0\x07";
+		feed(&mut app.session, id, marks);
+		app.session.poll();
+		let pane = app.session.pane(id).expect("first");
+		assert!(
+			pane
+				.omp_session()
+				.expect("session")
+				.ends_with("first.jsonl")
+		);
+
+		report_omp_session(&mut app.session, id, "first.jsonl");
+		app.session.poll();
+		let other = app
+			.session
+			.new_agent(PathBuf::from("/tmp"), String::from("omp"), None);
+		fixture(&mut app.session, other);
+		report_omp_session(&mut app.session, other, "second.jsonl");
+		app.session.poll();
+		let mirror = app
+			.session
+			.pane_mut(other)
+			.expect("other")
+			.term
+			.take()
+			.expect("mirror");
+		let pane = app.session.pane_mut(id).expect("reconnected");
+		pane.install_mirror(mirror);
+		assert!(
+			pane
+				.omp_session()
+				.expect("session")
+				.ends_with("second.jsonl")
+		);
+	}
+
+	#[test]
+	fn a_shell_cannot_inherit_a_departed_chats_handoff() {
+		let mut app = Tern::new(Session::new(Settings::default(), PathBuf::from("/tmp"), true));
+		let id = app
+			.session
+			.new_agent(PathBuf::from("/tmp"), String::from("bash"), None);
+		fixture(&mut app.session, id);
+		report_omp_session(&mut app.session, id, "previous.jsonl");
+		app.session.poll();
+		let target = |app: &Tern| {
+			super::row(app, app.session.pane(id).expect("pane"))["omp_target"]
+				.as_str()
+				.map(str::to_owned)
+		};
+		let first = target(&app).expect("live recipient");
+		feed(&mut app.session, id, b"\x1b]133;C\x07reply\x1b]133;D;0\x07");
+		app.session.poll();
+		assert_eq!(target(&app).as_ref(), Some(&first));
+		// A local restart can reuse the pane, surface name and session file.
+		fixture(&mut app.session, id);
+		report_omp_session(&mut app.session, id, "previous.jsonl");
+		app.session.poll();
+		assert_ne!(target(&app).expect("replacement recipient"), first);
+		feed(
+			&mut app.session,
+			id,
+			b"\x1b_tsp;x;{\"id\":\"s:1\"}\x1b\\\x1b]133;A\x07$ \x1b]133;B\x07",
+		);
+		app.session.poll();
+		assert_eq!(target(&app), None);
+		neutral_fixture(&mut app.session, id);
+		report_omp_session(&mut app.session, id, "previous.jsonl");
+		app.session.poll();
+		assert_eq!(target(&app), None);
+	}
+
+	#[test]
+	fn a_kept_chat_has_a_new_recipient_after_adoption_and_none_over_ssh() {
+		let mut app = Tern::new(Session::new(Settings::default(), PathBuf::from("/tmp"), true));
+		let id = app
+			.session
+			.new_agent(PathBuf::from("/tmp"), "omp".into(), None);
+		let mut screen = stencil_term::Screen::with_config(80, 24, stencil_term::Config {
+			surfaces: true,
+			..stencil_term::Config::default()
+		});
+		screen.feed(
+			b"\x1b_tsp;q;{\"q\":\"hello\",\"v\":[1],\"app\":\"omp\",\"features\":[\"send\"]}\x1b\\",
+		);
+		screen.feed(b"\x1b_tsp;o;{\"id\":\"chat\",\"mode\":\"inline\",\"chat\":true}\x1b\\");
+		let input = attach(&mut app.session, id, screen);
+		report_omp_session(&mut app.session, id, "kept.jsonl");
+		app.session.poll();
+		let target = |app: &Tern| {
+			super::row(app, app.session.pane(id).expect("pane"))["omp_target"]
+				.as_str()
+				.map(str::to_owned)
+		};
+		let old = target(&app).expect("first recipient");
+		#[cfg(native)]
+		let mut draft =
+			crate::plugins::ops::agents::DraftTarget::capture(app.session.pane(id).unwrap());
+		submit(&mut app, id, "private prompt").expect("queue while there is no composer");
+		assert!(app.session.pane(id).unwrap().agent.prompt.is_some());
+		feed(&mut app.session, id, b"\x1b_tsp;x;{\"id\":\"chat\",\"keep\":true}\x1b\\");
+		feed(
+			&mut app.session,
+			id,
+			b"\x1b_tsp;o;{\"id\":\"later\",\"mode\":\"inline\",\"chat\":true}\x1b\\\
+			  \x1b_tsp;x;{\"id\":\"later\",\"keep\":true}\x1b\\",
+		);
+		feed(
+			&mut app.session,
+			id,
+			b"\x1b_tsp;o;{\"id\":\"chat\",\"mode\":\"inline\",\"chat\":true,\"adopt\":true}\x1b\\",
+		);
+		app.session.poll();
+		assert_ne!(target(&app).expect("new recipient"), old);
+		poll(&mut app.session);
+		let recipient = app.session.pane(id).unwrap();
+		assert!(recipient.agent.prompt.is_none() && recipient.agent.error.is_some());
+		assert!(input.lock().is_empty());
+		#[cfg(native)]
+		assert!(matches!(draft.state(recipient), crate::plugins::ops::agents::Draft::Gone));
+		assert_eq!(chat(app.session.pane(id).unwrap()).unwrap().id(), "chat");
+		for command in ["ssh claude-box omp", r"C:\Windows\System32\OpenSSH\SSH.EXE build omp"] {
+			app.session.pane_mut(id).unwrap().agent.command = Some(command.into());
+			assert_eq!(target(&app), None, "{command}");
+		}
+	}
+
+	#[test]
+	fn shell_acp_identity_survives_a_matching_mirror_refresh() {
+		let mut session = Session::new(Settings::default(), PathBuf::from("/tmp"), true);
+		let id = session.new_agent(PathBuf::from("/tmp"), "shell".into(), None);
+		session.pane_mut(id).unwrap().agent.command = None;
+		neutral_fixture(&mut session, id);
+		feed(&mut session, id, b"\x1b]1337;SetUserVar=tern_acp_session=YWd5OmFiYw==\x07");
+		session.poll();
+		let pane = session.pane_mut(id).expect("chat in shell");
+		let mirror = pane.term.take().unwrap();
+		pane.install_mirror(mirror);
+		assert_eq!(pane.acp_session(), Some("agy:abc"));
 	}
 
 	#[test]

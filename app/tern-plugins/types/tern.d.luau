@@ -1333,6 +1333,8 @@ export type AgentBlock = {
 	delivery_error: string?,
 	--- The session file of the omp it runs, a path on the pane's host, as `tern inspect --json` lists it.
 	omp_session_file: string?,
+	--- Opaque comparison key for the live native omp chat in this window, not a shell prompt.
+	omp_target: string?,
 	--- The session of the `tern acp` chat it runs, as `<agent>:<session>` (`agy:…`, `claude:…`), as `tern inspect --json` lists it.
 	acp_session: string?,
 }
@@ -1375,7 +1377,8 @@ declare extern type AgentsCx with
 	function ask(self, agent: number | string | Agent, text: string): ()
 	--- Like ask, but reports immediate dispatch, queued admission, an occupied prompt slot, or a gone/ended agent.
 	--- Invalid arguments and unsupported delivery still error.
-	function try_ask(self, agent: number | string | Agent, text: string): AgentAskResult
+	--- With queue=false an agent unable to take the prompt immediately returns busy without retaining it.
+	function try_ask(self, agent: number | string | Agent, text: string, opts: { queue: boolean? }?): AgentAskResult
 	--- Desktop async: resolves with last assistant text when idle; timeout is ms (default 30000).
 	--- Queued/newly submitted prompts are not idle; delivery errors reject the awaitable.
 	--- Carly uses await(...); plugins use :next(function(message, err, cx) ... end).
@@ -3433,6 +3436,8 @@ declare tern: {
 		get: (key: string) -> any,
 		--- Stores `value` under `key`; nil deletes it.
 		set: (key: string, value: any) -> (),
+		--- Host only: serialize short, synchronous edits with other locked callbacks for this plugin.
+		locked: <T>(fn: () -> T) -> T,
 	},
 
 	--- Window only (plugin halves, not Carly's VM): this plugin's secrets in the system keychain, account
@@ -3604,6 +3609,10 @@ declare tern: {
 		list: () -> { PaneInfo },
 	},
 
+	--- Host only: signal this plugin's `host_wake` handlers in currently attached local windows.
+	--- Best effort, no payload or replay. Use `cx.hosts:send("local", ...)` to read current state.
+	wake_windows: () -> (),
+
 	--- Subscribes `fn` to lifecycle event `name`; annotate its parameters with the payload types.
 	--- Both: `unload(cx)` before a reload replaces the plugin or it is turned off (stop the processes it supervises),
 	--- and `process_exit(ev: ProcessExitEvent, cx)`.
@@ -3612,7 +3621,7 @@ declare tern: {
 	--- `command_finished`, `cwd`, `title`, `pane_exited`, `widget_action` (WidgetActionEvent), and
 	--- `message(ev: HostMessage, cx: EffectCx) -> any` (a window half's `cx.hosts:send`; a non-nil return answers it).
 	--- Both deliver `locale(ev: LocaleEvent)` when their locale changes; window handlers also receive `cx`.
-	--- Window: `window_start(cx: WindowCx)` and `(ev, cx: WindowCx)`
+	--- Window: `window_start(cx: WindowCx)`, `host_wake(cx: WindowCx)` and `(ev, cx: WindowCx)`
 	--- for `focus`, `pane_created`, `pane_closed` (PaneLifecycleEvent), `pane_exited` (PaneExitedEvent),
 	--- `pane_alert_changed` (PaneAlertChangedEvent),
 	--- `tab_created`, `tab_closed` (TabEvent), `command_started`, `command_finished`, `cwd`,
@@ -3631,7 +3640,7 @@ declare tern: {
 	--- request is queued.
 	on: ((name: "locale", fn: (ev: LocaleEvent, cx: WindowCx) -> ()) -> ())
 		& ((name: "locale", fn: (ev: LocaleEvent) -> ()) -> ())
-		& ((name: "window_start" | "unload", fn: (cx: WindowCx) -> ()) -> ())
+		& ((name: "window_start" | "host_wake" | "unload", fn: (cx: WindowCx) -> ()) -> ())
 		& ((name: "unload", fn: (cx: EffectCx) -> ()) -> ())
 		& ((name: "process_exit", fn: (ev: ProcessExitEvent, cx: WindowCx) -> ()) -> ())
 		& ((name: "process_exit", fn: (ev: ProcessExitEvent, cx: EffectCx) -> ()) -> ())

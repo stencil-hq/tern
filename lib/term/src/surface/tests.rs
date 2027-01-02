@@ -3161,12 +3161,17 @@ fn a_surface_is_a_chat_by_its_open_or_by_omps_role_and_stays_one_across_a_snapsh
 fn an_adopted_surface_is_a_chat_as_its_new_open_says() {
 	let mut s = screen(80, 24, 100, 1 << 20);
 	s.feed(&msg("o", &json!({"id": "s1", "chat": true})));
+	let original = s.surfaces().live().unwrap().listener_key();
 	s.feed(&msg("x", &json!({"id": "s1", "keep": true})));
 	s.feed(&msg("o", &json!({"id": "s1", "adopt": true})));
 	assert!(!s.surfaces().live().expect("adopted").chat());
 	s.feed(&msg("x", &json!({"id": "s1", "keep": true})));
 	s.feed(&msg("o", &json!({"id": "s1", "adopt": true, "chat": true})));
 	assert!(s.surfaces().live().expect("adopted").chat());
+	let listener = s.surfaces().live().unwrap().listener_key();
+	assert_ne!(listener, original);
+	let copy = Screen::restore(&s.save(), Config::default()).expect("restores");
+	assert_eq!(copy.surfaces().live().unwrap().listener_key(), listener);
 }
 
 #[test]

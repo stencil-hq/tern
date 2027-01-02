@@ -94,57 +94,61 @@ struct Registry {
 	/// takes one: a window's key leaves with it ([`Registry::closed`]), for
 	/// the next new window to take again (the daemon still gives that one
 	/// another key while it keeps sessions under it).
-	keys:       BTreeSet<String>,
+	keys:         BTreeSet<String>,
 	/// The open windows' slots and wakes.
-	open:       Vec<(u64, stencil_thread::Wake)>,
+	open:         Vec<(u64, stencil_thread::Wake)>,
+	/// Without a daemon, coalesce plugin invalidations for sibling windows
+	/// in this process (the same scope as notification suppression).
+	#[cfg(desktop)]
+	plugin_wakes: BTreeMap<u64, BTreeSet<String>>,
 	/// Each window's nonzero count of panes with unread agent activity.
 	#[cfg(any(target_os = "macos", test))]
-	unread:     BTreeMap<u64, usize>,
+	unread:       BTreeMap<u64, usize>,
 	/// The count last sent to the process-wide Dock tile; zero clears it.
 	#[cfg(any(target_os = "macos", test))]
-	badged:     usize,
+	badged:       usize,
 	/// The persistent session key of each live slot.
-	open_keys:  BTreeMap<u64, String>,
+	open_keys:    BTreeMap<u64, String>,
 	/// The last slot given.
-	next:       u64,
+	next:         u64,
 	/// A quit whose windows are still being asked ([`quit`]).
-	review:     Option<quit::Review>,
+	review:       Option<quit::Review>,
 	/// The system asked to quit and has not heard that Tern stays.
-	waits:      bool,
+	waits:        bool,
 	/// A quit under way: every window agreed, or it asks nobody (an
 	/// update's restart).
-	quitting:   Option<Quitting>,
+	quitting:     Option<Quitting>,
 	/// The settings every window follows, as the window that last changed
 	/// one has them ([`sync_global`]).
-	global:     Common,
+	global:       Common,
 	/// The global hotkeys the process registers (from [`Registry::global`]).
-	hotkeys:    Hotkeys,
+	hotkeys:      Hotkeys,
 	/// The window with focus.
-	focused:    Option<u64>,
+	focused:      Option<u64>,
 	/// The window other than the quick terminal that had the focus last:
 	/// panes the quick terminal hands over open there.
-	main:       Option<u64>,
+	main:         Option<u64>,
 	/// The quick terminal.
-	quick:      Quick,
+	quick:        Quick,
 	/// Panes on their way to another window ([`hand_over`], [`move_to`]),
 	/// each with the slot of the window to open them.
-	handoffs:   Vec<(u64, Handoff)>,
+	handoffs:     Vec<(u64, Handoff)>,
 	/// Panes on their way to a new window still opening, by its key: they
 	/// go to its slot once it registers ([`attach`]).
-	arriving:   Vec<(String, Handoff)>,
+	arriving:     Vec<(String, Handoff)>,
 	/// Each open window's title, as it last set it ([`sync`]): what Move
 	/// pane to window… lists.
-	titles:     BTreeMap<u64, String>,
+	titles:       BTreeMap<u64, String>,
 	/// New windows opened to take panes moved to them ([`move_to`]): the
 	/// tab each opened with gives way to those panes.
-	opened_for: BTreeSet<u64>,
+	opened_for:   BTreeSet<u64>,
 	/// The window that carries the updater and the
 	/// tool managers, once one does ([`Registry::inherits`]).
-	carrier:    Option<u64>,
+	carrier:      Option<u64>,
 	/// What the carrier left under way as it closed, for the window that
 	/// takes over ([`leave_pending`]).
 	#[cfg(desktop)]
-	pending:    Pending,
+	pending:      Pending,
 }
 
 /// What the window carrying the updater and the tool managers still did
@@ -428,6 +432,8 @@ impl Registry {
 	/// free again unless another open window shows it.
 	fn closed(&mut self, slot: u64) {
 		self.open.retain(|(open, _)| *open != slot);
+		#[cfg(desktop)]
+		self.plugin_wakes.remove(&slot);
 		self.titles.remove(&slot);
 		self.opened_for.remove(&slot);
 		if let Some(key) = self.open_keys.remove(&slot)
@@ -790,6 +796,44 @@ pub fn wake_all() {
 		REGISTRY.with_borrow(|r| r.open.iter().map(|(_, wake)| wake.clone()).collect());
 	for wake in wakes {
 		wake.wake();
+	}
+}
+
+/// Local host halves share plugin storage even when the session daemon
+/// stops. Wake their peers just as the daemon would, without forwarding data.
+#[cfg(desktop)]
+pub(super) fn wake_plugin_peers(app: &Tern, plugin: &str) {
+	let Some(me) = slot_of(app) else { return };
+	let wakes = REGISTRY.with_borrow_mut(|r| {
+		let mut wakes = Vec::new();
+		for (slot, wake) in &r.open {
+			if *slot != me {
+				let pending = r.plugin_wakes.entry(*slot).or_default();
+				if pending.is_empty() {
+					wakes.push(wake.clone());
+				}
+				pending.insert(plugin.to_owned());
+			}
+		}
+		wakes
+	});
+	for wake in wakes {
+		wake.wake();
+	}
+}
+
+/// Consume invalidations outside the registry borrow: a handler can itself
+/// ask about other windows.
+#[cfg(desktop)]
+pub(crate) fn hear_plugin_peers(app: &mut Tern) {
+	let Some(slot) = slot_of(app) else { return };
+	let Some(pending) = REGISTRY.with_borrow_mut(|r| r.plugin_wakes.remove(&slot)) else {
+		return;
+	};
+	if !app.session.attached() {
+		for plugin in pending {
+			crate::plugins::host_wake(app, &plugin);
+		}
 	}
 }
 
@@ -1316,6 +1360,8 @@ fn lowest_free(taken: &BTreeSet<String>) -> String {
 ///
 /// Titles the window after its session.
 pub fn sync(app: &mut Tern, host: &mut Host) {
+	#[cfg(desktop)]
+	hear_plugin_peers(app);
 	#[cfg(any(target_os = "macos", target_os = "linux", windows))]
 	{
 		// The first window registers before its welcome now. A launch may

@@ -3463,7 +3463,7 @@ impl Session {
 				Update::LensView { pane, block, view } => {
 					self.hear_lens_view(tag(pane), block, view);
 				},
-				Update::Effects(json) => self.hear_effects(&json),
+				Update::Effects(json) => self.hear_effects(host, &json),
 				Update::Widgets(json) => self.hear_widgets(host, &json),
 				// A pane whose screen has not come yet takes it with its
 				// screen.

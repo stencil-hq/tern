@@ -242,6 +242,29 @@ impl Store {
 pub(super) fn install(lua: &Lua, tern: &Table, state: &Rc<State>) -> mlua::Result<()> {
 	let kv = lua.create_table()?;
 	let store = Store::for_path(state.data.join("kv.json"));
+	if matches!(state.context, Context::Host) {
+		let st = Rc::clone(state);
+		// kv.json itself is replaced by each set. Hold a stable sibling
+		// for the duration of the synchronous callback, even across sets.
+		// A mutable callback rejects recursive entry before taking the lock.
+		kv.set(
+			"locked",
+			lua.create_function_mut(move |_, f: mlua::Function| {
+				fs::create_dir_all(&st.data).map_err(mlua::Error::external)?;
+				let file = fs::File::options()
+					.create(true)
+					.truncate(false)
+					.read(true)
+					.write(true)
+					.open(st.data.join("kv.lock"))
+					.map_err(mlua::Error::external)?;
+				file.lock().map_err(mlua::Error::external)?;
+				// Same-size updates may share a filesystem timestamp.
+				*st.kv.borrow_mut() = Cache::default();
+				f.call::<Value>(())
+			})?,
+		)?;
+	}
 	let st = Rc::clone(state);
 	let shared = Arc::clone(&store);
 	kv.set(

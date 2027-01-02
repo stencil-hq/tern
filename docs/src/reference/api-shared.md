@@ -360,6 +360,7 @@ still apply. Ordinary plugin globals and budgets are unchanged.
 ```lua
 tern.kv.get: (key: string) -> any
 tern.kv.set: (key: string, value: any) -> ()
+tern.kv.locked: <T>(fn: () -> T) -> T -- host only
 ```
 
 A persistent map of JSON values in `<data>/kv.json`. It is a plain file:
@@ -383,6 +384,12 @@ keeps the map in memory and reads `kv.json` again when its modification
 time or length changed, so `get` sees other VMs' writes and `set` changes
 the current map instead of writing back a stale copy. Simultaneous sets
 from two VMs race; the last rename wins.
+
+Host halves can use `locked(fn)` to serialize a read and its edits with
+other `locked` callbacks for the same plugin, even across processes.
+Keep the callback short and synchronous. It returns one value; it cannot
+nest or await. Already completed writes are not rolled back on error.
+Ordinary `set` calls outside the lock don't participate.
 
 The window half never waits long for the disk: `get` answers from the last read
 when looking at the file takes over 50 ms, and raises `timed out` when the
@@ -504,7 +511,9 @@ status, not an await error.
 Every process also gets `TERN_PLUGIN_DATA` set to `tern.plugin.data`. In
 the window context it also gets `TERN_WINDOW_KEY` set to the window's key
 ([`cx:window_key()`](api-window.md#window-cx)), so `tern …` commands it
-runs work on that window's sessions; `opts.env` can override either.
+runs work on that window's sessions. The daemon sets `TERN_DAEMON_SOCKET`
+for host plugins' children so their commands reach that daemon even on a
+custom socket. `opts.env` can override the window key or daemon socket.
 
 On macOS and Linux a process runs with the `PATH` the user's login shell
 builds, and its program is looked up there, as a terminal's prompt finds it:
@@ -596,8 +605,7 @@ happened; `exit` comes after the last of the output.
 | `close_stdin()` | Closes its stdin after what was queued |
 | `kill(signal?)` | `"terminate"` (SIGTERM, default), `"interrupt"` (SIGINT) or `"kill"` (SIGKILL); on Windows each ends the process. No effect once it ended |
 
-A child gets the same environment as `run`'s (`TERN_PLUGIN_DATA`, and
-`TERN_WINDOW_KEY` in the window context). Its stdin stays open until
+A child gets the same environment as `run`'s. Its stdin stays open until
 `close_stdin` or the VM's end.
 
 At most 16 MiB of output waits for the callbacks (each line or chunk counts

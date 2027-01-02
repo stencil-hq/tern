@@ -13,6 +13,16 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Added
+
+#### Plugins
+
+- **Carly Supervisor**: install the example plugin to get cross-project briefings, keep a list of priorities and opt into alerts about your pull requests
+- `tern agents --summary` lists active native omp chats without returning their prompts, replies or session paths
+- Plugin authors can use `tern.kv.locked` in the host half to keep simultaneous edits from different windows from overwriting each other
+- A plugin's host can call `tern.wake_windows()` to tell its open windows to check for work without polling
+- Plugins can check `omp_target` to recognize the same live chat and pass `{queue = false}` to `try_ask` to send a prompt only if it's ready now
+
 ## 1.1.0
 
 ### Added

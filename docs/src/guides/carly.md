@@ -199,6 +199,44 @@ shows the last ten runs. `TaskInfo` includes the spec, id, creating `window`, `b
 `runs` with `at`, `outcome` (`quiet`, `said`, `failed`, `missed`, `skipped`) and
 optional `text`.
 
+## Cross-project briefings
+
+From the Tern checkout, run `tern plugin link sdk/plugins/examples/supervisor`.
+Choose **Ask Carly for a project briefing** in the palette. The briefing
+includes the state and recent chat excerpts of agents in this window's
+sessions. With `tern` on the daemon's `PATH`, the briefing also lists live
+native omp chats in other windows attached to this daemon, including chats
+on remote Tern hosts. These show their directory and state, not chat text,
+and don't accept cross-window handoffs.
+
+Ask Carly to “Prioritize shipping the billing fix”, “Show my open priorities”,
+or “Mark priority 2 complete”. Windows on this machine share up to 100 open
+priorities, each up to 1,024 bytes.
+To delegate, name the target project and the task. Handoffs are for native
+chats on this window's local Tern host. Remote Tern hosts are read-only.
+Tern also skips chats whose current command, foreground program or directory
+indicates SSH. It can't always see through a local shell (especially on
+Windows), so only delegate to chats whose destination you know and trust.
+The `handoff` export rechecks the pane and native omp chat key from `brief()`
+and declines a busy, waiting or replaced chat or a plain terminal prompt.
+If the composer isn't ready, Carly doesn't leave a pending prompt. Accepted
+means dispatched, not received: like typed input, it can wait for a waking
+daemon pane. Check the chat before resending.
+Agent questions still use **Settings › Agents › Notifications › Needs attention**.
+
+**Watch my pull requests with GitHub CLI** opts in to a read-only check
+every five minutes using the host's signed-in `gh` account. It covers the
+50 most recently updated open PRs you authored and the last 50 review
+threads on each, including unresolved discussions on outdated diffs. A new
+reviewer comment at the end of an unresolved thread, requested changes,
+conflicts and failing checks trigger a desktop alert. Checks continue while the daemon
+runs; alerts wait for a desktop window. Polling doesn't call a model.
+
+Priorities and the PR cache, including titles, are stored in the plugin's
+local plain-text `tern.kv` store. **Stop watching my pull requests** stops
+the checks and clears the cache. `tern plugin unlink supervisor` unloads the
+linked plugin. Neither command deletes priorities.
+
 ## API capabilities
 
 Installing a plugin means trusting its local code. An export receives a fresh

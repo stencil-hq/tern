@@ -650,6 +650,9 @@ pub enum Request {
 		id:   u64,
 		/// The command line.
 		line: String,
+		/// The pane the CLI runs in when it should follow that pane to a
+		/// different window without loading any pane or session data.
+		pane: Option<u64>,
 	},
 	/// A window's reply line to [`Reply::ControlCall`] `call`.
 	ControlAnswer {

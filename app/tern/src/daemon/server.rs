@@ -3429,13 +3429,16 @@ impl Daemon {
 				}
 			},
 			// CLIs in panes drive windows' controls; nothing else does.
-			Request::Control { id, line } => {
+			Request::Control { id, line, pane } => {
 				if self
 					.clients
 					.get(&from)
 					.is_some_and(|c| c.conn.kind == ClientKind::Cli)
 				{
-					let window = self.window_of(from);
+					let window = pane
+						.and_then(|pane| self.panes.get(&pane))
+						.filter(|p| p.shadow.is_none())
+						.map_or_else(|| self.window_of(from), |p| p.window.clone());
 					let to = control_window(&self.clients, &window, self.windows.focused);
 					let (to, reply) = self.hubs.relay.control(from, id, line, to);
 					self.send(to, &reply);
@@ -3778,7 +3781,13 @@ impl Daemon {
 				key.window = kept;
 			}
 			key.known = self.revision_of(&key.window);
-			self.welcome_layout(&key.window, first, kind)
+			// Current scripts request the layout with its revision through
+			// Inspect. Older clients may still rely on it in the welcome.
+			if kind == ClientKind::Cli && version >= wire::CONTROL_PANE_LEVEL {
+				None
+			} else {
+				self.welcome_layout(&key.window, first, kind)
+			}
 		};
 		// A window older than named UI entries or the larger entry limit
 		// hears those plugins failed, with the reason, rather than without

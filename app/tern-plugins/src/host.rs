@@ -20,6 +20,7 @@
 
 use std::{
 	collections::{BTreeMap, HashMap, VecDeque},
+	ffi::OsString,
 	sync::{
 		Arc,
 		atomic::{AtomicU8, AtomicU64, Ordering},
@@ -67,6 +68,8 @@ pub enum Target {
 	Pane(u64),
 	/// Every window.
 	All,
+	/// Open windows on the host's machine, never remote clients.
+	Local,
 	/// The one window, connection `conn`, whose input the handler was
 	/// handling ([`Origin`]); `pane`: the block's pane, when a block.
 	Client {
@@ -864,6 +867,8 @@ pub(crate) struct Shared {
 	pub(crate) approvals: Arc<RwLock<crate::replica::cap::Approvals>>,
 	/// Active locale, also used by workers starting after a change.
 	locale:               Arc<RwLock<Locale>>,
+	/// Defaults for every worker's child processes, including after reload.
+	process_env:          Arc<[(&'static str, OsString)]>,
 	/// Outputs not yet drained.
 	outbox:               Arc<Mutex<Vec<Out>>>,
 	/// Wakes the owner.
@@ -999,17 +1004,36 @@ impl Runtime {
 	/// ran ([`Clock::behind`], [`Clock::next_due_ms`]).
 	#[must_use]
 	pub fn load(paths: Paths, switches: Switches, wake: Wake, clock: Clock) -> Self {
-		Self::create(Some(paths), switches, wake, clock)
+		Self::create(Some(paths), switches, wake, clock, Arc::default())
+	}
+
+	/// As [`Self::load`], with the owner's environment for plugin children.
+	#[must_use]
+	pub fn load_with_env(
+		paths: Paths,
+		switches: Switches,
+		wake: Wake,
+		clock: Clock,
+		env: Arc<[(&'static str, OsString)]>,
+	) -> Self {
+		Self::create(Some(paths), switches, wake, clock, env)
 	}
 
 	/// Starts native blocks without loading or watching a plugin directory.
 	#[must_use]
 	pub fn native(wake: Wake, clock: Clock) -> Self {
-		Self::create(None, Switches::default(), wake, clock)
+		Self::create(None, Switches::default(), wake, clock, Arc::default())
 	}
 
-	fn create(paths: Option<Paths>, switches: Switches, wake: Wake, clock: Clock) -> Self {
+	fn create(
+		paths: Option<Paths>,
+		switches: Switches,
+		wake: Wake,
+		clock: Clock,
+		process_env: Arc<[(&'static str, OsString)]>,
+	) -> Self {
 		let shared = Shared {
+			process_env,
 			broker: Arc::default(),
 			approvals: Arc::default(),
 			locale: Arc::new(RwLock::new(active_locale())),

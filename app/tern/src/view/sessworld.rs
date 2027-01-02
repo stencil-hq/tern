@@ -78,6 +78,10 @@ pub enum Sess {
 	/// `tern agents` asks it of a window.
 	#[op("agents list")]
 	Agents,
+	/// Answers live native omp chats as `agents`, with only the block, host,
+	/// working directory and state of each.
+	#[op("agents summary")]
+	AgentSummary,
 	/// Answers one agent's row as `agent`.
 	/// Its `wait` facts let a control client tell old replies from new ones.
 	///
@@ -171,7 +175,7 @@ impl Sess {
 				.as_ref()
 				.clone_into(&mut s.settings.agent_command),
 			Self::NewBlocks(kind) => s.settings.new_blocks = *kind,
-			Self::Agents => return Ok(Settle::NONE),
+			Self::Agents | Self::AgentSummary => return Ok(Settle::NONE),
 			&Self::Settled(pane, ask) => {
 				return Ok(if settled(app, pane, ask) {
 					Settle::NONE
@@ -194,6 +198,7 @@ impl Sess {
 	pub fn answer(&self, app: &Tern) -> Option<serde_json::Value> {
 		match self {
 			Self::Agents => Some(serde_json::json!({ "agents": agents::rows(app) })),
+			Self::AgentSummary => Some(serde_json::json!({ "agents": agents::summary(app) })),
 			Self::Agent(agent) => {
 				let pane = agents::named(app, agent).ok()?;
 				Some(agents::wait_row(app, pane))

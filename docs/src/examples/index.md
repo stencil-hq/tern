@@ -1,6 +1,6 @@
 # Example Plugins
 
-Eight complete plugins ship in [the SDK](../index.md#the-sdk) under
+Nine complete plugins ship in [the SDK](../index.md#the-sdk) under
 [`plugins/examples/`](https://github.com/stencil-hq/tern/tree/main/sdk/plugins/examples).
 Each one solves a real problem end to end and is written against the
 current API, so it doubles as a reference for how the pieces fit together.
@@ -13,6 +13,7 @@ source.
 | --- | --- | --- | --- |
 | [Terraform Plans](terraform.md) (`terraform`) | Shows `terraform plan` and `tofu plan` as summary badges, diagnostics and resources grouped by action; a click copies an address | Host | Command lens with `match` globs, line-by-line parsing, badge tones, collapsible sections, click actions through the lens `event` cx, role-scoped manifest CSS |
 | [Review Queue](review-queue.md) (`review-queue`) | Lists the pull requests waiting for your review, polled from `gh` every two minutes | Host, window | Block with keys, events and saved state; `tern.process.run` with timeouts; `tern.timer` polling; error views; a palette command and key bind that open the block with `cx:new_block` |
+| [Carly Supervisor](../guides/carly.md#cross-project-briefings) (`supervisor`) | Briefs you on agents and priorities across projects and watches your own open PRs | Host, window | Carly exports, host messages, persistent priorities and desktop notifications |
 | [JSON Explorer](jsonx.md) (`jsonx`) | Browses JSON files as a collapsible tree and copies jq paths | Host, window | File-backed block from `files` globs and launch args; `tern.fs.read` behind a size check; list selection and scrolling; saved state; `tern.route.open` with a switch kept in `tern.kv` |
 | [Long-Running Commands](longrun.md) (`longrun`) | Toasts slow commands as they finish and keeps their history | Host, window | `command_started`/`command_finished` host hooks, toasts, a history block with a live clock, a status segment, a module shared by both halves |
 | [Directory Variables](dirvars.md) (`dirvars`) | Loads `.tern-env` files into each new shell's environment | Host | The `spawn` filter and its time limit, `cwd` hooks that hint when the files change, a parser module |

@@ -254,8 +254,8 @@ impl TryFrom<&Request> for pb::Request {
 				Kind::OpenAnswer(request::OpenAnswer { call: *call, reply: reply.clone() })
 			},
 			Request::Opens => Kind::Opens(request::Opens {}),
-			Request::Control { id, line } => {
-				Kind::Control(request::Control { id: *id, line: line.clone() })
+			Request::Control { id, line, pane } => {
+				Kind::Control(request::Control { id: *id, line: line.clone(), pane: *pane })
 			},
 			Request::ControlAnswer { call, reply } => {
 				Kind::ControlAnswer(request::ControlAnswer { call: *call, reply: reply.clone() })
@@ -557,7 +557,7 @@ impl TryFrom<pb::Request> for Request {
 			Kind::Open(m) => Self::Open { id: m.id, request: m.request },
 			Kind::OpenAnswer(m) => Self::OpenAnswer { call: m.call, reply: m.reply },
 			Kind::Opens(_) => Self::Opens,
-			Kind::Control(m) => Self::Control { id: m.id, line: m.line },
+			Kind::Control(m) => Self::Control { id: m.id, line: m.line, pane: m.pane },
 			Kind::ControlAnswer(m) => Self::ControlAnswer { call: m.call, reply: m.reply },
 			Kind::Controls(_) => Self::Controls,
 			Kind::Restart(m) => Self::Restart { id: m.id },

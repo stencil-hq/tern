@@ -209,8 +209,13 @@ impl Daemon {
 				.plugin_locale
 				.clone()
 				.unwrap_or_else(stencil_i18n::active_locale);
-			let runtime =
-				stencil_i18n::with_locale(locale, || Runtime::load(paths, switches, wake, clock));
+			// A daemon started with --socket need not have inherited its own
+			// address. Plugin children also start in a different directory.
+			let socket = std::path::absolute(&self.socket).unwrap_or_else(|_| self.socket.clone());
+			let env = Arc::from([(crate::daemon::SOCKET_ENV, socket.into_os_string())]);
+			let runtime = stencil_i18n::with_locale(locale, || {
+				Runtime::load_with_env(paths, switches, wake, clock, env)
+			});
 			// Browser VMs lease from the same providers and approvals as
 			// native windows do.
 			runtime.set_approvals(settings.plugin_grants.clone());
@@ -984,26 +989,15 @@ impl Daemon {
 	/// Sends `reply` to every welcomed window, whatever its key (not
 	/// scripts).
 	pub(super) fn tell_windows(&self, reply: &Reply) {
-		let mut frame = None;
-		for client in self.clients.values() {
-			if client.conn.ready
-				&& client.conn.kind.is_window()
-				&& let Some(frame) = frame.get_or_insert_with(|| super::framed(reply))
-			{
-				let _ = client.conn.tx.send(frame.clone());
-			}
-		}
+		self.tell_windows_where(reply, |_| true);
 	}
 
-	/// Sends `reply` to every welcomed window that sees window key `key`
-	/// (not scripts): its own, and those showing every window.
-	#[cfg(hosts)]
-	fn tell_window_key(&self, key: &str, reply: &Reply) {
+	fn tell_windows_where(&self, reply: &Reply, accepts: impl Fn(&super::Client) -> bool) {
 		let mut frame = None;
 		for client in self.clients.values() {
 			if client.conn.ready
 				&& client.conn.kind.is_window()
-				&& client.key.sees(key)
+				&& accepts(client)
 				&& let Some(frame) = frame.get_or_insert_with(|| super::framed(reply))
 			{
 				let _ = client.conn.tx.send(frame.clone());
@@ -1209,6 +1203,9 @@ impl Daemon {
 				match to {
 					Target::Pane(pane) => self.tell_pane(pane, &reply),
 					Target::All => self.tell_windows(&reply),
+					Target::Local => self.tell_windows_where(&reply, |c| {
+						c.conn.kind == super::ClientKind::Window && !c.key.closed
+					}),
 					Target::Client { pane, conn } => {
 						if self.clients.contains_key(&conn) {
 							self.send(conn, &reply);
@@ -1216,7 +1213,7 @@ impl Daemon {
 							self.tell_pane(pane, &reply);
 						}
 					},
-					Target::Window { key, .. } => self.tell_window_key(&key, &reply),
+					Target::Window { key, .. } => self.tell_windows_where(&reply, |c| c.key.sees(&key)),
 				}
 			},
 			Out::PaneWrite { pane, bytes } => {

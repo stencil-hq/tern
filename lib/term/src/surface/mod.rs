@@ -166,6 +166,8 @@ pub(crate) enum Buffer {
 pub struct Surface {
 	/// The screen-local handle.
 	pub(crate) key:            SurfaceId,
+	/// Reopens of this surface by a new listener since this screen was built.
+	pub(crate) adoptions:      u64,
 	/// The program's id.
 	pub(crate) id:             String,
 	/// Inline, full-screen, flow or a lens block.
@@ -281,6 +283,7 @@ impl Surface {
 	pub(crate) fn new(key: SurfaceId, id: &str, mode: SurfaceMode, buffer: Buffer) -> Self {
 		Self {
 			key,
+			adoptions: 0,
 			id: id.to_owned(),
 			mode,
 			closed: false,
@@ -330,6 +333,13 @@ impl Surface {
 	#[must_use]
 	pub const fn key(&self) -> SurfaceId {
 		self.key
+	}
+
+	/// The current opening of this surface within its screen. An adoption
+	/// preserves the anchor key and document but replaces the input recipient.
+	#[must_use]
+	pub const fn listener_key(&self) -> (SurfaceId, u64) {
+		(self.key, self.adoptions)
 	}
 
 	/// The program's id (`sf` of its frames).

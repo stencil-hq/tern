@@ -6,7 +6,8 @@
 //! transcript. So every verb asks the window, with the `agents` world
 //! commands (`crate::view::sessworld`) over the control relay
 //! ([`Script::control`]), and reads the fields of the reply line. The rows
-//! are `cx.agents:list()`'s, with the window's key added as `window`.
+//! are `cx.agents:list()`'s, with the window's key added as `window`, except
+//! for `--summary`, which asks the window for only live omp chat metadata.
 
 use std::{
 	fmt::{self, Write as _},
@@ -67,6 +68,16 @@ fn keyed(script: &Script, mut row: Value) -> Value {
 pub fn list(script: &Script) -> io::Result<Vec<Value>> {
 	let rows = object_rows(ask(script, "agents list", READ_TIMEOUT)?, "agents")?;
 	Ok(rows.into_iter().map(|row| keyed(script, row)).collect())
+}
+
+/// Only live native omp chat metadata. Never fall back to `agents list`:
+/// that would bring conversation text across the relay.
+///
+/// # Errors
+/// When the window cannot answer, including older windows without summaries.
+pub fn summary(client: &super::client::Client, pane: Option<u64>) -> io::Result<Vec<Value>> {
+	let reply = client.control_from("agents summary", Some(READ_TIMEOUT), pane)?;
+	object_rows(super::script::answered(&reply)?, "agents")
 }
 
 /// The agents of every window on `script`'s machine, window by window.
@@ -253,6 +264,22 @@ pub fn text(rows: &[Value], windows: bool) -> String {
 			row["state"].as_str().unwrap_or_default(),
 			row["model"].as_str().unwrap_or("-"),
 			row["title"].as_str().unwrap_or_default(),
+		);
+	}
+	out
+}
+
+/// The four fields of each live chat, without a model, title or message.
+pub fn summary_text(rows: &[Value]) -> String {
+	let mut out = String::new();
+	for row in rows {
+		let _ = writeln!(
+			out,
+			"{}\t{}\t{}\t{}",
+			row["pane"],
+			row["state"].as_str().unwrap_or_default(),
+			row["host"],
+			row["cwd"].as_str().unwrap_or_default(),
 		);
 	}
 	out

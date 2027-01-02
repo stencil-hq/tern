@@ -109,6 +109,7 @@ command nor the new-block kind is exposed directly in `tern ctl state`.
 | Command | Does |
 | --- | --- |
 | `agents list` | Answers the window's agents as `agents`: the rows `cx.agents:list()` gives a plugin, whatever their session. |
+| `agents summary` | Answers only live native omp chats as `agents`, with just `pane`, `state`, `host` and `cwd`. |
 | `agents get <agent>` | Answers one agent's row as `agent`, along with `wait` facts about its queued prompt and last reply. |
 | `agents settled <pane> <ask>` | Answers as `settled` whether no question in the block waits for an answer: `false` while one does, `null` when its host is out of reach. `ask` is a number you use once. |
 | `agents transcript <agent> [<last>]` | Answers the last messages of the agent's conversation as `messages`: 50 unless a count is given, at most 1000. |
@@ -127,6 +128,13 @@ $ tern ctl agents list
 A scenario run by `tern shot` can run them, but shows their answer nowhere:
 they are for control clients. `tern agents` asks them of a window and prints
 the answer as text or JSON.
+
+`tern agents --summary --json` asks one window for live native omp chats
+without sending messages, titles, commands or session files through the daemon.
+Use `--window KEY` to choose the window (default: `$TERN_WINDOW_KEY`, or
+the first window). Without `--json`, each line gives the block, state, host
+and working directory, separated by tabs. `tern inspect --windows --json`
+lists just the keys of local windows that accept control commands.
 
 `tern agents --all-windows` asks local windows that accept control commands,
 not browser tabs. Listing and transcript reads give each window 10 seconds to

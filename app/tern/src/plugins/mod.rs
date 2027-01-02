@@ -237,9 +237,10 @@ pub(crate) use window::carly::install_tasks as install_carly_tasks;
 pub use window::run_builtin;
 #[cfg(native)]
 pub use window::{
-	MenuEntry, Window, editor_hover, files_button, focused_block, git_entry, load, locale_changed,
-	notification_action, override_command, palette_commands, poll, reload, reload_one,
-	reviews_rendered, route_link, route_open, run_action, set_wake, settings_rendered, window_start,
+	MenuEntry, Window, editor_hover, files_button, focused_block, git_entry, host_wake, load,
+	locale_changed, notification_action, override_command, palette_commands, poll, reload,
+	reload_one, reviews_rendered, route_link, route_open, run_action, set_wake, settings_rendered,
+	window_start,
 };
 #[cfg(all(test, native))]
 pub(crate) use window::{load_entry, plugin_strings, watches_reviews};

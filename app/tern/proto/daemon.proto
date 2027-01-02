@@ -717,6 +717,8 @@ message Request {
     uint64 id = 1;
     // The command line.
     string line = 2;
+    // Follow the calling pane to its current window (level 115).
+    optional uint64 pane = 3;
   }
   // A window's reply line to `Reply.ControlCall`.
   message ControlAnswer {
@@ -1400,6 +1402,7 @@ message Reply {
     // First id of the window's block.
     uint64 ids = 1;
     // The saved structure (JSON) of the window's key, if any.
+    // CLI clients at level 115 and up request it through Inspect instead.
     optional string layout = 2;
     // How many snapshots follow.
     uint32 panes = 3;

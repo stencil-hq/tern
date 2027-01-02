@@ -84,6 +84,11 @@ modification time or length differs), so a `get` sees what any half last
 set, and a `set` updates the current file rather than writing back a stale
 copy. Two VMs setting at the same moment still race: the later rename wins.
 
+For shared counters or queues, route all edits to the host half and wrap
+each read and its write in `tern.kv.locked(function() ... end)`. This
+serializes those callbacks even when different windows run their own
+hosts without a daemon. See [Storage](../reference/api-shared.md#storage).
+
 In the window half, workers read and write the file so a slow disk never
 freezes the window. A `get` normally sees the file as it is; when looking at it
 takes over 50 ms, it answers from the last read instead, and later calls catch

@@ -236,7 +236,14 @@ const COMMANDS: &[Cmd] = &[
 		..cmd("review", "open a branch review against a base in a new tab")
 	},
 	Cmd { flags: SCRIPT, ..cmd("ls", "sessions, tabs and blocks") },
-	Cmd { flags: SCRIPT, ..cmd("inspect", "sessions, every pane and every client") },
+	Cmd {
+		flags: &[
+			JSON,
+			WINDOW,
+			flag("--windows", "only local window keys accepting control commands"),
+		],
+		..cmd("inspect", "sessions, every pane and every client")
+	},
 	Cmd {
 		flags: SCRIPT,
 		verbs: &[
@@ -442,7 +449,10 @@ const COMMANDS: &[Cmd] = &[
 	Cmd { flags: SCRIPT, args: &[Arg::Block], ..cmd("process", "a block's processes") },
 	Cmd {
 		flags: SCRIPT,
-		local: &[flag("--all-windows", "the agents of every window")],
+		local: &[
+			flag("--all-windows", "the agents of every window"),
+			flag("--summary", "only live native omp chats, without messages"),
+		],
 		verbs: &[
 			Cmd {
 				flags: &[valued("--last", "how many messages", Arg::Text)],
@@ -1280,7 +1290,7 @@ mod tests {
 				.map(|item| item.word)
 				.collect::<Vec<_>>()
 		};
-		assert_eq!(candidates("agents --"), ["--json", "--window", "--all-windows"]);
+		assert_eq!(candidates("agents --"), ["--json", "--window", "--all-windows", "--summary"]);
 		assert_eq!(candidates("agents transcript 7 --"), ["--json", "--window", "--last"]);
 		assert_eq!(candidates("agents wait 7 --"), ["--json", "--window", "--until", "--timeout"]);
 	}

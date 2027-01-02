@@ -299,6 +299,7 @@ ends that happened meanwhile (at most 64 per plugin). The payload:
 | Event | Handler | Payload |
 | --- | --- | --- |
 | `window_start` | `(cx)` | none |
+| `host_wake` | `(cx)` | none |
 | `focus` | `(ev, cx)` | `{pane: number, tab: number}` |
 | `pane_created` | `(ev, cx)` | `{pane: number}` |
 | `pane_closed` | `(ev, cx)` | `{pane: number}` |
@@ -340,6 +341,13 @@ setup that must see the tabs it adds to. A reload doesn't run it again for
 plugins that already ran it in this window; a plugin installed or enabled
 since does get it. It receives only `cx`. See
 [Layout and Workspaces](../guides/layout.md#a-workspace-at-launch).
+
+### `host_wake`
+
+This plugin's host half on the same machine called
+[`tern.wake_windows()`](api-host.md#ternwake_windows). The signal reaches
+only currently attached windows running this plugin. It has no payload,
+acknowledgment or replay; ask the host for current state in the handler.
 
 ### `focus`
 

@@ -324,7 +324,7 @@ pub struct Welcome {
 	/// The first id of the window's block (ids from here on are its own).
 	pub ids:      u64,
 	/// The structure the last window of this window's key published
-	/// (JSON), if any.
+	/// (JSON), if any. Scripts ask [`Client::inspect`] for it instead.
 	pub layout:   Option<String>,
 	/// Who the daemon takes this window for (`tern whoami` in its panes).
 	pub identity: Identity,
@@ -2576,8 +2576,22 @@ impl Client {
 	/// When the daemon predates control lines, refuses this one, does not
 	/// answer in time, or the connection drops.
 	pub fn control(&self, line: &str, timeout: Option<Duration>) -> io::Result<String> {
-		self.require_control_level(wire::CONTROL_LEVEL)?;
-		match self.ask(|id| Request::Control { id, line: line.to_owned() }, timeout)? {
+		self.control_from(line, timeout, None)
+	}
+
+	/// Like [`Self::control`], following the caller's pane when given.
+	pub(super) fn control_from(
+		&self,
+		line: &str,
+		timeout: Option<Duration>,
+		pane: Option<u64>,
+	) -> io::Result<String> {
+		self.require_control_level(if pane.is_some() {
+			wire::CONTROL_PANE_LEVEL
+		} else {
+			wire::CONTROL_LEVEL
+		})?;
+		match self.ask(|id| Request::Control { id, line: line.to_owned(), pane }, timeout)? {
 			Reply::Control { reply, .. } => Ok(reply),
 			_ => Err(unexpected()),
 		}

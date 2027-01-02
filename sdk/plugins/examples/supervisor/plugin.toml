@@ -1,0 +1,8 @@
+schema = 1
+id = "supervisor"
+name = "Carly Supervisor"
+version = "1.0.0"
+description = "Brief Carly on work across projects, keep priorities and watch your pull requests."
+icon = "puzzle"
+host = "host.luau"
+window = "window.luau"

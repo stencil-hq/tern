@@ -294,7 +294,7 @@ pub struct StartTab {
 }
 
 /// A host across frames, even if its slot is filled again before the next one.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct HostRef {
 	id:         HostId,
 	generation: u64,

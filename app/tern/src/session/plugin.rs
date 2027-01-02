@@ -583,12 +583,15 @@ impl Session {
 
 	/// Effects host plugins asked of the window (JSON list), for
 	/// [`Self::take_plugin_effects`].
-	pub(super) fn hear_effects(&mut self, json: &str) {
+	pub(super) fn hear_effects(&mut self, host: HostId, json: &str) {
 		match serde_json::from_str::<Vec<Effect>>(json) {
-			Ok(effects) => self
-				.out
-				.plugin_effects
-				.extend(effects.into_iter().map(|e| (None, e))),
+			Ok(effects) => self.out.plugin_effects.extend(
+				effects
+					.into_iter()
+					// A remote daemon can't trigger handlers of a local plugin.
+					.filter(|e| host == hosts::LOCAL || !matches!(e, Effect::Wake(_)))
+					.map(|e| (None, e)),
+			),
 			Err(error) => tracing::warn!(error = %error, "cannot decode plugin effects"),
 		}
 	}
@@ -1321,7 +1324,7 @@ impl Session {
 				let pane = match to {
 					Target::Pane(pane) => Some(pane),
 					Target::Client { pane, .. } | Target::Window { pane, .. } => pane,
-					Target::All => None,
+					Target::All | Target::Local => None,
 				};
 				self
 					.out
@@ -1415,6 +1418,21 @@ mod tests {
 
 	use super::{Session, VIEW_WAIT};
 	use crate::{profile, settings::Settings};
+
+	#[test]
+	fn remote_effects_cannot_wake_local_plugins() {
+		use tern_plugins::effect::Effect;
+
+		let mut session = Session::new(Settings::default(), std::env::temp_dir(), true);
+		let effects = r#"[{"wake":"probe"},{"copy":"text"}]"#;
+		session.hear_effects(super::hosts::LOCAL + 1, effects);
+		assert_eq!(session.out.take_plugin_effects(), [(None, Effect::Copy("text".into()))]);
+		session.hear_effects(super::hosts::LOCAL, effects);
+		assert_eq!(session.out.take_plugin_effects(), [
+			(None, Effect::Wake("probe".into())),
+			(None, Effect::Copy("text".into()))
+		]);
+	}
 
 	#[cfg(target_os = "linux")]
 	#[test]

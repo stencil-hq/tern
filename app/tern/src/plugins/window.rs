@@ -80,8 +80,9 @@ const CALL: Duration = Context::Window.budget();
 /// Most inputs a formatter's cache keeps before it starts over.
 const CACHE_MAX: usize = 256;
 /// The `tern.on` names the window context knows.
-const EVENTS: [&str; 32] = [
+const EVENTS: [&str; 33] = [
 	"window_start",
+	"host_wake",
 	"locale",
 	"canvas_action",
 	"canvas_resized",
@@ -2887,6 +2888,18 @@ pub(super) fn annotation(
 			if taken == Some(true) {
 				break;
 			}
+		}
+	});
+}
+
+/// This plugin's local host half signaled its windows (`tern.wake_windows`).
+pub fn host_wake(app: &mut Tern, plugin: &str) {
+	with(app, true, |w, app| {
+		let Some(p) = w.registry.plugins.iter().find(|p| p.vm.id() == plugin) else {
+			return;
+		};
+		for func in &handlers(p, "host_wake") {
+			invoke(p, app, "host_wake", CALL, func, |_| Ok(MultiValue::new()), |_| Ok(()));
 		}
 	});
 }
