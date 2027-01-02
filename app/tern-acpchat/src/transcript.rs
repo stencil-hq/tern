@@ -493,6 +493,11 @@ impl Folds {
 			.or_else(|| self.expanded.then_some(false))
 	}
 
+	/// Whether Expand all is currently active.
+	pub const fn expanded(&self) -> bool {
+		self.expanded
+	}
+
 	fn expand_all(&mut self) -> bool {
 		self.expanded = !self.expanded;
 		self.overrides.clear();
@@ -504,61 +509,67 @@ impl Folds {
 #[derive(Debug, Default)]
 pub struct Transcript {
 	/// The entries, in order.
-	items:         Vec<Item>,
+	items:          Vec<Item>,
 	/// The next entry id.
-	next:          u64,
+	next:           u64,
 	/// The prefix the first edited prompt must bring to a fresh session.
-	rewind_prefix: usize,
+	rewind_prefix:  usize,
 	/// The records such a prompt brought to this session, as its replay told:
 	/// their conversation is on no entry.
-	prior:         String,
+	prior:          String,
 	/// The open session's first entry. Those before it were kept from one it
 	/// replaced: it doesn't hold their messages, and may use their ids again
 	/// (Antigravity's count its steps).
-	session_start: usize,
+	session_start:  usize,
 	/// The streaming turn's index.
-	live:          Option<usize>,
+	live:           Option<usize>,
 	/// The live turn's earlier segments (entry indices, oldest first): each
 	/// steer closes the live segment and opens the next after its user card.
-	segments:      Vec<usize>,
+	segments:       Vec<usize>,
 	/// The live submission's user entry (its index): where it starts.
-	submission:    Option<usize>,
+	submission:     Option<usize>,
 	/// Where each tool call is.
-	tools:         HashMap<String, Loc>,
+	tools:          HashMap<String, Loc>,
+	/// Client terminal id -> tool call ids referencing that terminal, for O(1)
+	/// [`Self::terminal_changed`] invalidation.
+	terminals:      HashMap<String, Vec<String>>,
+	/// Reverse index: tool call id -> terminal ids it currently references, so
+	/// rebinding or retracting removes stale `terminals` edges in O(1).
+	tool_terminals: HashMap<String, Vec<String>>,
 	/// Running shell calls in display order. Never populated by history replay.
-	jobs:          Vec<String>,
+	jobs:           Vec<String>,
 	/// Threads (Codex collab threads, subagent sessions) → the call their
 	/// updates land under.
-	threads:       HashMap<String, String>,
+	threads:        HashMap<String, String>,
 	/// Where each compaction is, by `compactionId`.
-	compactions:   HashMap<String, Loc>,
+	compactions:    HashMap<String, Loc>,
 	/// Where each plan document is, by `planId`.
-	plans:         HashMap<String, Loc>,
+	plans:          HashMap<String, Loc>,
 	/// Inter-session messages, by (the session they were seen on, empty for
 	/// the open one; `messageId`).
-	relays:        HashMap<(String, String), Relay>,
+	relays:         HashMap<(String, String), Relay>,
 	/// The text of messages streamed before the `session_message` that
 	/// places them, keyed as `relays`.
-	unplaced:      HashMap<(String, String), String>,
+	unplaced:       HashMap<(String, String), String>,
 	/// The subagents spawned, in spawn order.
-	agents:        Vec<Agent>,
+	agents:         Vec<Agent>,
 	/// Fold choices in the main conversation.
-	pub folds:     Folds,
+	pub folds:      Folds,
 	/// The session's cost when the live turn started.
-	cost_at_start: Option<f64>,
+	cost_at_start:  Option<f64>,
 	/// The live turn is agent-initiated ([`Transcript::agent_turn`]).
-	agent_live:    bool,
+	agent_live:     bool,
 	/// The last Codex error notice (`_meta.codex.error`), to drop repeats.
-	codex_error:   Option<String>,
+	codex_error:    Option<String>,
 	/// Codex said the thread closed (noticed once).
-	codex_closed:  bool,
+	codex_closed:   bool,
 	/// Codex said the thread was archived (noticed once).
-	codex_archive: bool,
+	codex_archive:  bool,
 	/// Session-level state the updates carry.
-	pub session:   Session,
+	pub session:    Session,
 	/// The pictures this Antigravity subagent's calls looked at, by call, until
 	/// its transcript opens ([`Transcript::show_pictures`]).
-	pub pictures:  Vec<(String, PathBuf)>,
+	pub pictures:   Vec<(String, PathBuf)>,
 }
 
 impl Transcript {
@@ -710,6 +721,13 @@ impl Transcript {
 		self.segments.clear();
 		self.submission = None;
 		self.tools.retain(|_, loc| loc.entry < keep);
+		self
+			.tool_terminals
+			.retain(|id, _| self.tools.contains_key(id));
+		self.terminals.retain(|_, calls| {
+			calls.retain(|id| self.tools.contains_key(id));
+			!calls.is_empty()
+		});
 		self.jobs.clear();
 		self.threads.clear();
 		self.compactions.retain(|_, loc| loc.entry < keep);
@@ -943,6 +961,11 @@ impl Transcript {
 		self.compactions.retain(|_, loc| kept(loc.entry));
 		self.plans.retain(|_, loc| kept(loc.entry));
 		let tools = &self.tools;
+		self.tool_terminals.retain(|id, _| tools.contains_key(id));
+		self.terminals.retain(|_, calls| {
+			calls.retain(|id| tools.contains_key(id));
+			!calls.is_empty()
+		});
 		self.threads.retain(|_, parent| tools.contains_key(parent));
 		self.agents.retain(|agent| tools.contains_key(&agent.call));
 		self.jobs.retain(|id| tools.contains_key(id));
@@ -1355,13 +1378,18 @@ impl Transcript {
 				.chain(turn.nested.iter_mut());
 			let mut changed = false;
 			for tool in tools.filter(|tool| calls.contains(&tool.id)) {
+				let mut tool_changed = false;
 				if let Some(term) = tool.term.as_mut().filter(|term| !term.ended) {
 					term.ended = true;
-					changed = true;
+					tool_changed = true;
 				}
 				if !tool.status.settled() {
 					tool.status = ToolStatus::Cancelled;
 					tool.took = Some(now.saturating_sub(tool.started));
+					tool_changed = true;
+				}
+				if tool_changed {
+					tool.rev += 1;
 					changed = true;
 				}
 			}
@@ -1392,48 +1420,78 @@ impl Transcript {
 		}
 	}
 
-	/// A terminal's output or exit changed: the entries showing it rebuild.
-	pub fn terminal_changed(&mut self, terminal: &str) {
-		for item in &mut self.items {
-			let Entry::Turn(turn) = &item.entry else {
-				continue;
-			};
-			let shows = turn
-				.blocks
-				.iter()
-				.filter_map(|b| match b {
-					Block::Tool(tool) => Some(&**tool),
-					_ => None,
-				})
-				.chain(&turn.nested)
-				.any(|tool| tool.terminals().any(|t| t == terminal));
-			if shows {
-				item.rev += 1;
+	/// Synchronizes the terminal ids currently referenced by `call_id`,
+	/// removing stale edges when a tool replaces or drops its terminal so
+	/// [`Self::terminal_changed`] resolves in O(1) without stale invalidations.
+	pub(super) fn index_tool_terminals(&mut self, call_id: &str, terminals: Vec<String>) {
+		if let Some(prev) = self.tool_terminals.remove(call_id) {
+			for old_term in prev {
+				if let Some(calls) = self.terminals.get_mut(&old_term) {
+					calls.retain(|c| c != call_id);
+					if calls.is_empty() {
+						self.terminals.remove(&old_term);
+					}
+				}
 			}
+		}
+		let mut unique = Vec::new();
+		for term_id in terminals {
+			if !unique.iter().any(|t| t == &term_id) {
+				let entry = self.terminals.entry(term_id.clone()).or_default();
+				if !entry.iter().any(|c| c == call_id) {
+					entry.push(call_id.to_owned());
+				}
+				unique.push(term_id);
+			}
+		}
+		if !unique.is_empty() {
+			self.tool_terminals.insert(call_id.to_owned(), unique);
+		}
+	}
+
+	/// A terminal's output or exit changed: the calls and entries showing it
+	/// rebuild.
+	pub fn terminal_changed(&mut self, terminal: &str) {
+		let Some(calls) = self.terminals.get(terminal).cloned() else {
+			return;
+		};
+		for call_id in calls {
+			let _ = self.with_tool(&call_id, |_| {});
 		}
 	}
 
 	/// The user folded (`collapsed`) or unfolded the tool node `key`.
 	pub fn toggle(&mut self, key: &str, collapsed: bool) {
 		self.folds.overrides.insert(key.to_owned(), collapsed);
-		let call = key
+		let non_tool = key
 			.strip_suffix("/compaction")
 			.and_then(|id| self.compactions.get(id))
-			.or_else(|| key.strip_suffix("/plan").and_then(|id| self.plans.get(id)))
-			.or_else(|| self.tools.get(key))
-			.or_else(|| {
-				// A node inside a call's (`<toolCallId>/agent`,
-				// `<toolCallId>/<thread>`).
-				key.split_once('/').and_then(|(id, _)| self.tools.get(id))
-			});
-		let index = call.map(|loc| loc.entry).or_else(|| {
-			key.strip_prefix("plan-")
-				.or_else(|| Some(key.strip_prefix("news-")?.split_once('/')?.0))
-				.and_then(|i| i.parse::<u64>().ok())
-				.and_then(|id| self.items.iter().position(|item| item.id == id))
-		});
-		if let Some(item) = index.and_then(|i| self.items.get_mut(i)) {
+			.or_else(|| key.strip_suffix("/plan").and_then(|id| self.plans.get(id)));
+		if let Some(item) = non_tool.and_then(|loc| self.items.get_mut(loc.entry)) {
 			item.rev += 1;
+			return;
+		}
+		if let Some(index) = key
+			.strip_prefix("plan-")
+			.or_else(|| Some(key.strip_prefix("news-")?.split_once('/')?.0))
+			.and_then(|i| i.parse::<u64>().ok())
+			.and_then(|id| self.items.iter().position(|item| item.id == id))
+		{
+			self.items[index].rev += 1;
+			return;
+		}
+		let tool_id = self
+			.tools
+			.contains_key(key)
+			.then_some(key)
+			.or_else(|| {
+				key.split_once('/')
+					.map(|(id, _)| id)
+					.filter(|id| self.tools.contains_key(*id))
+			})
+			.map(str::to_owned);
+		if let Some(id) = tool_id {
+			let _ = self.with_tool(&id, |_| {});
 		}
 	}
 
@@ -2118,6 +2176,7 @@ const fn finish_call(tool: &mut Tool, status: ToolStatus, now: u64) {
 	if status.settled() && tool.took.is_none() {
 		tool.took = Some(now.saturating_sub(tool.started));
 	}
+	tool.rev += 1;
 }
 
 /// Tool content without the items meant for the model only.
@@ -2148,38 +2207,68 @@ const DRAWN_SVG_MAX: usize = 256 << 10;
 fn upload(
 	content: &[acp::ToolCallContent],
 	mut read: Option<&Path>,
+	prev: &[(usize, crate::model::ImageSource, String)],
 	blob: &mut dyn FnMut(Vec<u8>, &str) -> Option<String>,
-) -> Vec<(usize, String)> {
-	content
-		.iter()
-		.enumerate()
-		.filter_map(|(i, c)| {
-			let acp::ToolCallContent::Content(c) = c else {
-				return None;
-			};
-			let id = match &c.content {
-				acp::ContentBlock::Text(text) if text.text.starts_with(LOOKED_AT_IMAGE) => read
-					.take()
-					.and_then(drawn_image)
-					.and_then(|(bytes, mime)| blob(bytes, mime)),
-				acp::ContentBlock::Image(image) => read
-					.take()
-					.and_then(drawn_image)
-					.and_then(|(bytes, mime)| blob(bytes, mime))
-					.or_else(|| {
+) -> (Vec<(usize, String)>, Vec<(usize, crate::model::ImageSource, String)>) {
+	use crate::model::ImageSource;
+	let cached = |index: usize, source: &ImageSource| -> Option<String> {
+		prev
+			.iter()
+			.find(|(idx, src, _)| *idx == index && src == source)
+			.map(|(_, _, id)| id.clone())
+	};
+	let mut images = Vec::new();
+	let mut next_cache = Vec::new();
+	for (i, c) in content.iter().enumerate() {
+		let acp::ToolCallContent::Content(c) = c else {
+			continue;
+		};
+		let resolved: Option<(ImageSource, String)> = match &c.content {
+			acp::ContentBlock::Text(text) if text.text.starts_with(LOOKED_AT_IMAGE) => {
+				read.take().and_then(|path| {
+					let src = ImageSource::ReadPath(path.to_path_buf());
+					let id = cached(i, &src)
+						.or_else(|| drawn_image(path).and_then(|(bytes, mime)| blob(bytes, mime)))?;
+					Some((src, id))
+				})
+			},
+			acp::ContentBlock::Image(image) => read
+				.take()
+				.and_then(|path| {
+					let src = ImageSource::ReadPath(path.to_path_buf());
+					let id = cached(i, &src)
+						.or_else(|| drawn_image(path).and_then(|(bytes, mime)| blob(bytes, mime)))?;
+					Some((src, id))
+				})
+				.or_else(|| {
+					let src = ImageSource::Inline {
+						mime: image.mime_type.clone(),
+						hash: stencil_hash::stable_hash(image.data.as_bytes()),
+						len:  image.data.len(),
+					};
+					let id = cached(i, &src).or_else(|| {
 						let bytes =
 							stencil_encoding::base64::decode_forgiving(image.data.as_bytes()).ok()?;
 						blob(bytes, &image.mime_type)
-					}),
-				acp::ContentBlock::ResourceLink(link) => {
+					})?;
+					Some((src, id))
+				}),
+			acp::ContentBlock::ResourceLink(link) => {
+				let src = ImageSource::Link(link.uri.clone());
+				let id = cached(i, &src).or_else(|| {
 					let path = link.uri.strip_prefix("file://").unwrap_or(&link.uri);
 					local_image(Path::new(path)).and_then(|(bytes, mime)| blob(bytes, mime))
-				},
-				_ => None,
-			}?;
-			Some((i, id))
-		})
-		.collect()
+				});
+				id.map(|id| (src, id))
+			},
+			_ => None,
+		};
+		if let Some((src, id)) = resolved {
+			images.push((i, id.clone()));
+			next_cache.push((i, src, id));
+		}
+	}
+	(images, next_cache)
 }
 
 /// The image file a live `read` call read, by its first location, else its
@@ -2269,6 +2358,7 @@ fn settle(turn: &mut Turn, unsettled: ToolStatus, spared: &HashSet<String>, now:
 		if !tool.status.settled() && !spared.contains(&tool.id) {
 			tool.status = unsettled;
 			tool.took = Some(now.saturating_sub(tool.started));
+			tool.rev += 1;
 		}
 	};
 	for block in &mut turn.blocks {
@@ -2454,7 +2544,7 @@ fn terminal_meta(tool: &mut Tool, meta: &acp::Meta) {
 			buf.id = id;
 		}
 		if let Some(data) = out.get("data").and_then(Value::as_str) {
-			buf.output.push_str(data);
+			buf.push_output(data);
 		}
 	}
 	if let Some(exit) = meta.get("terminal_exit") {

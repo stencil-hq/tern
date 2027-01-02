@@ -658,16 +658,14 @@ impl Transcript {
 				_ => false,
 			}
 		};
-		let entries: Vec<usize> = self
+		let calls: Vec<String> = self
 			.tools
-			.iter()
-			.filter(|(call, _)| self.tool(call).is_some_and(names))
-			.map(|(_, loc)| loc.entry)
+			.keys()
+			.filter(|call| self.tool(call).is_some_and(names))
+			.cloned()
 			.collect();
-		for entry in entries {
-			if let Some(item) = self.items.get_mut(entry) {
-				item.rev += 1;
-			}
+		for call in calls {
+			let _ = self.with_tool(&call, |_| {});
 		}
 	}
 
@@ -735,11 +733,11 @@ impl Transcript {
 	/// Stop observing when switching to a different session without a replay.
 	pub(crate) fn forget_observed(&mut self) {
 		self.agent_gone(now_ms());
-		// The old entries remain in scrollback without their Open actions.
-		for agent in &self.agents {
-			if let Some(loc) = self.tools.get(&agent.call) {
-				self.items[loc.entry].rev += 1;
-			}
+		// The old entries remain in scrollback without their Open actions; bump
+		// both entry and tool revisions so per-tool caches drop stale actions.
+		let calls: Vec<String> = self.agents.iter().map(|agent| agent.call.clone()).collect();
+		for call in calls {
+			let _ = self.with_tool(&call, |_| {});
 		}
 		self.agents.clear();
 		self.threads.clear();

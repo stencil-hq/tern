@@ -13,6 +13,12 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Changed
+
+#### omp & agent chats
+
+- Long ACP agent turns stream more smoothly and use less memory
+
 ## 1.1.0
 
 ### Added

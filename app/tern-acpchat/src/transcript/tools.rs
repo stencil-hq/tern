@@ -14,6 +14,7 @@ impl Transcript {
 		};
 		let tool = slot_mut(turn, loc.slot)?;
 		item.rev += 1;
+		tool.rev += 1;
 		let out = f(tool);
 		let mut parent = tool.parent.clone();
 		let mut hops = 0;
@@ -29,7 +30,10 @@ impl Transcript {
 			};
 			item.rev += 1;
 			if let Entry::Turn(turn) = &mut item.entry {
-				parent = slot_mut(turn, loc.slot).and_then(|t| t.parent.clone());
+				parent = slot_mut(turn, loc.slot).and_then(|t| {
+					t.rev += 1;
+					t.parent.clone()
+				});
 			}
 		}
 		Some(out)
@@ -102,12 +106,16 @@ impl Transcript {
 		tool.raw_output = call.raw_output;
 		merge_meta(&mut tool, call.meta.as_ref());
 		tool.resolve();
-		tool.images = upload(&tool.content, read_image(&tool, live), blob);
+		let (images, cache) = upload(&tool.content, read_image(&tool, live), &[], blob);
+		tool.images = images;
+		tool.image_cache = cache;
 		if tool.status.settled() {
 			tool.took = Some(0);
 		}
 		let threads = receiver_threads(&tool);
+		let terms: Vec<String> = tool.terminals().map(str::to_owned).collect();
 		self.place(tool, parent, now);
+		self.index_tool_terminals(&id, terms);
 		self.track_job(&id);
 		self.claim_threads(&id, threads);
 	}
@@ -132,9 +140,8 @@ impl Transcript {
 				.agents
 				.iter()
 				.any(|a| matches!(a.log, Log::Local(_)) && a.call == id);
-		let threads = self.with_tool(&id, |tool| {
+		let updated = self.with_tool(&id, |tool| {
 			let f = update.fields;
-			let content_changed = f.content.is_some();
 			if let Some(name) = meta_name(update.meta.as_ref()).or(f.name) {
 				tool.given = Some(name);
 			}
@@ -166,13 +173,16 @@ impl Transcript {
 			}
 			merge_meta(tool, update.meta.as_ref());
 			tool.resolve();
-			if content_changed {
-				tool.images = upload(&tool.content, read_image(tool, live), blob);
-			}
-			receiver_threads(tool)
+			let read = read_image(tool, live).map(std::path::Path::to_path_buf);
+			let (images, cache) = upload(&tool.content, read.as_deref(), &tool.image_cache, blob);
+			tool.images = images;
+			tool.image_cache = cache;
+			let terms: Vec<String> = tool.terminals().map(str::to_owned).collect();
+			(receiver_threads(tool), terms)
 		});
 		self.track_job(&id);
-		if let Some(threads) = threads {
+		if let Some((threads, terms)) = updated {
+			self.index_tool_terminals(&id, terms);
 			self.claim_threads(&id, threads);
 		}
 	}
@@ -281,12 +291,13 @@ impl Transcript {
 				)))
 			})
 			.collect();
-		let images = upload(&content, None, blob);
+		let (images, cache) = upload(&content, None, &[], blob);
 		let description = image.description;
 		self.with_ext_call(&image.tool_call_id, now, |tool| {
 			tool.given = Some("GenerateImage".to_owned());
 			tool.title = description;
 			tool.images = images;
+			tool.image_cache = cache;
 			tool.content = content;
 			finish_call(tool, ToolStatus::Done, now);
 		});
