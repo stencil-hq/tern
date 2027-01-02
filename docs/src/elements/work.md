@@ -283,6 +283,22 @@ like) in your block's `key` handler and answer as for a click; to move the scope
 from the keyboard, set `ask.scope`. A surface that is closed or opened with
 `listen: false` draws the panel but sends nothing and does not move the radio.
 
+The Lock Screen and notifications offer only Allow and Deny, or Once, Session and
+Deny. They have buttons for an approval that shows whole there and offers no other
+answer: a `card` with `ask.always = false`, a `strip`, or `scopes` listing just
+`once` and `session`. Any other is answered in Tern, as is one whose node has a
+click, a menu or another of the common `actions` (`outside` aside), or that is inside
+an `el` form.
+
+A notification says what your program's status message says (`msg` of
+[OSC 7501](https://mitchellh.com/writing/program-status-osc7501)), so it has buttons
+only if that message words the request as Tern does: the tool's `title`, a space and its
+`target` when it has one, and a question mark, then a space and the line stat when
+`meta` has one. For the title `Bash` and the target `ls` that is `Bash ls?`, and for
+`Edit` and `a.rs` with a stat `Edit a.rs? +2 −1`; `Allow ls?` gets no buttons. Text
+before it must end in a colon and a space, as in `Deploy: Bash ls?`. The notification's
+title, which is your window title, must also be short enough for one line.
+
 ```lua
 local ui = tern.ui
 
@@ -1568,7 +1584,7 @@ ui.node("questions", {
 | `items[].choices[].detail` | string | none | A second line on a choice card (`steps` only). |
 | `items[].multi` | boolean | `false` | Several picks: the answer is an array of values. |
 | `items[].other` | `{ placeholder? }` \| boolean | none | Takes a free-text answer from the `input` child keyed `<id>.other`. |
-| `items[].required` | boolean | `false` | No Skip; Next waits for its answer, Submit for every required one. |
+| `items[].required` | boolean | `false` | No Skip; Next waits for its answer, Submit for every required one. On the Lock Screen only a first question that is required can have buttons, and in `steps` and `list` only if no choice has a blank `value`, which counts as no answer. |
 | `step` | number | `0` | The current question's index, from 0 (clamped to the items). |
 | `answers` | object of id → string \| array of strings | `{}` | The answers: a choice value, an array of values (`multi`), or text (Other). |
 | `variant` | `"steps"` \| `"inline"` \| `"list"` | `"steps"` | The look. |

@@ -23,7 +23,10 @@ use stencil_term::status::State;
 use tern_surface::text::is_icon;
 use web_time::Instant;
 
-use crate::session::{Alert, Session, Tab, duration};
+use crate::{
+	attention,
+	session::{Alert, Session, Tab, duration},
+};
 
 /// Bells a tab rings out of sight before the Notification Center asks
 /// whether to mute it ([`Inbox::chatty`]).
@@ -143,15 +146,38 @@ pub fn line(alert: Alert, label: &str, detail: &str) -> (String, bool) {
 ///
 /// That is what happened in words, then its [`line`] when that says more.
 /// A window's system notification and the session daemon's push to a phone
-/// both say it, so the same event reads the same on both.
+/// both say it, so the same event reads the same on both, but for a
+/// notification with an approval's buttons ([`notice_request`]). What a program
+/// waits with marks the characters that hide in it.
 pub fn notice_body(alert: Alert, label: &str, detail: &str) -> String {
 	let said = phrase(alert);
 	match line(alert, label, detail) {
 		(line, _) if line != said && !line.chars().all(|c| is_icon(c) || c == ' ') => {
-			without_icons(format!("{said}: {line}"))
+			notice_words(alert, format!("{said}: {line}"))
 		},
 		_ => said,
 	}
+}
+
+/// `text` as a notification of `alert` shows it, in its title, its session or
+/// its body: [`without_icons`], and of a program that waits with the characters
+/// that hide in it marked.
+pub fn notice_words(alert: Alert, text: String) -> String {
+	let text = without_icons(text);
+	if alert == Alert::Waiting {
+		attention::shown(text)
+	} else {
+		text
+	}
+}
+
+/// What a program waits with in `body`, a [`notice_body`]: without the words
+/// that say it waits.
+pub fn notice_request(body: &str) -> &str {
+	body
+		.strip_prefix(phrase(Alert::Waiting).as_str())
+		.and_then(|rest| rest.strip_prefix(": "))
+		.unwrap_or(body)
 }
 
 /// `text` as a notification shows it: without Nerd Fonts icons, which the
@@ -654,6 +680,19 @@ mod tests {
 		assert_eq!(shown("Deploy?\n  \u{f0e7} src/\u{e7a8}main.rs"), "Deploy?\n  src/main.rs");
 		assert_eq!(shown("git\u{e0a0} status"), "git status");
 		assert_eq!(shown("\u{f0e7}"), "\u{f0e7}", "nothing else names it");
+	}
+
+	#[test]
+	fn a_notification_marks_what_hides_in_what_waits() {
+		assert_eq!(
+			notice_body(Alert::Waiting, "omp", "rm a\u{200b}b \u{202e}cod.exe"),
+			"Waiting for you: rm a<U+200B>b <U+202E>cod.exe"
+		);
+		let spelled = "می\u{200c}خواهم 👩\u{200d}💻";
+		assert_eq!(
+			notice_body(Alert::Waiting, "omp", spelled),
+			format!("Waiting for you: {spelled}")
+		);
 	}
 
 	/// A session whose shells never start (no wake).

@@ -11,8 +11,11 @@
 //!
 //! A tap on a notification brings the activity forward; when the system had
 //! ended the process, the launch intent carries the id and the click is
-//! delivered once the app is attached. A button's broadcast reaches
-//! `NotificationReceiver` and leaves the activity where it is. Both arrive
+//! delivered once the app is attached. The button
+//! [`OPEN`](crate::NotificationAction::OPEN) does the same. Any other button's
+//! broadcast reaches `NotificationReceiver`, which leaves the activity where it
+//! is and takes down the pressed notification, never a newer one under its id.
+//! All arrive
 //! as [`Event::NotificationClicked`](crate::Event::NotificationClicked),
 //! through one queue Java fills and the native loop drains. A button
 //! pressed after the system ended the process starts no native code: the

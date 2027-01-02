@@ -48,7 +48,7 @@ const HUB_ACT: &str = "agents.open";
 /// The prefix of the composer's actions that show an agent (`focus:<id>`).
 const FOCUS_ACT: &str = "focus:";
 /// The prefix of the local actions the menus answer with ([`local`]).
-const LOCAL: &str = "agent:";
+pub(crate) const LOCAL: &str = "agent:";
 /// Most agents the composer's hold lists ([`list`]); the hub has the rest.
 const LISTED: usize = 6;
 

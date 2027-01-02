@@ -13,6 +13,25 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Changed
+
+- Notifications with approval buttons say just the request, without "Waiting for you", and their button for the whole session reads Session
+
+### Fixed
+
+- Lock Screen and notification buttons could answer a request not shown whole there, one with further answers, or one that changed or came up since; they now open Tern, or on a phone show the current request again
+- An approval or question answered from its Needs You card or notification while the host was disconnected could answer a later request; it is no longer sent
+- A notification, banner, toast or tray row of a program waiting for you could hide or reorder characters; they now show as markers such as `<U+200B>`
+
+#### iOS & Android
+
+- Open in Tern on a phone's notification did not open Tern
+- VoiceOver left out the detail shown under a question on the Lock Screen and in the expanded Dynamic Island
+
+#### Linux
+
+- Notifications could lose or change text with `<`, `>` or `&`; it now shows as written
+
 ## 1.1.0
 
 ### Added

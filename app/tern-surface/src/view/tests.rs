@@ -885,3 +885,56 @@ fn hibernated_atomic_decor_delete_remaps_decor_for_subsequent_edits() {
 	assert_eq!(after.cursor, 0);
 	assert_eq!(after.decor, None);
 }
+
+/// A press from outside the view does what a click in it does, or is not
+/// offered.
+#[test]
+fn a_press_from_outside_sends_what_a_click_sends() {
+	let row = |actions: Value| json!({"id": "b", "k": "row", "p": {"actions": actions}});
+	let form = |c: Value| json!({"id": "b", "k": "el", "p": {"tag": "form"}, "c": [c]});
+	for (node, outside) in [
+		(row(json!({"click": "approve"})), true),
+		(row(json!({"click": "allow=once"})), true),
+		(row(json!({"click": "send", "menu": ["copy", "note"]})), true),
+		(json!({"id": "b", "k": "button", "p": {"text": "Go"}}), true),
+		(json!({"id": "b", "k": "button", "p": {"text": "Go", "disabled": true}}), false),
+		(row(json!({})), false),
+		(row(json!({"click": "copy"})), false),
+		(row(json!({"click": "select"})), false),
+		(row(json!({"click": "agent:stop"})), false),
+		(row(json!({"click": "wrap", "menu": [{"id": "wrap", "checked": true}]})), false),
+		(form(json!({"id": "go", "k": "row", "p": {"actions": {"click": "send"}}})), false),
+	] {
+		let mut pane = Keyboard::new();
+		pane.frame(json!([["add", "dock", "s1", null, {"id": "dock", "k": "col", "c": [node]}]]));
+		let key = pane.surface().key();
+		settle(&mut pane.ui, &mut pane.view, &pane.screen, key);
+		let id = if node["k"] == "el" { "go" } else { "b" };
+		let doc = pane.surface().doc();
+		let sent = super::click_event(doc, doc.get(id).expect("the node"));
+		assert_eq!(sent.is_some(), outside, "{node}");
+		if let Some(mut sent) = sent {
+			sent["sf"] = json!("s1");
+			let el = {
+				let st = pane.view.st.borrow();
+				st.nodes
+					.get(id)
+					.unwrap_or_else(|| panic!("{node} is drawn"))
+					.el
+			};
+			pane.view.take();
+			pane.ui.click(el);
+			pane.sync();
+			let clicked: Vec<Value> = pane
+				.view
+				.take()
+				.into_iter()
+				.filter_map(|out| match out {
+					Output::Event(ev) if ev["ev"] == "action" => Some(ev),
+					_ => None,
+				})
+				.collect();
+			assert_eq!(clicked, [sent], "{node}");
+		}
+	}
+}

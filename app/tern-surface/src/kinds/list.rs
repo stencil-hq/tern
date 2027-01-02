@@ -265,6 +265,17 @@ struct ItemData {
 	part:     Part,
 }
 
+/// Whether choosing item `node` of an ask sheet's options opens a field for an
+/// answer of the user's own.
+#[must_use]
+pub fn takes_typing(node: &Node) -> bool {
+	match Props(node.props()).str("role") {
+		Some("omp.ask.other" | "omp.ask.other.check") => true,
+		Some("omp.ask.option" | "omp.ask.check") => node.id().ends_with("/other"),
+		_ => false,
+	}
+}
+
 impl ItemData {
 	/// Reads `node`'s item props.
 	fn read(node: &Node) -> Self {
@@ -281,12 +292,7 @@ impl ItemData {
 				.filter_map(Value::as_str)
 				.map(str::to_owned)
 				.collect(),
-			other: !disabled
-				&& match p.str("role") {
-					Some("omp.ask.other" | "omp.ask.other.check") => true,
-					Some("omp.ask.option" | "omp.ask.check") => node.id().ends_with("/other"),
-					_ => false,
-				},
+			other: !disabled && takes_typing(node),
 			note: !disabled
 				&& matches!(p.str("role"), Some("omp.ask.option" | "omp.ask.check"))
 				&& p.obj("actions").is_some_and(|a| {

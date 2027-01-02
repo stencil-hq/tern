@@ -846,6 +846,28 @@ fn what_a_program_says_it_does_marks_it_out_of_sight_in_place_of_its_notices() {
 }
 
 #[test]
+fn a_notice_toast_marks_what_hides_in_it_and_the_inbox_keeps_it_as_sent() {
+	let mut s = session();
+	let id = s.focus_id().expect("a pane");
+	let feed = stencil_term::Inbox::new();
+	s.pane_mut(id).expect("the pane").term =
+		Some(Terminal::remote(stencil_term::Screen::new(80, 24), Played, &feed));
+	let toasted = |s: &mut Session| {
+		feed.push("\x1b]777;notify;o\u{200b}mp;Run a\u{202e}txt.sh?\x07".as_bytes());
+		s.poll();
+		let toasts = s.out.take_toasts();
+		let toast = toasts.into_iter().find(|t| t.pane == Some(id));
+		toast.map(|t| (t.text, t.sub))
+	};
+	let marked = Some((String::from("o<U+200B>mp"), String::from("Run a<U+202E>txt.sh?")));
+	assert_eq!(toasted(&mut s), marked);
+	assert_eq!(s.inbox.len(), 0, "in sight, the toast alone says it");
+	s.set_window_focused(false);
+	assert_eq!(toasted(&mut s), marked);
+	assert_eq!(s.inbox.entries()[0].detail, "o\u{200b}mp: Run a\u{202e}txt.sh?");
+}
+
+#[test]
 fn background_status_waits_expire_without_consuming_program_notifications() {
 	const BLOCKED: &[u8] = b"\x1b]7501;state=blocked:kind=auth\x07";
 	const IDLE: &[u8] = b"\x1b]7501;state=idle\x07";

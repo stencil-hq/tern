@@ -13,7 +13,8 @@ import android.util.Log;
  * The press goes to native code, which runs only under the activity. When the
  * system ended the process since the notification was posted, the broadcast
  * starts a process with no activity and no native code in it: the press is
- * dropped and the notification stays, so tapping it still opens the app.
+ * dropped and the notification stays, so tapping it still opens the app. It also
+ * stays when a newer post took the pressed one's place.
  */
 public final class NotificationReceiver extends BroadcastReceiver {
     private static final String TAG = "stencil";
@@ -28,11 +29,13 @@ public final class NotificationReceiver extends BroadcastReceiver {
         if (id == null || action == null) {
             return;
         }
-        if (StencilActivity.notificationButton(id, action)) {
-            // A button, unlike a tap on the notification, leaves it in the shade.
-            StencilNotifications.remove(context, id);
-        } else {
+        if (!StencilActivity.hearsButtons()) {
             Log.i(TAG, "notification button dropped: native code is not running");
+            return;
         }
+        // A button, unlike a tap on the notification, leaves it in the shade. It goes
+        // before native code hears the press, which may post under its id again.
+        StencilNotifications.pressed(context, id, action);
+        StencilActivity.notificationButton(id, action);
     }
 }

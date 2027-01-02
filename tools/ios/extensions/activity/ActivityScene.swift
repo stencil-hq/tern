@@ -170,6 +170,12 @@ struct ActivityScene {
 		prompt?.detail.flatMap { $0.isEmpty ? nil : $0 }
 	}
 
+	/// The question's detail to draw: once the host went quiet, only for as long
+	/// as the buttons still answer the question.
+	var shownDetail: String? {
+		isStale && ask == nil ? nil : questionDetail
+	}
+
 	/// Total active subagents across all reported agents.
 	var totalSubagents: Int {
 		agents.reduce(0) { $0 + max($1.subs, 0) }
@@ -244,6 +250,9 @@ struct ActivityScene {
 			parts.append(label)
 		}
 		parts.append(headline)
+		if phase == .waiting, let shownDetail {
+			parts.append(shownDetail)
+		}
 		if isOpen {
 			let models = agents.compactMap { $0.model.isEmpty ? nil : $0.model }
 			if !models.isEmpty {

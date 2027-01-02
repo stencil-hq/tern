@@ -383,8 +383,18 @@ pub struct NotificationAction {
 	/// The device must be unlocked before the action is delivered, so an
 	/// answer with consequences cannot be given from a lock screen by
 	/// whoever holds the device (macOS, iOS and Android; ignored on Windows,
-	/// Linux and the web, which have no such notion).
+	/// Linux and the web, which have no such notion). Android then shows the
+	/// notification's buttons only where a heads-up shows all of its title and
+	/// body, and Linux only on a server that shows a body.
 	pub unlock: bool,
+}
+
+#[cfg(feature = "notifications")]
+impl NotificationAction {
+	/// The [`id`](Self::id) of a button that does what a click on the
+	/// notification does, the app coming to the front. Android leaves it out,
+	/// when last, where the others' labels are whole only without it.
+	pub const OPEN: &str = "open";
 }
 
 /// The user-visible category a notification belongs to (an Android channel;

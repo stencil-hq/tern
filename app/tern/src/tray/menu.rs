@@ -10,7 +10,7 @@ use stencil_platform::{Action, DialogResult, Menu, MessageBox, MessageKind, Tray
 
 use super::{has_window, icon::Icons};
 use crate::{
-	attention::{AttentionState, notice_line},
+	attention::{self, AttentionState, notice_line},
 	daemon::{
 		QUICK_WINDOW,
 		wire::{ClientKind, PaneSummary, Summary},
@@ -256,7 +256,8 @@ fn waiting(summary: &Summary) -> Vec<&PaneSummary> {
 }
 
 /// A waiting pane's row: its label and what it waits with (`label:
-/// message`) on one line of at most [`ROW_WIDTH`] characters.
+/// message`) on one line of at most [`ROW_WIDTH`] characters, those that hide
+/// marked ([`attention::shown`]): one in the label reorders the message too.
 fn line(pane: &PaneSummary) -> String {
 	let (label, message) = (pane.label.trim(), pane.message.trim());
 	let text = if label.is_empty() {
@@ -264,7 +265,7 @@ fn line(pane: &PaneSummary) -> String {
 	} else {
 		notice_line(label, message)
 	};
-	let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+	let text = attention::shown(text.split_whitespace().collect::<Vec<_>>().join(" "));
 	if text.is_empty() {
 		return stencil_i18n::tr!("core.tray.pane_value1", value1 = pane.pane);
 	}
@@ -601,6 +602,17 @@ mod tests {
 		asking.label = String::new();
 		asking.message = String::new();
 		assert_eq!(line(&asking), "Pane 1");
+	}
+
+	#[test]
+	fn a_waiting_row_marks_what_hides_in_it() {
+		let mut asking = pane(1, "", AttentionState::Waiting, 0);
+		asking.label = String::from("cla\u{200b}ude");
+		asking.message = String::from("Run a\u{202e}txt.sh?");
+		assert_eq!(
+			outline(&menu(&summary(vec![asking]), SHOWN))[1],
+			"cla<U+200B>ude: Run a<U+202E>txt.sh?"
+		);
 	}
 
 	#[test]

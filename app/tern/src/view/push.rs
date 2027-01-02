@@ -846,17 +846,25 @@ mod tests {
 	type Sent = std::sync::Arc<parking_lot::Mutex<Vec<u8>>>;
 
 	/// A remote program's link that keeps what it is sent.
-	struct Keeps(Sent);
+	struct Keeps {
+		sent: Sent,
+		/// Whether it is lost: what it is sent would wait for it to be back.
+		lost: bool,
+	}
 
 	impl stencil_term::Link for Keeps {
 		fn write(&mut self, bytes: &[u8]) {
-			self.0.lock().extend_from_slice(bytes);
+			self.sent.lock().extend_from_slice(bytes);
 		}
 
 		fn resize(&mut self, _: u16, _: u16, _: u16, _: u16) {}
 
 		fn paste(&mut self, text: &str, _: Vec<(String, Vec<u8>)>) {
-			self.0.lock().extend_from_slice(text.as_bytes());
+			self.sent.lock().extend_from_slice(text.as_bytes());
+		}
+
+		fn holds_input(&self) -> bool {
+			self.lost
 		}
 
 		fn exit_status(&mut self) -> Option<i32> {
@@ -869,6 +877,26 @@ mod tests {
 	/// Makes pane `pane`'s program one that waits on an approval (a surface
 	/// node with `status:"ask"`): what it is sent from now on.
 	fn asking(session: &mut Session, pane: u64) -> Sent {
+		asking_for(session, pane, "Allow edit?")
+	}
+
+	/// [`asking`], the approval saying `text`.
+	fn asking_for(session: &mut Session, pane: u64, text: &str) -> Sent {
+		asking_with(session, pane, &serde_json::json!({ "text": text, "status": "ask" }))
+	}
+
+	/// [`asking`], the asking node with `props`.
+	fn asking_with(session: &mut Session, pane: u64, props: &serde_json::Value) -> Sent {
+		asking_through(session, pane, props, false)
+	}
+
+	/// [`asking_with`], through a link that is `lost` or not.
+	fn asking_through(
+		session: &mut Session,
+		pane: u64,
+		props: &serde_json::Value,
+		lost: bool,
+	) -> Sent {
 		let sent = Sent::default();
 		let mut screen = stencil_term::Screen::with_config(80, 24, stencil_term::Config {
 			surfaces: true,
@@ -881,15 +909,16 @@ mod tests {
 			"s": 1,
 			"ops": [["add", "ask", "s1", null, {
 				"id": "ask",
-				"k": "text",
-				"p": { "text": "Allow edit?", "status": "ask" },
+				"k": if props.get("title").is_some() { "tool" } else { "text" },
+				"p": props,
 			}]],
 		});
 		for (verb, body) in [("q", hello), ("o", open), ("f", frame)] {
 			screen.feed(format!("\x1b_tsp;{verb};{body}\x1b\\").as_bytes());
 		}
 		let inbox = stencil_term::Inbox::new();
-		let mut term = stencil_term::Terminal::remote(screen, Keeps(Sent::clone(&sent)), &inbox);
+		let link = Keeps { sent: Sent::clone(&sent), lost };
+		let mut term = stencil_term::Terminal::remote(screen, link, &inbox);
 		term.respond(|_| {});
 		session.pane_mut(pane).expect("the pane").term = Some(term);
 		sent.lock().clear();
@@ -908,7 +937,10 @@ mod tests {
 
 	#[test]
 	fn a_button_on_a_pushed_notification_only_opens_its_pane() {
-		use stencil_window::system::{HasSystem as _, SystemEvent};
+		use stencil_window::system::{AppPhase, HasSystem as _, SystemEvent};
+
+		use super::super::notices;
+		use crate::session::Alert;
 
 		let mut app = phone();
 		let home = app.session.space;
@@ -928,6 +960,15 @@ mod tests {
 		let address = app.session.host(host).expect("staged").address().to_owned();
 		app.push.held = Some(vec![(String::from("g2"), address)]);
 
+		// The window posted its own notification about the pane as well, whose
+		// button answers.
+		notices::phase(&mut app, AppPhase::Background);
+		app.session
+			.record(pane, Alert::Waiting, String::from("Allow edit?"));
+		notices::sync(&mut app);
+		assert!(notices::pressed(&mut app, pane));
+		assert!(!std::mem::take(&mut *sent.lock()).is_empty(), "the program was told");
+
 		// The gateway sent an alert with the approval's buttons for this
 		// pane, and "Allow once" was pressed on it.
 		app.system_event(&SystemEvent::NotificationClicked {
@@ -939,9 +980,174 @@ mod tests {
 		// Its host attached: what the click does then.
 		open(&mut app, host, native(pane));
 		assert_eq!(app.session.focus_id(), Some(pane), "Tern is on the pane");
-		assert!(super::super::notices::take_raise(&mut app), "and comes forward");
+		assert!(notices::take_raise(&mut app), "and comes forward");
 		assert!(sent.lock().is_empty(), "nothing went to the program");
 		assert!(asks(&app, pane), "the approval is still the user's to answer");
+	}
+
+	#[test]
+	fn a_button_allows_only_what_its_notification_said() {
+		use stencil_window::system::AppPhase;
+
+		use super::super::notices;
+		use crate::session::Alert;
+
+		let text = |text: &str| serde_json::json!({ "text": text, "status": "ask" });
+		let edit = |meta: &[&str]| {
+			serde_json::json!({
+				"title": "Edit", "target": "a.rs", "status": "ask", "meta": meta,
+				"ask": {"always": false},
+			})
+		};
+		// What the pane asks when the notification is posted, what that says,
+		// whether that is all of it, and what else the pane asks by the press:
+		// also just what a notification that did not say it all said.
+		for (asked, said, whole, later) in [
+			(text("Allow edit?"), "Allow edit?", true, text("Allow delete?")),
+			(text("Allow edit?"), "Allow a tool?", false, text("Allow a tool?")),
+			(text("Allow a tool?"), "Allow a tool?", true, text("Allow edit?")),
+			(text("ls?"), "Run the tools?", false, text("Run the tools?")),
+			(text("Run the tools?"), "Run the tools?", true, text("ls?")),
+			(edit(&["+1 −900"]), "Edit a.rs? +1 −900", true, edit(&["+1 −901"])),
+			(edit(&["+1 −900"]), "Edit a.rs?", false, edit(&[])),
+			(edit(&[]), "Edit a.rs?", true, edit(&["+1 −900"])),
+			(text("Run a\u{200b}b?"), "Run a\u{200b}b?", true, text("Run ab?")),
+			(text("Run a\u{200b}b?"), "Run ab?", false, text("Run ab?")),
+			(text("Run ab?"), "Run ab?", true, text("Run a\u{200b}b?")),
+		] {
+			for (asks_now, allowed) in [(&asked, whole), (&later, false)] {
+				let mut app = phone();
+				let home = app.session.space;
+				let host = app.session.stage_host("me@devbox").expect("a host");
+				app.session.new_space_on(host, None);
+				let pane = app
+					.session
+					.panes
+					.iter()
+					.find(|p| host_of(p.id) == host)
+					.map(|p| p.id)
+					.expect("a pane on the host");
+				asking_with(&mut app.session, pane, &asked);
+				app.session.switch_space(home);
+				notices::phase(&mut app, AppPhase::Background);
+				app.session.record(pane, Alert::Waiting, said.to_owned());
+				notices::sync(&mut app);
+				let sent = asking_with(&mut app.session, pane, asks_now);
+				assert!(notices::pressed(&mut app, pane));
+				let case = format!("{said} for {asked}, then {asks_now}");
+				assert_eq!(!sent.lock().is_empty(), allowed, "{case}");
+				assert!(!notices::take_raise(&mut app), "a button leaves a phone behind: {case}");
+			}
+		}
+	}
+
+	/// A phone behind other apps that shows a notification with buttons about
+	/// the pane of a host, whose program is [`asking`].
+	fn notified() -> (Tern, u64) {
+		use stencil_window::system::AppPhase;
+
+		use super::super::notices;
+		use crate::session::Alert;
+
+		let mut app = phone();
+		let home = app.session.space;
+		let host = app.session.stage_host("me@devbox").expect("a host");
+		app.session.new_space_on(host, Some(String::from("api")));
+		let pane = app
+			.session
+			.panes
+			.iter()
+			.find(|p| host_of(p.id) == host)
+			.map(|p| p.id)
+			.expect("a pane on the host");
+		asking(&mut app.session, pane);
+		app.session.switch_space(home);
+		notices::phase(&mut app, AppPhase::Background);
+		app.session
+			.record(pane, Alert::Waiting, String::from("Allow edit?"));
+		notices::sync(&mut app);
+		(app, pane)
+	}
+
+	/// The notification `app` shows; `null` without one.
+	fn notification(app: &Tern) -> serde_json::Value {
+		app.system.json()["notifications"][0].clone()
+	}
+
+	#[test]
+	fn a_press_over_a_lost_link_sends_nothing_and_leaves_the_request_shown() {
+		use super::super::notices;
+
+		let edit = serde_json::json!({ "text": "Allow edit?", "status": "ask" });
+		let (mut app, pane) = notified();
+		let before = notification(&app);
+		let held = asking_through(&mut app.session, pane, &edit, true);
+		assert!(notices::pressed(&mut app, pane));
+		assert!(held.lock().is_empty(), "nothing waits for the link to be back");
+		let after = notification(&app);
+		assert_eq!(after["body"], "Allow edit?");
+		assert_eq!(after["actions"], before["actions"]);
+		let sent = asking_with(&mut app.session, pane, &edit);
+		assert!(notices::pressed(&mut app, pane));
+		assert!(!sent.lock().is_empty(), "once it is back the same button answers");
+	}
+
+	#[test]
+	fn a_refused_press_takes_down_only_a_request_known_to_be_over() {
+		use super::super::notices;
+
+		let lost: fn(&mut Pane) = |pane| pane.term = None;
+		let outlined: fn(&mut Pane) = |pane| {
+			let term = pane.term.as_mut().expect("its terminal");
+			term.screen_mut().outline();
+		};
+		let exited: fn(&mut Pane) = |pane| {
+			let mut term = pane.term.take().expect("its terminal");
+			term.screen_mut().close_live_surfaces();
+			pane.ended = Some(term);
+		};
+		let kept = (Some("Waiting for you: Allow edit?"), Some(0));
+		for (case, change, left) in [
+			("its host is lost", lost, kept),
+			("only an outline is left of it", outlined, kept),
+			("its program exited", exited, (None, None)),
+		] {
+			let (mut app, pane) = notified();
+			change(app.session.pane_mut(pane).expect("the pane"));
+			assert!(notices::pressed(&mut app, pane));
+			let shown = notification(&app);
+			let buttons = shown["actions"].as_array().map(Vec::len);
+			assert_eq!((shown["body"].as_str(), buttons), left, "{case}");
+		}
+	}
+
+	#[test]
+	fn a_button_answers_only_under_a_session_that_keeps_to_a_line() {
+		use super::super::notices;
+		use crate::session::Alert;
+
+		let long = "api ".repeat(60);
+		for (name, allowed) in [("api", true), (long.as_str(), false)] {
+			let mut app = desktop();
+			app.ui
+				.handle_input(stencil_ui::InputEvent::WindowFocus(false));
+			let pane = app.session.focus_id().expect("a pane");
+			let space = app.session.space;
+			app.session
+				.spaces
+				.iter_mut()
+				.find(|s| s.id == space)
+				.expect("its session")
+				.name = name.to_owned();
+			// The pane's session shows only from another one.
+			app.session.new_space(None);
+			let sent = asking(&mut app.session, pane);
+			app.session
+				.record(pane, Alert::Waiting, String::from("Allow edit?"));
+			notices::sync(&mut app);
+			assert!(notices::pressed(&mut app, pane));
+			assert_eq!(!sent.lock().is_empty(), allowed, "{name:?}");
+		}
 	}
 
 	#[test]
@@ -971,8 +1177,6 @@ mod tests {
 		notices::phase(&mut app, AppPhase::Background);
 		let own = format!("pane:{pane}");
 		assert!(notices::clicked(&mut app, &own, Some("allow-once")));
-		assert!(notices::take_raise(&mut app), "it acts as a tap: Tern comes forward");
-		assert_eq!(app.session.focus_id(), Some(pane), "on the pane");
 		assert!(sent.lock().is_empty(), "nothing went to the program");
 		assert!(asks(&app, pane), "the approval is still the user's to answer");
 
@@ -982,23 +1186,34 @@ mod tests {
 		app.session
 			.record(pane, Alert::Waiting, String::from("Allow edit?"));
 		notices::sync(&mut app);
-		assert!(notices::clicked(&mut app, &own, Some("allow-once")));
+		assert!(notices::pressed(&mut app, pane));
 		assert!(!notices::take_raise(&mut app), "answered: Tern stays where it is");
+		assert!(!std::mem::take(&mut *sent.lock()).is_empty(), "the program was told");
 
-		// The user saw the pane since: that notification is gone, and a
-		// button under its id answers nothing again.
+		// It posts another, and the user saw the pane since: that notification
+		// is gone, and its button answers nothing.
+		app.session.inbox.clear();
+		app.session
+			.record(pane, Alert::Waiting, String::from("Allow edit?"));
+		notices::sync(&mut app);
 		app.session.focus(pane);
 		notices::phase(&mut app, AppPhase::Active);
 		notices::phase(&mut app, AppPhase::Background);
-		assert!(notices::clicked(&mut app, &own, Some("allow-once")));
-		assert!(notices::take_raise(&mut app), "a tap again");
+		assert!(notices::pressed(&mut app, pane));
+		assert!(sent.lock().is_empty(), "nothing went to the program");
 
-		// A desktop shows no pushes: its notifications' buttons answer as
-		// they did.
+		// A desktop, which tells no phases, answers from what it posted.
 		let mut window = desktop();
+		window
+			.ui
+			.handle_input(stencil_ui::InputEvent::WindowFocus(false));
 		let local = window.session.focus_id().expect("a pane");
 		asking(&mut window.session, local);
-		assert!(notices::clicked(&mut window, &format!("pane:{local}"), Some("allow-once")));
+		window
+			.session
+			.record(local, Alert::Waiting, String::from("Allow edit?"));
+		notices::sync(&mut window);
+		assert!(notices::pressed(&mut window, local));
 		assert!(!notices::take_raise(&mut window), "answered without coming forward");
 	}
 
@@ -1384,7 +1599,10 @@ mod tests {
 
 	#[test]
 	fn a_tap_on_a_hosts_live_surface_opens_its_waiting_pane_and_answers_nothing() {
-		use stencil_window::system::{HasSystem as _, SystemEvent};
+		use stencil_window::system::{AppPhase, HasSystem as _, SystemEvent};
+
+		use super::super::notices;
+		use crate::session::Alert;
 
 		let mut app = phone();
 		let home = app.session.space;
@@ -1402,6 +1620,15 @@ mod tests {
 		let address = app.session.host(host).expect("staged").address().to_owned();
 		app.push.held = Some(vec![(String::from("g2"), address)]);
 
+		// The window posted its own notification about the pane as well, whose
+		// button answers.
+		notices::phase(&mut app, AppPhase::Background);
+		app.session
+			.record(pane, Alert::Waiting, String::from("Allow edit?"));
+		notices::sync(&mut app);
+		assert!(notices::pressed(&mut app, pane));
+		assert!(!std::mem::take(&mut *sent.lock()).is_empty(), "the program was told");
+
 		// A click under the surface's id that names a button, as a push
 		// under that id could: it is a tap, whatever it names.
 		app.system_event(&SystemEvent::NotificationClicked {
@@ -1412,7 +1639,7 @@ mod tests {
 		assert!(sent.lock().is_empty(), "nothing went to the program");
 		// Its host attached: what the tap does then.
 		open_surface(&mut app, host);
-		assert!(super::super::notices::take_raise(&mut app), "Tern comes forward on the host");
+		assert!(notices::take_raise(&mut app), "Tern comes forward on the host");
 		assert!(sent.lock().is_empty(), "nothing went to the program");
 		assert!(asks(&app, pane), "the approval is still the user's to answer");
 
@@ -1422,7 +1649,7 @@ mod tests {
 		assert_ne!(app.session.focus_id(), Some(pane));
 		open_surface(&mut app, host);
 		assert_eq!(app.session.focus_id(), Some(pane));
-		assert!(super::super::notices::take_raise(&mut app));
+		assert!(notices::take_raise(&mut app));
 	}
 
 	#[test]

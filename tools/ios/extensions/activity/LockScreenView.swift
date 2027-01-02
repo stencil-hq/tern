@@ -101,7 +101,7 @@ struct LockScreenView: View {
 				.padding(.top, 5)
 				.accessibilityHidden(true)
 
-			if !scene.isStale {
+			if !scene.isStale || scene.shownDetail != nil {
 				waitingContextRow(palette)
 					.padding(.top, 3)
 					.accessibilityHidden(true)
@@ -117,7 +117,7 @@ struct LockScreenView: View {
 	@ViewBuilder
 	private func waitingContextRow(_ palette: TernPalette) -> some View {
 		let model = scene.lead.flatMap { $0.model.isEmpty ? nil : $0.model }
-		if let detail = scene.questionDetail {
+		if let detail = scene.shownDetail {
 			HStack(spacing: 6) {
 				Text(detail)
 					.font(.caption)

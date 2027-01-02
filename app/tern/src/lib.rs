@@ -192,8 +192,9 @@ pub fn release() -> Option<&'static str> {
 
 /// 128 bits from the system's randomness; `None` when it has none to give.
 ///
-/// Callers: session keys (`session::webdata::space_key`) and the welcome
-/// intro a chat draws (`settings::random_intro`).
+/// Callers: session keys (`session::webdata::space_key`), the welcome
+/// intro a chat draws (`settings::random_intro`) and which notification a
+/// button is on (`view::notices`).
 #[cfg(native)]
 pub fn random() -> Option<u128> {
 	let mut bytes = [0u8; 16];

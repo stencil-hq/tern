@@ -62,6 +62,9 @@ mod menu;
 mod notify;
 mod photos;
 #[cfg(feature = "notifications")]
+#[path = "../mac/posted.rs"]
+mod posted;
+#[cfg(feature = "notifications")]
 mod push;
 mod reasons;
 #[cfg(feature = "secrets")]

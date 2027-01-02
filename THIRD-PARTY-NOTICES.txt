@@ -28189,6 +28189,8 @@ DEALINGS IN THE SOFTWARE.
 - zerotrie 0.2.5 (Unicode-3.0, https://github.com/unicode-org/icu4x): LICENSE
 - zerovec 0.11.9 (Unicode-3.0, https://github.com/unicode-org/icu4x): LICENSE
 - zerovec-derive 0.11.7 (Unicode-3.0, https://github.com/unicode-org/icu4x): LICENSE
+- confusables.txt 18.0.0 (Unicode-3.0, https://www.unicode.org/Public/security/), the source
+  of the table in app/tern/src/attention/lookalikes.rs: Copyright © 2026 Unicode, Inc.
 
 UNICODE LICENSE V3
 

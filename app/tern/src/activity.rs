@@ -482,7 +482,8 @@ struct Text<'a> {
 /// ask and the state alone are longer.
 ///
 /// When over [`MAX_PLAIN`], secondary enrichments trim first (non-lead
-/// steps, ask detail, trailing roster entries, done receipt, title), then
+/// steps, the detail of an ask without buttons, trailing roster entries, done
+/// receipt, title), then
 /// the end of `message`, and only once `message` is gone the end of
 /// `label`, each cut between characters.
 fn text(shown: &Shown, host: &str, at: u64, seq: u64) -> Vec<u8> {
@@ -529,7 +530,8 @@ fn text(shown: &Shown, host: &str, at: u64, seq: u64) -> Vec<u8> {
 		agent.step.clear();
 	}
 	let mut ask = shown.ask.clone();
-	if let Some(a) = &mut ask {
+	// What buttons answer shows whole.
+	if let Some(a) = ask.as_mut().filter(|a| !a.answerable()) {
 		a.detail = None;
 	}
 	let candidate = serialize(
@@ -994,6 +996,27 @@ mod tests {
 				.message
 				.starts_with(told["message"].as_str().expect("a message"))
 		);
+	}
+
+	#[test]
+	fn an_ask_with_buttons_keeps_its_detail_however_little_room_is_left() {
+		let mut waits = pane("omp", Waiting, 1);
+		waits.message = "m".repeat(MAX_PLAIN);
+		waits.ask = Some(Ask {
+			id: String::from("q1"),
+			text: String::from("Run it?"),
+			detail: Some(String::from("Deletes the cache")),
+			expires: Some(600),
+			..Ask::default()
+		});
+		let detail = |waits: &Pane| {
+			let told = shown(std::slice::from_ref(waits)).expect("shown");
+			let json = content(&told, "devbox", 2, 1, &KEY, GRANT).expect("content");
+			said(&json)["ask"]["detail"].as_str().map(str::to_owned)
+		};
+		assert_eq!(detail(&waits).as_deref(), Some("Deletes the cache"));
+		waits.ask.as_mut().expect("the ask").id.clear();
+		assert_eq!(detail(&waits), None, "without buttons it gives way");
 	}
 
 	#[test]

@@ -189,7 +189,24 @@ fn keycap_on(map: Keymap, key: &str) -> String {
 		return key.to_uppercase();
 	}
 	let lower = key.to_ascii_lowercase();
-	let (apple, pc) = match lower.as_str() {
+	if let Some((apple, pc)) = named_key(&lower) {
+		return match map {
+			Keymap::Apple => apple,
+			Keymap::Pc => pc,
+		}
+		.to_owned();
+	}
+	if is_function_key(&lower) {
+		key.to_ascii_uppercase()
+	} else {
+		key.to_owned()
+	}
+}
+
+/// The caps of the key named `lower` (lower case) on Apple's keyboards and on
+/// PCs'; `None` for a name not known here.
+fn named_key(lower: &str) -> Option<(&'static str, &'static str)> {
+	Some(match lower {
 		"ctrl" | "control" => ("⌃", "Ctrl"),
 		"alt" | "option" | "opt" => ("⌥", "Alt"),
 		"shift" => ("⇧", "Shift"),
@@ -209,16 +226,34 @@ fn keycap_on(map: Keymap, key: &str) -> String {
 		"pagedown" | "page_down" => ("⇟", "PgDn"),
 		"home" => ("↖", "Home"),
 		"end" => ("↘", "End"),
-		_ if lower.starts_with('f') && lower[1..].bytes().all(|b| b.is_ascii_digit()) => {
-			return key.to_ascii_uppercase();
-		},
-		_ => return key.to_owned(),
-	};
-	match map {
-		Keymap::Apple => apple,
-		Keymap::Pc => pc,
-	}
-	.to_owned()
+		_ => return None,
+	})
+}
+
+/// Whether `lower` (lower case) names a function key: `f5`.
+fn is_function_key(lower: &str) -> bool {
+	lower
+		.strip_prefix('f')
+		.is_some_and(|number| number.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// Whether `keys` name one chord: modifiers and at most one other key, each a
+/// name [`keycap`] knows or an ASCII character. Any other name shows as
+/// written, so it may say anything, as may several characters.
+pub fn names_chord(keys: &[impl AsRef<str>]) -> bool {
+	let mut keyed = false;
+	keys.iter().all(|key| {
+		let key = key.as_ref();
+		let lower = key.to_ascii_lowercase();
+		let named = named_key(&lower);
+		if named.is_some_and(|(_, pc)| matches!(pc, "Ctrl" | "Alt" | "Shift" | "Super" | WIN)) {
+			return true;
+		}
+		let known = named.is_some()
+			|| matches!(key.as_bytes(), [c] if c.is_ascii_graphic())
+			|| key.len() <= 3 && is_function_key(&lower);
+		known && !std::mem::replace(&mut keyed, true)
+	})
 }
 
 fn named_caps(map: Keymap, keys: &[impl AsRef<str>]) -> Vec<String> {

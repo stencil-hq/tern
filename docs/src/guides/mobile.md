@@ -118,7 +118,11 @@ A paired computer reaches the phone while Tern is closed there:
   are doing, one per computer, and **Allow** and **Deny** when one asks for
   approval. On an iPhone (iOS 17.2 or later) it is also in the Dynamic
   Island; on Android it is an ongoing notification, a Live Update on
-  Android 16.
+  Android 16. A request that does not fit there whole has no buttons, nor
+  does one with an answer missing there, such as **Always**, **Skip** or
+  **Cancel**, with two answers that look the same, or with answers that mix
+  Hebrew or Arabic with other letters or digits: open Tern to read and answer
+  it.
 
 **Settings › Agents › Notifications** on the phone chooses what it gets:
 **Needs attention** (on), **Turn finished** (off) and **Live Activity**

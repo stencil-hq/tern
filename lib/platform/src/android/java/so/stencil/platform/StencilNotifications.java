@@ -8,20 +8,23 @@ import android.app.PendingIntent;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
+import android.content.res.Configuration;
 import android.graphics.drawable.Icon;
 import android.net.Uri;
 import android.os.Build;
+import android.service.notification.StatusBarNotification;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.UUID;
 
 /**
  * The app's notifications in the system's shade, for native code's Host::notify
  * (notify.rs), and the permission to post them.
  *
  * A notification is tagged with its id, so a later one with the same id replaces
- * it. Tapping it brings the activity forward with an ACTION_OPEN intent; each of
- * its buttons broadcasts ACTION_BUTTON to NotificationReceiver, which leaves the
- * activity where it is. Android 13 asks the user before the first one shows: what
+ * it. Tapping it brings the activity forward with an ACTION_OPEN intent, and so does
+ * the button HeadsUp.OPEN; each of its other buttons broadcasts ACTION_BUTTON to
+ * NotificationReceiver, which leaves the activity where it is. Android 13 asks the user before the first one shows: what
  * is posted while that question is open waits for the answer.
  *
  * The messaging service posts what a host pushed the same way (postPushed), also
@@ -38,7 +41,7 @@ final class StencilNotifications {
     static final String ACTION_BUTTON = "so.stencil.platform.action.NOTIFICATION_BUTTON";
     /** The notification's id (String). */
     static final String EXTRA_ID = "so.stencil.platform.extra.NOTIFICATION_ID";
-    /** The pressed button's id (String). */
+    /** The pressed button's id (String); for the one that opens the app its post's name for it. */
     static final String EXTRA_ACTION = "so.stencil.platform.extra.NOTIFICATION_ACTION";
     /**
      * requestPermissions' code for PERMISSION (camera.rs asks with 1, storage.rs with 2,
@@ -51,6 +54,8 @@ final class StencilNotifications {
     private static final int PERMISSION_SDK = 33;
     // Android 12, which added Notification.Action.Builder.setAuthenticationRequired.
     private static final int AUTHENTICATION_SDK = 31;
+    // The extra of a notification that names its button HeadsUp.OPEN (ShownButtons.named).
+    private static final String OPENS = "so.stencil.platform.extra.OPENS";
     // The channel of notifications that name none, labeled as the app.
     private static final String DEFAULT_CHANNEL = "default";
     // The app's drawable for the status bar; without one, the app's icon.
@@ -71,6 +76,8 @@ final class StencilNotifications {
     private static boolean refused;
     // Posted while asking, by id: shown once the user allows them.
     private static final Map<String, Notification> waiting = new LinkedHashMap<>();
+    // The buttons of what this process posted last under each id.
+    private static final ShownButtons shown = new ShownButtons();
 
     private StencilNotifications() {}
 
@@ -83,8 +90,10 @@ final class StencilNotifications {
      * {@code subtitle} (null for none) is the sub text beside the app's name and
      * {@code body} expands. Button i is {@code actionLabels[i]}, reported as
      * {@code actionIds[i]}, and with {@code actionUnlock[i]} asks for the device to
-     * be unlocked first (Android 12+). {@code silent} posts without sound,
-     * vibration or a heads-up. The channel {@code channelId} is created when new,
+     * be unlocked first (Android 12+); with one of those, the buttons show only where
+     * a heads-up shows all of {@code title}, {@code body} and its label, if need be without
+     * the one that opens the app (HeadsUp). {@code silent} posts without sound, vibration or a
+     * heads-up. The channel {@code channelId} is created when new,
      * named {@code channelName} and interrupting when {@code urgent}; a null one is
      * the default channel, named after the app.
      */
@@ -100,10 +109,12 @@ final class StencilNotifications {
         }
         // The system keeps an existing channel as the user set it up.
         manager.createNotificationChannel(channel(channelId, name, urgent));
-        Notification notification = build(activity, id, title, subtitle, body, actionIds,
+        String[] names = ShownButtons.named(actionIds, UUID.randomUUID().toString());
+        Notification notification = build(activity, id, title, subtitle, body, actionIds, names,
                 actionLabels, actionUnlock, silent, channelId);
 
         waiting.remove(id);
+        shown.posted(id, names);
         if (manager.areNotificationsEnabled()) {
             manager.notify(id, 0, notification);
             return true;
@@ -134,8 +145,9 @@ final class StencilNotifications {
         channel.setDescription(description);
         manager.createNotificationChannel(channel);
         waiting.remove(id);
+        shown.posted(id, NO_ACTIONS);
         manager.notify(id, 0, build(context, id, title, subtitle, body, NO_ACTIONS, NO_ACTIONS,
-                new boolean[0], false, channelId));
+                NO_ACTIONS, new boolean[0], false, channelId));
         return true;
     }
 
@@ -146,14 +158,15 @@ final class StencilNotifications {
 
     /**
      * The notification {@code id} for the channel {@code channelId}, as post
-     * describes it. A tap opens StencilActivity, started when the process has none.
+     * describes it, its buttons told apart by {@code names} (ShownButtons). A tap opens StencilActivity, started when the process has none.
      */
     private static Notification build(Context context, String id, String title, String subtitle,
-            String body, String[] actionIds, String[] actionLabels, boolean[] actionUnlock,
-            boolean silent, String channelId) {
-        Intent open = new Intent(ACTION_OPEN, identity(id, null), context, StencilActivity.class)
+            String body, String[] actionIds, String[] names, String[] actionLabels,
+            boolean[] actionUnlock, boolean silent, String channelId) {
+        Intent tap = new Intent(ACTION_OPEN, identity(id, null), context, StencilActivity.class)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 .putExtra(EXTRA_ID, id);
+        PendingIntent open = PendingIntent.getActivity(context, 0, tap, PENDING);
         Notification.Builder builder = new Notification.Builder(context, channelId)
                 .setSmallIcon(icon(context))
                 .setContentTitle(title)
@@ -161,20 +174,29 @@ final class StencilNotifications {
                 .setStyle(new Notification.BigTextStyle().bigText(body))
                 .setShowWhen(true)
                 .setAutoCancel(true)
-                .setContentIntent(PendingIntent.getActivity(context, 0, open, PENDING));
+                .setContentIntent(open);
         if (subtitle != null) {
             builder.setSubText(subtitle);
         }
         if (silent) {
             builder.setGroup(SILENT_GROUP).setGroupAlertBehavior(Notification.GROUP_ALERT_SUMMARY);
         }
-        for (int i = 0; i < actionIds.length; i++) {
-            Intent press = new Intent(ACTION_BUTTON, identity(id, actionIds[i]), context,
-                    NotificationReceiver.class)
+        Configuration device = context.getResources().getConfiguration();
+        int buttons = HeadsUp.count(actionIds, actionUnlock, actionLabels, title, body,
+                device.fontScale, device.screenWidthDp);
+        for (int i = 0; i < buttons; i++) {
+            boolean opens = HeadsUp.OPEN.equals(actionIds[i]);
+            Intent press = new Intent(opens ? ACTION_OPEN : ACTION_BUTTON, identity(id, names[i]),
+                    context, opens ? StencilActivity.class : NotificationReceiver.class)
                     .putExtra(EXTRA_ID, id)
-                    .putExtra(EXTRA_ACTION, actionIds[i]);
+                    .putExtra(EXTRA_ACTION, names[i]);
+            if (opens) {
+                press.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                builder.getExtras().putString(OPENS, names[i]);
+            }
             Notification.Action.Builder action = new Notification.Action.Builder((Icon) null,
-                    actionLabels[i], PendingIntent.getBroadcast(context, 0, press, PENDING));
+                    actionLabels[i], opens ? PendingIntent.getActivity(context, 0, press, PENDING)
+                            : PendingIntent.getBroadcast(context, 0, press, PENDING));
             if (actionUnlock[i] && Build.VERSION.SDK_INT >= AUTHENTICATION_SDK) {
                 action.setAuthenticationRequired(true);
             }
@@ -186,7 +208,38 @@ final class StencilNotifications {
     /** Takes the notification {@code id} out of the shade, or out of those waiting. */
     static synchronized void remove(Context context, String id) {
         waiting.remove(id);
+        shown.removed(id);
         context.getSystemService(NotificationManager.class).cancel(id, 0);
+    }
+
+    /**
+     * Takes the notification {@code id} out of the shade once its button {@code action}
+     * was pressed; not when another post took its place since, or an earlier process
+     * posted it.
+     */
+    static synchronized void pressed(Context context, String id, String action) {
+        if (shown.has(id, action)) {
+            remove(context, id);
+        }
+    }
+
+    /**
+     * Takes the notification {@code id} out of the shade once its button {@code name} that
+     * opens the app was pressed, also one an earlier process posted; not when another post
+     * took its place since.
+     */
+    static synchronized void opened(Context context, String id, String name) {
+        if (shown.knows(id)) {
+            pressed(context, id, name);
+            return;
+        }
+        NotificationManager manager = context.getSystemService(NotificationManager.class);
+        for (StatusBarNotification posted : manager.getActiveNotifications()) {
+            if (id.equals(posted.getTag())
+                    && name.equals(posted.getNotification().extras.getString(OPENS))) {
+                manager.cancel(id, 0);
+            }
+        }
     }
 
     /** Asks the user to allow notifications ahead of the first one, unless answered. */

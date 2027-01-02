@@ -22,6 +22,8 @@ use std::{
 
 use futures_core::Stream as _;
 use stencil_thread::{Builder, Qos};
+#[cfg(feature = "notifications")]
+use zbus::names::OwnedUniqueName;
 use zbus::{
 	Connection, MatchRule, Message as BusMessage, MessageStream, OwnedVariant, Variant,
 	connection::Builder as BusBuilder, message::Type as MessageType,
@@ -363,6 +365,10 @@ struct State {
 	/// that posted each and the app's id for it.
 	#[cfg(feature = "notifications")]
 	shown:    HashMap<u32, (u64, String)>,
+	/// The server that shows them (its unique bus name): the ids are its own,
+	/// and so are the signals about them.
+	#[cfg(feature = "notifications")]
+	server:   Option<OwnedUniqueName>,
 	/// The last notification found no server to show it (logged once).
 	#[cfg(feature = "notifications")]
 	unserved: bool,
@@ -376,6 +382,8 @@ impl State {
 			settings: DesktopSettings::default(),
 			#[cfg(feature = "notifications")]
 			shown: HashMap::new(),
+			#[cfg(feature = "notifications")]
+			server: None,
 			#[cfg(feature = "notifications")]
 			unserved: false,
 		}
@@ -411,6 +419,14 @@ impl State {
 		let (Some(interface), Some(member)) = (header.interface(), header.member()) else {
 			return;
 		};
+		// Another server counts its notifications from the same numbers.
+		#[cfg(feature = "notifications")]
+		if interface.as_str() == NOTIFICATIONS
+			&& header.sender().map(|sender| sender.as_str())
+				!= self.server.as_ref().map(|server| server.as_str())
+		{
+			return;
+		}
 		let body = message.body();
 		match (interface.as_str(), member.as_str()) {
 			(SETTINGS, "SettingChanged") => {
@@ -471,28 +487,78 @@ impl State {
 	/// (the `default` action, "Open") or answered with one of its actions.
 	#[cfg(feature = "notifications")]
 	fn notify(&mut self, conn: &Connection, window: u64, notification: &Notification) {
-		let replaces = self.server_id(&notification.id).unwrap_or(0);
-		let body = notify_body(app_identity(), replaces, notification);
-		let posted = wait(conn.call_method(
-			Some(NOTIFICATIONS),
-			NOTIFICATIONS_PATH,
-			Some(NOTIFICATIONS),
-			"Notify",
-			&body,
-		))
-		.and_then(|reply| reply.body().deserialize::<u32>());
+		let mut posted = self.post(conn, window, notification);
+		// The server left after it said what it can: its successor is asked anew.
+		if let Err(zbus::Error::FDO(error)) = &posted
+			&& matches!(**error, zbus::fdo::Error::ServiceUnknown(_))
+		{
+			posted = self.post(conn, window, notification);
+		}
 		match posted {
-			Ok(server) => {
-				self.shown.remove(&replaces);
-				self.shown.insert(server, (window, notification.id.clone()));
-				self.unserved = false;
-			},
+			Ok(()) => self.unserved = false,
 			Err(error) if !self.unserved => {
 				tracing::warn!(%error, "no notification server: notifications are not shown");
 				self.unserved = true;
 			},
 			Err(_) => {},
 		}
+	}
+
+	/// [`State::notify`] to the server that runs now. What it is sent depends on
+	/// what it says it can show, so it goes to that very server and never to
+	/// another that took the name since.
+	#[cfg(feature = "notifications")]
+	fn post(
+		&mut self,
+		conn: &Connection,
+		window: u64,
+		notification: &Notification,
+	) -> zbus::Result<()> {
+		// Asked each time by its well-known name, which starts one if need be.
+		let said = wait(conn.call_method(
+			Some(NOTIFICATIONS),
+			NOTIFICATIONS_PATH,
+			Some(NOTIFICATIONS),
+			"GetCapabilities",
+			&(),
+		));
+		let sender = |reply: &BusMessage| -> Option<OwnedUniqueName> {
+			Some(reply.header().sender()?.to_owned().into())
+		};
+		// One that does not say gets what any server can show.
+		let (asked, capabilities) = said.map_or_else(
+			|_| (None, Vec::new()),
+			|said| (sender(&said), said.body().deserialize().unwrap_or_default()),
+		);
+		// The numbers of what it shows are its own.
+		let replaces = (asked.is_some() && asked == self.server)
+			.then(|| self.server_id(&notification.id))
+			.flatten()
+			.unwrap_or(0);
+		let body = notify_body(app_identity(), replaces, notification, &capabilities);
+		let reply = wait(
+			conn.call_method(
+				Some(
+					asked
+						.as_ref()
+						.map_or(NOTIFICATIONS, |server| server.as_str()),
+				),
+				NOTIFICATIONS_PATH,
+				Some(NOTIFICATIONS),
+				"Notify",
+				&body,
+			),
+		)?;
+		let shown: u32 = reply.body().deserialize()?;
+		let server = sender(&reply);
+		if server != self.server {
+			// What an earlier one showed went with it.
+			self.shown.clear();
+			self.server = server;
+		}
+		self.shown.retain(|_, (_, id)| *id != notification.id);
+		self.shown.insert(shown, (window, notification.id.clone()));
+		Ok(())
 	}
 
 	/// Closes this process's notification `id`, if it is showing.
@@ -503,7 +569,7 @@ impl State {
 		};
 		self.shown.remove(&server);
 		let closed = wait(conn.call_method(
-			Some(NOTIFICATIONS),
+			self.server.as_ref().map(|server| server.as_str()),
 			NOTIFICATIONS_PATH,
 			Some(NOTIFICATIONS),
 			"CloseNotification",
@@ -524,7 +590,7 @@ type NotifyBody<'a> = (
 	u32,
 	&'a str,
 	String,
-	&'a str,
+	Cow<'a, str>,
 	Vec<Cow<'a, str>>,
 	HashMap<&'static str, Variant<'a>>,
 	i32,
@@ -536,12 +602,19 @@ type NotifyBody<'a> = (
 /// The `desktop-entry` hint links the notification to `<app.id>.desktop`, and
 /// `app_icon` names the themed icon installed under `app.id` when `app` ships
 /// an installable theme-size PNG; expiry is left to the server (`-1`).
+///
+/// The body is plain text: a server whose `capabilities` say it reads markup
+/// (`body-markup`) gets it escaped. One that does not say it shows a body gets
+/// no button that has consequences ([`crate::NotificationAction::unlock`]), nor
+/// those beside it.
 #[cfg(feature = "notifications")]
 fn notify_body<'a>(
 	app: &'a AppIdentity,
 	replaces: u32,
 	notification: &'a Notification,
+	capabilities: &[String],
 ) -> NotifyBody<'a> {
+	let can = |capability: &str| capabilities.iter().any(|c| c == capability);
 	let summary = match &notification.subtitle {
 		Some(subtitle) => format!("{} — {subtitle}", notification.title),
 		None => notification.title.clone(),
@@ -550,7 +623,9 @@ fn notify_body<'a>(
 	let mut actions = Vec::with_capacity(2 + notification.actions.len() * 2);
 	actions.push(Cow::Borrowed("default"));
 	actions.push(open);
-	for action in &notification.actions {
+	let buttons = notification.actions.as_slice();
+	let answers = can("body") || !buttons.iter().any(|action| action.unlock);
+	for action in buttons.iter().filter(|_| answers) {
 		actions.push(Cow::Borrowed(action.id.as_str()));
 		actions.push(Cow::Borrowed(action.label.as_str()));
 	}
@@ -572,7 +647,22 @@ fn notify_body<'a>(
 	} else {
 		""
 	};
-	(app.name.as_str(), replaces, icon, summary, notification.body.as_str(), actions, hints, -1_i32)
+	let body = if can("body-markup") {
+		escaped(&notification.body)
+	} else {
+		Cow::Borrowed(notification.body.as_str())
+	};
+	(app.name.as_str(), replaces, icon, summary, body, actions, hints, -1_i32)
+}
+
+/// `text` as markup that reads as `text`.
+#[cfg(feature = "notifications")]
+fn escaped(text: &str) -> Cow<'_, str> {
+	if !text.contains(['&', '<', '>']) {
+		return Cow::Borrowed(text);
+	}
+	let text = text.replace('&', "&amp;");
+	Cow::Owned(text.replace('<', "&lt;").replace('>', "&gt;"))
 }
 
 /// Applies one portal setting's `value` (inside as many variants as the
@@ -676,6 +766,10 @@ mod tests {
 			}
 		}
 
+		fn capabilities(names: &[&str]) -> Vec<String> {
+			names.iter().map(|&name| name.to_owned()).collect()
+		}
+
 		fn round_trip(body: &NotifyBody<'_>) -> WireNotify {
 			let msg = BusMessage::method_call(NOTIFICATIONS_PATH, "Notify")
 				.interface(NOTIFICATIONS)
@@ -704,7 +798,7 @@ mod tests {
 				channel:  None,
 			};
 			let (app_name, replaces, app_icon, summary, text, actions, hints, expiry) =
-				round_trip(&notify_body(&app, 7, &notification));
+				round_trip(&notify_body(&app, 7, &notification, &capabilities(&["body"])));
 			assert_eq!(app_name, "Example");
 			assert_eq!(replaces, 7);
 			assert_eq!(app_icon, "com.example.app");
@@ -737,6 +831,170 @@ mod tests {
 		}
 
 		#[test]
+		fn a_body_reads_as_written_on_every_server() {
+			let app = identity("com.example.app", None);
+			let sent = |body: &str, names: &[&str]| {
+				let notification = Notification { body: body.to_owned(), ..Notification::default() };
+				round_trip(&notify_body(&app, 0, &notification, &capabilities(names))).4
+			};
+			for (said, markup) in [
+				("Exit code 1", "Exit code 1"),
+				("R&D: 1 < 2", "R&amp;D: 1 &lt; 2"),
+				("Bash a<U+00AD>;sort <in>out?", "Bash a&lt;U+00AD&gt;;sort &lt;in&gt;out?"),
+				("echo &amp; <b>ls</b>", "echo &amp;amp; &lt;b&gt;ls&lt;/b&gt;"),
+			] {
+				assert_eq!(sent(said, &["actions", "body", "body-markup"]), markup);
+				assert_eq!(sent(said, &["actions", "body"]), said, "it would show the escapes");
+				assert_eq!(sent(said, &[]), said);
+			}
+		}
+
+		#[test]
+		fn a_server_that_shows_no_body_gets_no_button_with_consequences() {
+			let app = identity("com.example.app", None);
+			let sent = |unlock: bool, names: &[&str]| {
+				let action = |id: &str, unlock| NotificationAction {
+					id: id.to_owned(),
+					label: id.to_owned(),
+					unlock,
+				};
+				let notification = Notification {
+					body: "ls?".to_owned(),
+					actions: vec![action("allow", unlock), action("deny", false)],
+					..Notification::default()
+				};
+				round_trip(&notify_body(&app, 0, &notification, &capabilities(names)))
+					.5
+					.len()
+					/ 2
+			};
+			assert_eq!(sent(true, &["actions", "body"]), 3);
+			assert_eq!(sent(true, &["actions"]), 1, "a click still opens it");
+			assert_eq!(sent(true, &[]), 1, "nor one that does not say");
+			assert_eq!(sent(false, &["actions"]), 3);
+		}
+
+		/// A session bus on which notification servers come and go: each has its
+		/// unique name and what it says it can show, the first the current one.
+		/// Hands over what each was asked to show, with its buttons.
+		struct Bus {
+			conn:  Connection,
+			shows: flume::Receiver<(String, Vec<String>)>,
+			end:   Connection,
+		}
+
+		/// A bus whose name passes to the next of `servers` once one said what it
+		/// can; the one before `stays` or is gone.
+		fn bus(servers: Vec<(&'static str, &'static [&'static str])>, stays: bool) -> Bus {
+			let (ours, theirs) = std::os::unix::net::UnixStream::pair().expect("a socket");
+			let (tx, shows) = flume::unbounded();
+			let (up, end) = flume::bounded(1);
+			let _runtime = stencil_os::io(Qos::User).enter();
+			Builder::new("test-bus", Qos::User)
+				.spawn(move || {
+					let _runtime = stencil_os::io(Qos::User).enter();
+					let conn = wait(
+						BusBuilder::unix_stream(theirs)
+							.server(zbus::Guid::generate())
+							.p2p()
+							.build(),
+					)
+					.expect("the bus");
+					let mut calls = MessageStream::from(&conn);
+					up.send(conn.clone()).expect("the test waits");
+					let mut at = 0;
+					let mut ids = 0_u32;
+					while let Some(Ok(call)) = wait(poll_fn(|cx| Pin::new(&mut calls).poll_next(cx))) {
+						if call.message_type() != MessageType::MethodCall {
+							continue;
+						}
+						let header = call.header();
+						let to = header.destination().expect("a destination").to_string();
+						let server = if to == NOTIFICATIONS {
+							Some(at)
+						} else {
+							servers
+								.iter()
+								.position(|(name, _)| *name == to)
+								.filter(|&server| stays || server >= at)
+						};
+						let Some((name, can)) = server.map(|server| servers[server]) else {
+							let gone = "org.freedesktop.DBus.Error.ServiceUnknown";
+							let reply = BusMessage::error(&header, gone)
+								.build(&"it left")
+								.expect("an error reply");
+							wait(conn.send(&reply)).expect("sent");
+							continue;
+						};
+						let reply = BusMessage::method_return(&header).sender(name);
+						let reply = if header
+							.member()
+							.is_some_and(|m| m.as_str() == "GetCapabilities")
+						{
+							at = (at + 1).min(servers.len() - 1);
+							reply.build(&can.to_vec())
+						} else {
+							let body = call.body();
+							let asked: WireNotify = body.deserialize().expect("a notification");
+							tx.send((name.to_owned(), asked.5)).expect("the test waits");
+							ids += 1;
+							reply.build(&ids)
+						};
+						wait(conn.send(&reply.expect("a reply"))).expect("sent");
+					}
+				})
+				.expect("the bus's thread");
+			crate::set_app_identity(identity("com.example.app", None));
+			let conn = wait(BusBuilder::unix_stream(ours).p2p().build()).expect("a connection");
+			Bus { conn, shows, end: end.recv().expect("the bus") }
+		}
+
+		fn approval() -> Notification {
+			let action = |id: &str, unlock| NotificationAction {
+				id: id.to_owned(),
+				label: id.to_owned(),
+				unlock,
+			};
+			Notification {
+				id: "pane:1".to_owned(),
+				body: "Bash ls?".to_owned(),
+				actions: vec![action("allow", true), action("deny", false)],
+				..Notification::default()
+			}
+		}
+
+		#[test]
+		fn a_server_gets_only_the_buttons_it_said_it_can_show_the_request_of() {
+			const FULL: &[&str] = &["actions", "body"];
+			for (stays, shown_by, buttons) in [(true, ":1.7", 3), (false, ":1.8", 1)] {
+				let bus = bus(vec![(":1.7", FULL), (":1.8", &["actions"])], stays);
+				let mut state = State::new(Arc::new(Waker::new().expect("a waker")));
+				state.notify(&bus.conn, 1, &approval());
+				let (server, actions) = bus.shows.try_recv().expect("it shows");
+				assert_eq!((&*server, actions.len() / 2), (shown_by, buttons), "stays: {stays}");
+				assert!(bus.shows.is_empty(), "once");
+			}
+		}
+
+		#[test]
+		fn only_the_server_that_shows_a_notification_says_what_became_of_it() {
+			let bus = bus(vec![(":1.7", &["actions", "body"])], true);
+			let mut state = State::new(Arc::new(Waker::new().expect("a waker")));
+			state.notify(&bus.conn, 1, &approval());
+			let closed = |sender: &'static str| {
+				BusMessage::signal(NOTIFICATIONS_PATH, NOTIFICATIONS, "NotificationClosed")
+					.sender(sender)
+					.build(&(1_u32, 2_u32))
+					.expect("a signal")
+			};
+			state.handle(&closed(":1.8"));
+			assert!(state.server_id("pane:1").is_some(), "another server's number 1");
+			state.handle(&closed(":1.7"));
+			assert_eq!(state.server_id("pane:1"), None);
+			drop(bus.end);
+		}
+
+		#[test]
 		fn notify_omits_icon_without_installable_png_and_desktop_entry_without_id() {
 			const EMPTY_ICON: AppIcon = AppIcon { png: &[], icns: &[], ico: &[] };
 			const UNINSTALLABLE_ICON: AppIcon =
@@ -752,7 +1010,7 @@ mod tests {
 			for icon in [None, Some(&EMPTY_ICON), Some(&UNINSTALLABLE_ICON)] {
 				let app = identity("com.example.tool", icon);
 				let (_, _, app_icon, summary, _, _, hints, _) =
-					round_trip(&notify_body(&app, 0, &notification));
+					round_trip(&notify_body(&app, 0, &notification, &[]));
 				assert_eq!(app_icon, "");
 				assert_eq!(summary, "Done");
 				assert_eq!(
@@ -766,7 +1024,7 @@ mod tests {
 
 			let no_id = identity("", Some(&ICON));
 			let (_, _, app_icon, _, _, _, hints, _) =
-				round_trip(&notify_body(&no_id, 0, &notification));
+				round_trip(&notify_body(&no_id, 0, &notification, &[]));
 			assert_eq!(app_icon, "");
 			assert!(!hints.contains_key("desktop-entry"));
 		}

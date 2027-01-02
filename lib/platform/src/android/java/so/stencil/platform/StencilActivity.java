@@ -1182,6 +1182,12 @@ public final class StencilActivity extends NativeActivity {
             if (id == null) {
                 return;
             }
+            // The system takes a tapped one out of the shade, but not one whose button opens
+            // the app. A newer one may have taken its place since.
+            String button = intent.getStringExtra(StencilNotifications.EXTRA_ACTION);
+            if (button != null) {
+                StencilNotifications.opened(this, id, button);
+            }
             if (clicksReady) {
                 nativeNotificationClicked(id, null);
             } else {
@@ -1221,16 +1227,19 @@ public final class StencilActivity extends NativeActivity {
     }
 
     /**
-     * NotificationReceiver's report (UI thread) that button {@code action} of the
-     * notification {@code id} was pressed: whether native code took it. It runs
-     * only under the activity, so a process the broadcast started has none to tell.
+     * Whether native code hears a pressed button (UI thread). It runs only under the
+     * activity, so in a process the broadcast started nothing does.
      */
-    static boolean notificationButton(String id, String action) {
-        if (!clicksReady) {
-            return false;
-        }
+    static boolean hearsButtons() {
+        return clicksReady;
+    }
+
+    /**
+     * NotificationReceiver's report (UI thread) that button {@code action} of the
+     * notification {@code id} was pressed, once hearsButtons.
+     */
+    static void notificationButton(String id, String action) {
         nativeNotificationClicked(id, action);
-        return true;
     }
 
     /**

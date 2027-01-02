@@ -318,6 +318,11 @@ mod ios;
 mod keycodes;
 #[cfg(all(feature = "webview", any(target_os = "macos", target_os = "ios")))]
 mod layers;
+// Which notification a click on Apple's systems was made on, tested everywhere.
+#[cfg(all(test, not(any(target_os = "macos", target_os = "ios"))))]
+#[allow(dead_code, reason = "only its tests run off Apple's systems")]
+#[path = "mac/posted.rs"]
+mod mac_posted;
 // The iOS host's text-input document, tested everywhere.
 #[cfg(all(test, not(target_os = "ios")))]
 #[allow(dead_code, reason = "only its tests run off iOS")]

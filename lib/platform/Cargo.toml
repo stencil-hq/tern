@@ -206,6 +206,10 @@ x11rb.workspace = true
 xkbcommon-dl.workspace = true
 zbus.workspace = true
 
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+# A notification server on a socket, in place of the session bus.
+zbus = { workspace = true, features = ["p2p"] }
+
 [target.'cfg(target_os = "android")'.dependencies]
 android-activity.workspace = true
 jni.workspace = true

@@ -9,7 +9,9 @@
 # (tests/activity-v1.json, the same key), that what shows and the state's order
 # come from that text and never from the members beside it, that a state whose
 # text does not open is dropped, and its states' order beside the
-# notifications'. None of these classes touches Android, so no SDK is needed;
+# notifications'. Likewise which text a heads-up shows whole beside its buttons
+# (HeadsUp), and which notification a pressed button takes down (ShownButtons).
+# None of these classes touches Android, so no SDK is needed;
 # StencilMessagingService and LiveUpdate themselves run only in an APK.
 #
 #   tools/android/test-push.sh
@@ -59,6 +61,8 @@ python3 tools/android/notification-resources.py "$work/res"
 "$javac" --release 8 -classpath "$json" -d "$work/classes" \
 	lib/platform/src/android/java/so/stencil/platform/PushPayload.java \
 	lib/platform/src/android/java/so/stencil/platform/PushStore.java \
+	lib/platform/src/android/java/so/stencil/platform/HeadsUp.java \
+	lib/platform/src/android/java/so/stencil/platform/ShownButtons.java \
 	lib/platform/src/android/java/so/stencil/platform/LiveUpdateState.java \
 	tools/android/tests/PushPayloadTest.java \
 	tools/android/tests/LiveUpdateStateTest.java

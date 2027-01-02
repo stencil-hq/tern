@@ -6,6 +6,7 @@ import android.app.NotificationManager;
 import android.app.PendingIntent;
 import android.content.Context;
 import android.content.Intent;
+import android.content.res.Configuration;
 import android.graphics.drawable.Icon;
 import android.os.Build;
 import android.service.notification.StatusBarNotification;
@@ -27,11 +28,12 @@ import java.util.Map;
  * The title is the agent's label, the sub text the phone's own label for the host
  * (the key store's, as on pushed notifications) and the text the agent's
  * message; while an agent works or waits the notification is ongoing and counts
- * the time since that began. An approval that can be answered adds Allow and Deny.
- * Both open the app with the answer (ACTION_ANSWER), which posts it: so the device
- * is unlocked first, for Deny too. A tap on the rest opens the app like a tap on
- * any of its notifications. A state that ended a turn is an ordinary notification
- * the user can swipe away, and an ended update leaves after the time it was given.
+ * the time since that began. An approval that can be answered, and that a heads-up
+ * notification shows whole, adds Allow and Deny. Both open the app with the answer
+ * (ACTION_ANSWER), which posts it: so the device is unlocked first, for Deny too. A tap
+ * on the rest opens the app like a tap on any of its notifications. A state that ended
+ * a turn is an ordinary notification the user can swipe away, and an ended update
+ * leaves after the time it was given.
  *
  * Android 16 promotes it to a Live Update (the status bar chip, the top of the
  * shade and the lock screen): the chip counts the time, or says "Allow?" while an
@@ -302,22 +304,12 @@ final class LiveUpdate {
         if (timeout != LIVE) {
             builder.setTimeoutAfter(timeout);
         }
-        if (running && state.ask != null) {
-            if (state.askInfo != null && !state.askInfo.options.isEmpty()) {
-                int count = Math.min(state.askInfo.options.size(), 3);
-                for (int i = 0; i < count; i++) {
-                    builder.addAction(answer(context, grant, state.ask, "opt:" + i,
-                            state.askInfo.options.get(i)));
-                }
-            } else {
-                builder.addAction(answer(context, grant, state.ask, "allow-once",
-                        labels.get("allow", 0)));
-                if (state.askInfo != null && state.askInfo.scopes) {
-                    builder.addAction(answer(context, grant, state.ask, "allow-session",
-                            labels.get("allow_session", 0)));
-                }
-                builder.addAction(answer(context, grant, state.ask, "deny",
-                        labels.get("deny", 0)));
+        Configuration device = context.getResources().getConfiguration();
+        if (running && state.ask != null
+                && state.fitsHeadsUp(device.fontScale, device.screenWidthDp, labels)) {
+            for (Map.Entry<String, String> button : state.answers(labels).entrySet()) {
+                builder.addAction(answer(context, grant, state.ask, button.getKey(),
+                        button.getValue()));
             }
         }
         if (running && Build.VERSION.SDK_INT >= PROMOTED_SDK) {
@@ -360,8 +352,8 @@ final class LiveUpdate {
     private static Notification.Action answer(Context context, String grant, String ask,
             String answer, String label) {
         Intent press = new Intent(ACTION_ANSWER,
-                StencilNotifications.identity(LiveUpdateState.id(grant), answer), context,
-                StencilActivity.class)
+                StencilNotifications.identity(LiveUpdateState.id(grant),
+                        LiveUpdateState.button(ask, answer)), context, StencilActivity.class)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 .putExtra(EXTRA_GRANT, grant)
                 .putExtra(EXTRA_ASK, ask)

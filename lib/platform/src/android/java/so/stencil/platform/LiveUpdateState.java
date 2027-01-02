@@ -3,8 +3,10 @@ package so.stencil.platform;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
@@ -244,6 +246,51 @@ final class LiveUpdateState {
     /** Whether an agent is under way or waits: the update is live and its timer runs. */
     boolean running() {
         return phase == Phase.WORKING || phase == Phase.WAITING;
+    }
+
+    /**
+     * What tells the button that gives {@code answer} to {@code ask} from every other one of
+     * its grant's update. The system hands an old button the extras of a newer one it cannot
+     * tell from it, and a press on it would then answer what was asked since.
+     */
+    static String button(String ask, String answer) {
+        return ask + "/" + answer;
+    }
+
+    /** The buttons that answer the ask, their labels by answer, in the order they show. */
+    Map<String, String> answers(Labels labels) {
+        Map<String, String> answers = new LinkedHashMap<>();
+        if (askInfo == null) {
+            return answers;
+        }
+        for (int i = 0; i < Math.min(askInfo.options.size(), 3); i++) {
+            answers.put("opt:" + i, askInfo.options.get(i));
+        }
+        if (answers.isEmpty()) {
+            answers.put("allow-once", labels.get("allow", 0));
+            if (askInfo.scopes) {
+                answers.put("allow-session", labels.get("allow_session", 0));
+            }
+            answers.put("deny", labels.get("deny", 0));
+        }
+        return answers;
+    }
+
+    /**
+     * Whether a heads-up notification shows all that its buttons answer, and their labels
+     * ({@link HeadsUp}). {@code fontScale} and {@code widthDp} are the device's.
+     */
+    boolean fitsHeadsUp(float fontScale, int widthDp, Labels labels) {
+        Map<String, String> answers = answers(labels);
+        if (answers.isEmpty()
+                || !HeadsUp.labels(answers.values(), fontScale, widthDp)) {
+            return false;
+        }
+        // Without a question of its own (version 1) the message is what is asked.
+        boolean titled = !askInfo.text.isEmpty();
+        return (!titled || HeadsUp.shows(title, HeadsUp.TITLE, fontScale, widthDp))
+                && (titled && askInfo.detail.isEmpty()
+                        || HeadsUp.shows(text, HeadsUp.BODY, fontScale, widthDp));
     }
 
     /**

@@ -36,7 +36,7 @@ use std::borrow::Cow;
 
 use stencil_i18n::tr;
 use stencil_term::{
-	Screen,
+	Screen, SurfaceId,
 	status::{Blocker, State},
 	surface::Derived,
 };
@@ -338,7 +338,8 @@ pub struct Needs {
 /// document ([`attention::prompt_all`], which reads that document alone).
 #[derive(Debug)]
 struct Asked {
-	surface: String,
+	/// The surface, and whether its program reads answers.
+	surface: (SurfaceId, bool),
 	prompt:  Derived<Option<Prompt>>,
 }
 
@@ -354,7 +355,8 @@ fn asked(
 		return None;
 	};
 	let epoch = surface.doc().epoch();
-	if let Some(seen) = asked.get(&pane).filter(|a| a.surface == surface.id())
+	let of = (surface.key(), surface.listens());
+	if let Some(seen) = asked.get(&pane).filter(|a| a.surface == of)
 		&& let Some(prompt) = seen.prompt.get(epoch)
 	{
 		return prompt.clone();
@@ -362,7 +364,7 @@ fn asked(
 	let prompt = attention::prompt_all(screen, "");
 	let mut read = Derived::default();
 	read.set(epoch, prompt.clone());
-	asked.insert(pane, Asked { surface: surface.id().to_owned(), prompt: read });
+	asked.insert(pane, Asked { surface: of, prompt: read });
 	prompt
 }
 
@@ -714,15 +716,11 @@ impl Needs {
 		let Some(item) = self.items.iter_mut().find(|i| i.key == key && i.live) else {
 			return false;
 		};
-		let Some(asked) = s
-			.pane(key.pane())
-			.and_then(|p| p.term.as_ref())
-			.and_then(|t| attention::prompt_all(t.screen(), ""))
-			.filter(|asked| item.prompt.as_ref() == Some(asked))
-		else {
+		let Some(asked) = &item.prompt else {
 			return false;
 		};
-		if !deliver(s, key.pane(), &asked, answer) {
+		let read = |screen: &Screen| attention::prompt_all(screen, "");
+		if !deliver(s, key.pane(), asked, answer, read) {
 			return false;
 		}
 		item.answered = Some(Answered::Says(Outcome::of(answer, asked.kind), now + ANSWERED_MS));
@@ -786,23 +784,42 @@ impl Needs {
 	}
 }
 
-/// Delivers `answer` to `prompt`, which pane `pane` waits on.
+/// Delivers `answer` to `asked`, which pane `pane` was seen to wait on.
 ///
 /// It goes through the prompt's surface events ([`Prompt::events`]), for a
-/// needs-you card's buttons and a notification's ([`crate::view::notices`]).
-/// False when `answer` does not apply or the pane runs no program.
-pub fn deliver(s: &mut Session, pane: u64, prompt: &Prompt, answer: Answer) -> bool {
-	let events = prompt.events(answer);
+/// needs-you card's buttons and a notification's ([`crate::view::notices`]),
+/// and only while the pane still asks that very request, as `read` reads it
+/// from the screen the answer goes through, over a link that is not lost.
+/// False when nothing went.
+pub fn deliver(
+	s: &mut Session,
+	pane: u64,
+	asked: &Prompt,
+	answer: Answer,
+	read: impl Fn(&Screen) -> Option<Prompt>,
+) -> bool {
+	let events = asked.events(answer);
 	if events.is_empty() {
 		return false;
 	}
 	let Some(term) = s.pane_mut(pane).and_then(|p| p.term.as_mut()) else {
 		return false;
 	};
-	for event in events {
-		term.respond(|screen| screen.surface_event(&event));
+	// What a lost link holds goes out once it is back, to whatever the program
+	// asks by then.
+	if term.input_held() {
+		return false;
 	}
-	true
+	let mut asks = false;
+	term.respond(|screen| {
+		asks = read(screen).as_ref() == Some(asked);
+		if asks {
+			for event in &events {
+				screen.surface_event(event);
+			}
+		}
+	});
+	asks
 }
 
 /// `text` when it says anything.
@@ -897,26 +914,88 @@ mod tests {
 			.collect()
 	}
 
-	#[test]
-	fn a_card_follows_its_surface_question_as_it_changes() {
-		let (mut s, fed) = session();
+	/// Pane `pane` runs a program that draws the surface [`OPEN`] opens, fed
+	/// through the inbox returned.
+	fn surfaced(s: &mut Session, pane: u64) -> (u64, Inbox) {
 		let feed = Inbox::new();
 		let screen = Screen::with_config(80, 24, stencil_term::Config {
 			surfaces: true,
 			..stencil_term::Config::default()
 		});
-		s.pane_mut(fed[3].0).expect("a pane").term = Some(Terminal::remote(screen, Played, &feed));
-		let pane = (fed[3].0, feed);
-		let frame = |seq: u64, ops: serde_json::Value| {
-			format!("\x1b_tsp;f;{}\x1b\\", serde_json::json!({"sf": "s1", "s": seq, "ops": ops}))
-		};
-		let open = format!(
-			"\x1b_tsp;o;{}\x1b\\",
-			serde_json::json!({"id": "s1", "mode": "inline", "role": "omp.session"})
-		);
+		s.pane_mut(pane).expect("a pane").term = Some(Terminal::remote(screen, Played, &feed));
+		(pane, feed)
+	}
+
+	const OPEN: &[u8] =
+		b"\x1b_tsp;o;{\"id\":\"s1\",\"mode\":\"inline\",\"role\":\"omp.session\"}\x1b\\";
+
+	/// Frame `seq` of that surface, doing `ops`.
+	fn frame(seq: u64, ops: &serde_json::Value) -> String {
+		format!("\x1b_tsp;f;{}\x1b\\", serde_json::json!({"sf": "s1", "s": seq, "ops": ops}))
+	}
+
+	/// Pane `pane`'s program waits to run `ls`, in frame 1.
+	fn asking(s: &mut Session, pane: u64) -> (u64, Inbox) {
+		let fed = surfaced(s, pane);
 		let ask = frame(
 			1,
-			serde_json::json!([[
+			&serde_json::json!([[
+				"add", "ask", "s1", null,
+				{"id": "ask", "k": "tool", "p": {
+					"title": "Bash", "target": "ls", "status": "ask", "ask": {"always": false}
+				}}
+			]]),
+		);
+		play(s, &fed, &[PERMISSION, OPEN, ask.as_bytes()].concat());
+		fed
+	}
+
+	/// Frame 2: the asking tool draws more, which only Tern shows.
+	fn detailed() -> String {
+		frame(
+			2,
+			&serde_json::json!([[
+				"add", "body", "ask", null,
+				{"id": "body", "k": "text", "p": {"text": "in /srv/www"}}
+			]]),
+		)
+	}
+
+	#[test]
+	fn a_card_put_off_stays_off_while_its_tool_asks_the_same() {
+		let (mut s, fed) = session();
+		let pane = asking(&mut s, fed[0].0);
+		let mut needs = Needs::default();
+		needs.sync(&s, 0.0);
+		let stage = [(Group::Approvals, vec![vec![pane.0]])];
+		assert_eq!(shows(&needs, Shelf::Stage), stage);
+		assert!(needs.later(Key::Waits(pane.0)));
+		play(&mut s, &pane, detailed().as_bytes());
+		needs.sync(&s, 1.0);
+		assert!(shows(&needs, Shelf::Stage).is_empty(), "still Bash ls?");
+		let other = frame(3, &serde_json::json!([["set", "ask", {"target": "rm -rf www"}]]));
+		play(&mut s, &pane, other.as_bytes());
+		needs.sync(&s, 2.0);
+		assert_eq!(shows(&needs, Shelf::Stage), stage, "another command");
+	}
+
+	#[test]
+	fn a_card_answers_a_tool_that_draws_more_since_and_asks_the_same() {
+		let (mut s, fed) = session();
+		let pane = asking(&mut s, fed[0].0);
+		let mut needs = Needs::default();
+		needs.sync(&s, 0.0);
+		play(&mut s, &pane, detailed().as_bytes());
+		assert!(needs.answer(&mut s, Key::Waits(pane.0), Answer::Once, 1.0));
+	}
+
+	#[test]
+	fn a_card_follows_its_surface_question_as_it_changes() {
+		let (mut s, fed) = session();
+		let pane = surfaced(&mut s, fed[3].0);
+		let ask = frame(
+			1,
+			&serde_json::json!([[
 				"add", "layer", "s1", null,
 				{"id": "layer", "k": "col", "c": [
 					{"id": "ask", "k": "overlay", "p": {"role": "omp.overlay.ask"}, "c": [
@@ -925,14 +1004,14 @@ mod tests {
 				]}
 			]]),
 		);
-		play(&mut s, &pane, &[QUESTION, open.as_bytes(), ask.as_bytes()].concat());
+		play(&mut s, &pane, &[QUESTION, OPEN, ask.as_bytes()].concat());
 		let mut needs = Needs::default();
 		let title = |needs: &Needs| needs.item(Key::Waits(pane.0)).map(|i| i.title.clone());
 		needs.sync(&s, 0.0);
 		assert_eq!(title(&needs).as_deref(), Some("Which database?"));
 		needs.sync(&s, 1.0);
 		assert_eq!(title(&needs).as_deref(), Some("Which database?"));
-		let reworded = frame(2, serde_json::json!([["set", "ask.q", {"md": "Which cache?"}]]));
+		let reworded = frame(2, &serde_json::json!([["set", "ask.q", {"md": "Which cache?"}]]));
 		play(&mut s, &pane, reworded.as_bytes());
 		needs.sync(&s, 2.0);
 		assert_eq!(title(&needs).as_deref(), Some("Which cache?"));

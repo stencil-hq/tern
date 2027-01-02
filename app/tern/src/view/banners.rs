@@ -74,6 +74,7 @@ use super::{
 	touch::{self, Haptic},
 };
 use crate::{
+	attention::shown,
 	inbox::{Entry, command_failed, completes, line},
 	session::{Alert, Session},
 };
@@ -636,7 +637,8 @@ fn create(app: &mut Tern, pane: u64, seq: u64, alert: Alert) -> NodeId {
 }
 
 /// Patch the slot in place, keeping the very same card and close control
-/// that the kit wired when the pane first announced an entry.
+/// that the kit wired when the pane first announced an entry. What hides in its
+/// text is marked, as in the toast it stands in for.
 fn patch(ui: &mut Document, card: NodeId, s: &Session, e: &Entry) -> bool {
 	let Some(label) = inbox::label(s, e.pane) else {
 		return false;
@@ -646,15 +648,16 @@ fn patch(ui: &mut Document, card: NodeId, s: &Session, e: &Entry) -> bool {
 		.map(|t| t.space)
 		.filter(|&id| id != s.space)
 		.and_then(|id| s.space_of(id))
-		.map_or("", |sp| sp.name.as_str());
+		.map_or_default(|sp| shown(sp.name.clone()));
 	let face = s
 		.pane(e.pane)
 		.map(|p| Card { mark: None, ..Card::of(s, p) });
 	let (line, machine) = line(e.alert, &label, &e.detail);
-	let label = match face {
+	let line = shown(line);
+	let label = shown(match face {
 		Some(f) => f.beside(label),
 		None => label,
-	};
+	});
 	let glyph = inbox::child(ui, card, "tn-bn-ic");
 	let text = inbox::child(ui, card, "tn-bn-tx");
 	let mut body = NodeId::default();

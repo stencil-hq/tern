@@ -34,7 +34,7 @@ use std::{
 use super::{Grant, Kind};
 use crate::{
 	attention::AttentionState,
-	inbox::{notice_body, without_icons},
+	inbox::{notice_body, notice_words},
 	session::Alert,
 };
 
@@ -221,7 +221,7 @@ const fn alert_of(kind: Kind) -> Option<Alert> {
 /// `message`.
 fn push(grant: &Grant, fact: &Fact, kind: Kind, seq: u64, message: &str) -> Push {
 	let (title, body) = alert_of(kind).map_or_default(|alert| {
-		(without_icons(fact.label.clone()), notice_body(alert, &fact.label, message))
+		(notice_words(alert, fact.label.clone()), notice_body(alert, &fact.label, message))
 	});
 	Push { grant: grant.grant.clone(), pane: fact.pane, kind, seq, title, body }
 }
@@ -524,6 +524,15 @@ mod tests {
 		let decision =
 			decide(&BTreeMap::new(), &[fact], Watch::Nobody, grants.grants(), &[], Instant::now());
 		assert_eq!(decision.pushes[0].title, "BUN: Fix CPU");
+	}
+
+	#[test]
+	fn a_push_marks_what_hides_in_the_title_of_what_waits() {
+		let grants = Host::with(&[(true, false)]).store;
+		let fact = Fact { label: String::from("o\u{200b}mp"), ..entered(Waiting, "Allow?") };
+		let decision =
+			decide(&BTreeMap::new(), &[fact], Watch::Nobody, grants.grants(), &[], Instant::now());
+		assert_eq!(decision.pushes[0].title, "o<U+200B>mp");
 	}
 
 	#[test]

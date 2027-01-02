@@ -280,7 +280,7 @@ struct IslandExpandedBottom: View {
 				.lineLimit(2)
 				.frame(maxWidth: .infinity, alignment: .leading)
 				.accessibilityHidden(true)
-			if let detail = scene.questionDetail, !scene.isStale {
+			if let detail = scene.shownDetail {
 				Text(detail)
 					.font(.caption)
 					.foregroundStyle(.secondary)

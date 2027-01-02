@@ -135,10 +135,10 @@ fn outcome_outlives_its_wait(name: &str, phone: bool) {
 	window.run(&format!("surface-play {:?}", recording.to_str().expect("test path")));
 	window.run(r#"alert waiting "Allow edit?""#);
 	let system = window.run("system").expect("an answer");
-	let id = system["notifications"][0]["id"]
-		.as_str()
-		.expect("one posted");
-	window.run(&format!("notification-click {id} allow-once"));
+	let posted = &system["notifications"][0];
+	let id = posted["id"].as_str().expect("one posted");
+	let allow = posted["actions"][0]["id"].as_str().expect("its button");
+	window.run(&format!("notification-click {id} {allow}"));
 	let outcome = window.shown();
 	assert!(outcome[0].starts_with("Allowed once"), "{outcome:?}");
 	window.run(r#"alert waiting "Allow edit?""#);

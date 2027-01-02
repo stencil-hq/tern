@@ -556,7 +556,7 @@ impl Daemon {
 			.map(|(&pane, p)| {
 				let state = p.attention.state();
 				let label = p.label();
-				let message = p.attention.message().to_owned();
+				let message = crate::attention::shown(p.attention.message().to_owned());
 				let since = since_epoch(p.attention.began()).as_secs();
 				let elapsed_s = u32::try_from(at.saturating_sub(since)).unwrap_or(u32::MAX);
 				let snap = crate::agent_snapshot::snapshot(
@@ -566,9 +566,10 @@ impl Daemon {
 					state == AttentionState::Finished,
 					elapsed_s,
 				);
-				// Only this host gives a question the id an answer names.
+				// Only this host gives a question the id an answer names, and only
+				// to one the phone shows whole.
 				let ask = match p.attention.prompt() {
-					Some(prompt) if prompt.answerable() => {
+					Some(prompt) if prompt.answers_on_lock_screen() => {
 						asks.ask(pane, p.attention.question(), prompt, at, push::mint)
 					},
 					Some(prompt) => Some(activity::Ask {
@@ -626,7 +627,7 @@ impl Daemon {
 			asking.get(&pane).is_some_and(|p| {
 				p.attention
 					.prompt()
-					.is_some_and(crate::attention::Prompt::answerable)
+					.is_some_and(crate::attention::Prompt::answers_on_lock_screen)
 			})
 		});
 		self.push.ask_due = asks
@@ -909,13 +910,25 @@ impl Daemon {
 				tracing::debug!(%device, pane, answer = answer.as_str(), "an answer does not apply to this prompt; dropped");
 				continue;
 			}
-			// As a window's input does: it answers what the pane waited
-			// with, and reaches the program through its terminal.
+			// It reaches the program through its terminal, whose screen may be
+			// ahead of what was read of it.
+			let message = p.attention.message().to_owned();
+			let mut asks = false;
+			p.term.respond(|screen| {
+				asks = crate::attention::prompt(screen, &message).as_ref() == Some(&prompt);
+				if asks {
+					for event in &events {
+						screen.surface_event(event);
+					}
+				}
+			});
+			if !asks {
+				tracing::debug!(%device, pane, "an answer to a question its pane left; dropped");
+				continue;
+			}
+			// As a window's input does: it answers what the pane waited with.
 			p.attention.answered();
 			p.attention.acted(Instant::now());
-			for event in events {
-				p.term.respond(|screen| screen.surface_event(&event));
-			}
 			// One answer per question: its buttons leave the surfaces.
 			self.push.asks.spend(pane);
 			self.push.stale = true;
@@ -1620,6 +1633,21 @@ mod tests {
 		assert_eq!(actions(&typed), [
 			serde_json::json!({ "ev": "action", "sf": "s1", "id": "n1", "act": "deny" })
 		]);
+	}
+
+	#[test]
+	fn a_command_a_lock_screen_would_cut_goes_there_without_buttons() {
+		let (url, posts) = live_gateway(Vec::new(), &Arc::default());
+		let (_wakeup, mut daemon, given, _phone) = live(&url);
+		let _typed = surfaced(&mut daemon, 7);
+		let command = format!("echo {} && rm -rf /srv/www", "a".repeat(120));
+		written(&mut daemon, 7, ASKS.replace("Allow edit?", &command).as_bytes());
+		written(&mut daemon, 7, BLOCKED);
+		daemon.push_due(Instant::now());
+		let (_, body) = next_post(&posts);
+		let ask = said(&given, &body["state"])["ask"].clone();
+		assert!(ask["text"].is_string(), "it still says what waits: {ask}");
+		assert_eq!((ask.get("id"), ask.get("expires")), (None, None), "{ask}");
 	}
 
 	#[test]

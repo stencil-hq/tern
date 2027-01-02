@@ -72,7 +72,8 @@ enum Preview {
 
 /// A wait with a result preview already shows its jobs, agents, or output in
 /// its body.
-pub(crate) fn wait_with_details(p: Props<'_>) -> bool {
+#[must_use]
+pub fn wait_with_details(p: Props<'_>) -> bool {
 	p.str("name") == Some("wait") && p.str("preview") == Some("children")
 }
 

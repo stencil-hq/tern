@@ -212,12 +212,13 @@ fn standing(s: &Session, pane: &Pane) -> AttentionState {
 	}
 }
 
-/// What pane `pane`'s program said of what it does; empty when nothing.
+/// What pane `pane`'s program said of what it does, what hides in it marked;
+/// empty when nothing.
 fn message(s: &Session, pane: &Pane) -> String {
-	match pane.status() {
+	crate::attention::shown(match pane.status() {
 		Some(record) => record.msg.clone().unwrap_or_default(),
 		None => notice(s, pane.id).map_or_default(|e| e.detail.clone()),
-	}
+	})
 }
 
 /// Host `host`'s panes that are not at rest, as its surface counts them:

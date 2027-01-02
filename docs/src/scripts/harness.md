@@ -254,7 +254,7 @@ in Tern's app state.
 | `haptic-reply [ID] submitted` | Acknowledges a pending haptic request. |
 | `haptic-reply [ID] unsupported` | Reports that haptics are unsupported. |
 | `haptic-reply [ID] failed <message>` | Reports a haptic failure. |
-| `notification-click <ID> [action]` | Clicks a posted notification or its action button. |
+| `notification-click <ID> [action]` | Clicks a posted notification or its action button, by the ids `system` lists. |
 | `global-shortcut <accelerator>` | Presses a registered global shortcut. |
 | `open-files <PATH>...` | Sends the system's request to open files. |
 | `open-url <URL>` | Sends the system's request to open a URL. |

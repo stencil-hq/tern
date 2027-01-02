@@ -18,6 +18,7 @@ use stencil_term::{
 		part::{self, Chat},
 	},
 };
+use tern_surface::text::{self, Span};
 
 use crate::attention::OneLine;
 
@@ -206,17 +207,15 @@ fn each_text(
 			visit(value)?;
 			visit("\n")?;
 		}
-	} else if let Some(spans) = props.get("spans").and_then(Value::as_array) {
-		for span in spans {
-			if let Some(t) = span.get("t").and_then(Value::as_str) {
-				visit(t)?;
-			}
-		}
+	} else if let Some(spans @ Value::Array(_)) = props.get("spans") {
+		visit(&text::plain(&Span::parse(spans)))?;
 		visit("\n")?;
-	} else if let Some(label) = props.get("label").and_then(Value::as_str)
+	} else if let Some(label) = props
+		.get("label")
+		.map(|label| text::plain(&Span::parse(label)))
 		&& !label.is_empty()
 	{
-		visit(label)?;
+		visit(&label)?;
 		visit("\n")?;
 	}
 	for child in doc.children(node) {

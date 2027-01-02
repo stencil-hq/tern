@@ -314,7 +314,12 @@ impl Session {
 							let detail = attention::notice_line(&text, &sub);
 							alerts.push(AlertChange::New(pane.id, alert, Some(detail)));
 						}
-						toasts.push(Toast { level: ToastLevel::Info, text, sub, pane: Some(pane.id) });
+						toasts.push(Toast {
+							level: ToastLevel::Info,
+							text:  attention::shown(text),
+							sub:   attention::shown(sub),
+							pane:  Some(pane.id),
+						});
 					},
 					ShellEvent::Other(Event::Progress { state, percent }) => {
 						pane.signals.progress =

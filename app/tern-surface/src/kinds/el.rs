@@ -522,7 +522,7 @@ fn label_of<'d>(doc: &'d Document, node: &Node) -> Option<&'d Node> {
 }
 
 /// The nearest `el` form holding `node` (itself included).
-fn form_of<'d>(doc: &'d Document, node: &Node) -> Option<&'d Node> {
+pub fn form_of<'d>(doc: &'d Document, node: &Node) -> Option<&'d Node> {
 	let mut at = doc.get(node.id());
 	while let Some(n) = at {
 		if is_form(n) {

@@ -48,16 +48,25 @@
 //!
 //! **Approvals answer from the notification** (the lock screen's long press):
 //! a program waiting on you with a structured approval (an omp tool asking,
-//! `status:"ask"`) posts Allow once, Allow for this session (when it offers
-//! scopes), Deny and Open in Tern. An answer goes to the program as the
-//! approval's own buttons send it, without bringing Tern forward, and the
+//! `status:"ask"`) posts Allow once, Session (when it offers scopes), Deny
+//! and Open in Tern, under the request alone. An answer goes to the program as
+//! the approval's own buttons send it, without bringing Tern forward, and the
 //! notification is replaced by the outcome ("Allowed once · omp
 //! continues"). Only a notification posted here answers ([`clicked`]): one
 //! a host pushed is whatever the push gateway sent, and a click on it, on
 //! any button, only opens its pane ([`bring_forward`]). A phone holds that by
 //! more than the id, which a push can choose: a button answers only for a pane
 //! this process posted a notification about and has not shown since
-//! ([`own`]).
+//! ([`own_answer`]). On a desktop too the buttons are there only for an
+//! approval the notification says whole ([`says_all`]), under a title and a
+//! session that keep to a line each and with labels that fit, and answer only
+//! while the pane still asks the same. A press says which post it was made on
+//! ([`Offer::post`]): one on a notification that a newer one has replaced since
+//! answers neither.
+//!
+//! A press that answers nothing brings Tern forward, except on a phone behind
+//! other apps: a button leaves Tern there and may take its notification along,
+//! so the pane's request as it now stands is posted again ([`repost`]).
 //!
 //! **Plugins post their own** (`cx:notify`, [`post_for_plugin`]), under
 //! Tern's name and only while Tern is not the active app, whatever the
@@ -70,6 +79,7 @@
 use std::collections::HashMap;
 
 use stencil_i18n::tr;
+use stencil_term::{Screen, Terminal};
 use stencil_window::system::{
 	AppPhase, Notification, NotificationAction, NotificationChannel, Sound,
 };
@@ -81,7 +91,7 @@ use super::{
 };
 use crate::{
 	attention::{self, Answer, Prompt},
-	inbox::{Entry, Kind, notice_body, without_icons},
+	inbox::{Entry, Kind, notice_body, notice_request, notice_words},
 	session::{
 		Alert, Session,
 		hosts::{Host, HostId, HostState, host_of},
@@ -126,13 +136,29 @@ const CHIME: (&str, Sound) = ("attention", Sound {
 	looped: false,
 });
 
+/// The approval a notification's buttons answer.
+#[derive(Debug)]
+struct Offer {
+	/// As it asked when posted.
+	prompt: Prompt,
+	/// What the ids of this post's answer buttons end in, and no other's: the
+	/// notification's own id names just the pane.
+	post:   String,
+}
+
 /// The last notification posted for a pane.
 #[derive(Debug)]
 struct Posted {
 	/// The inbox entry it goes with ([`Entry::first`]).
 	first:    u64,
-	/// Its body.
+	/// The title and session it stands under.
+	heads:    (String, Option<String>),
+	/// What it said ([`notice_body`]).
 	body:     String,
+	/// The approval the pane asked then, with buttons for it or not.
+	asked:    Option<Prompt>,
+	/// What its buttons answer; `None` without buttons, or once one did.
+	offer:    Option<Offer>,
 	/// An approval's outcome took its place, which stays when the entry
 	/// goes.
 	answered: bool,
@@ -158,7 +184,7 @@ pub struct Notices {
 	/// Panes with a notification posted since the app last was active (kept
 	/// only where phases are told), to remove once their pane is in sight;
 	/// a phone answers an approval from a notification's button only for
-	/// these ([`own`]).
+	/// these ([`own_answer`]).
 	shown:   Vec<u64>,
 	/// Permission to notify was asked for ahead ([`asks_ahead`]).
 	#[cfg(not(hosts))]
@@ -388,6 +414,11 @@ fn channel(alert: Alert) -> NotificationChannel {
 /// ([`posts_here`]; Tern `active` or not, `pushed` what each host pushes to
 /// this phone by itself), oldest first, skipping a repeat that says the same
 /// as the last `posted` for its pane.
+///
+/// Only one sure to fit that [`says_all`] of an approval has its buttons, and
+/// then says the request alone: "Waiting for you" before it would take most of
+/// the one line Android's heads-up has for both. Android also leaves the
+/// buttons out where that line cuts the request.
 fn due(
 	s: &Session,
 	from: u64,
@@ -412,15 +443,45 @@ fn due(
 		.rev()
 		.filter(|e| e.seq >= from && posts_here(e.alert, active, &s.settings.agents, pushes(e)))
 		.filter_map(|e| Some((e, notification(s, e)?)))
-		.filter_map(|(e, n)| {
-			let repeat = posted
+		.filter_map(|(e, mut n)| {
+			let asked = approval(s, e.pane);
+			let request = notice_request(&n.body);
+			let offer = offer(&n, &n.body, request, asked.clone());
+			let heads = (n.title.clone(), n.subtitle.clone());
+			if let Some(last) = posted
 				.get(&e.pane)
-				.is_some_and(|last| last.first == e.first && last.body == n.body);
-			if repeat {
-				return None;
+				.filter(|last| last.first == e.first && last.body == n.body)
+			{
+				// The same words may stand for another request, and buttons go with
+				// the title and session they were posted under.
+				let same = last.asked == asked;
+				let buttons = last.offer.is_some() || offer.is_some();
+				let stands = if same {
+					last.answered || last.heads == heads
+				} else {
+					!buttons && !last.answered && last.heads == heads
+				};
+				if stands {
+					return None;
+				}
+				// The request itself is no news.
+				n.silent = same;
 			}
-			let last = Posted { first: e.first, body: n.body.clone(), answered: false };
-			posted.insert(e.pane, last);
+			let body = if let Some(offer) = &offer {
+				n.actions = offer.actions();
+				let request = request.to_owned();
+				std::mem::replace(&mut n.body, request)
+			} else {
+				n.body.clone()
+			};
+			posted.insert(e.pane, Posted {
+				first: e.first,
+				heads,
+				body,
+				asked,
+				offer,
+				answered: false,
+			});
 			Some(n)
 		})
 		.collect()
@@ -484,38 +545,178 @@ const fn calls(alert: Alert, agents: &AgentSettings) -> bool {
 /// A click on notification `id` (on its `action` button, if any).
 ///
 /// An approval's answer goes to its program and the outcome replaces the
-/// notification, when the notification is this window's own ([`own`]);
-/// anything else brings Tern forward, this window in front, on that pane.
-/// False for another notification.
+/// notification, when the notification is this window's own
+/// ([`own_answer`]). An answer refused on a phone behind other apps posts the
+/// pane's request again ([`repost`]); anything else brings Tern forward, this
+/// window in front, on that pane. False for another notification.
 pub fn clicked(app: &mut Tern, id: &str, action: Option<&str>) -> bool {
 	let Some(pane) = pane_of(id) else {
 		return false;
 	};
-	if own(app, pane)
-		&& let Some(answer) = action.and_then(Answer::of)
-		&& answer_approval(app, pane, answer)
-	{
-		return true;
+	if let Some(action) = action.filter(|&action| action != NotificationAction::OPEN) {
+		if let Some(answer) = own_answer(app, pane, action) {
+			say_outcome(app, pane, answer);
+			return true;
+		}
+		// Only a phone tells its phases.
+		if matches!(app.notices.phase, Some(AppPhase::Inactive | AppPhase::Background)) {
+			repost(app, pane);
+			return true;
+		}
 	}
 	bring_forward(app, Some(pane));
 	true
 }
 
-/// Whether a notification about pane `pane` with the local id is this
-/// window's own, so that a button on it may answer the pane's approval.
+/// Whether the window is a phone's.
+const fn on_phone(app: &Tern) -> bool {
+	app.notices.phase.is_some() || super::phone::client(app)
+}
+
+/// Shows what pane `pane`'s program waits with now, after a phone behind other
+/// apps refused a press on the pane's notification: the system or the platform
+/// takes a pressed post down, and Tern cannot come forward to show the request.
 ///
-/// On a desktop it is: nothing else posts under Tern's name there. A phone
+/// It posts without a sound, with buttons by the same rules as the first post
+/// ([`offer`]). A request with buttons that is no longer asked takes its
+/// notification down and is news when asked again, one without is posted as it
+/// was, and an answer's outcome is left alone. While Tern has no screen to read
+/// the request from (its host is lost, or the pane is only an outline), it is
+/// posted as it was, without buttons. A pane this process posted nothing about
+/// is left alone too: after a relaunch Tern does not know what the program
+/// asks.
+fn repost(app: &mut Tern, pane: u64) {
+	if !app.notices.shown.contains(&pane) {
+		return;
+	}
+	let Some(last) = app
+		.notices
+		.posted
+		.get_mut(&pane)
+		.filter(|last| !last.answered)
+	else {
+		return;
+	};
+	let screen = app
+		.session
+		.pane(pane)
+		.and_then(|p| p.term.as_ref().or(p.ended.as_ref()))
+		.map(Terminal::screen)
+		.filter(|screen| !screen.is_outline());
+	let asked = screen.and_then(|screen| attention::prompt(screen, ""));
+	if screen.is_some() && asked.is_none() && last.offer.is_some() {
+		app.system.remove_notification(&id(pane));
+		app.notices.posted.remove(&pane);
+		app.notices.shown.retain(|&shown| shown != pane);
+		return;
+	}
+	let posted = app
+		.session
+		.inbox
+		.entries()
+		.iter()
+		.find(|e| e.pane == pane && e.first == last.first)
+		.and_then(|e| notification(&app.session, e));
+	let Some(mut n) = posted else {
+		return;
+	};
+	n.silent = true;
+	last.heads = (n.title.clone(), n.subtitle.clone());
+	if let Some(asked) = asked {
+		n.body = attention::shown(
+			asked
+				.detail
+				.as_ref()
+				.map_or_else(|| asked.text.clone(), |detail| format!("{} {detail}", asked.text)),
+		);
+		let approval = Some(asked).filter(Prompt::is_tool_approval);
+		last.asked.clone_from(&approval);
+		let same = last
+			.offer
+			.as_ref()
+			.is_some_and(|last| Some(&last.prompt) == approval.as_ref());
+		if !same {
+			// So the next request is no repeat of one no longer shown.
+			last.body.clone_from(&n.body);
+		}
+		// The same request keeps its buttons, since one may be pressed already,
+		// but not under a title or session that changed to one that may wrap.
+		if !same || !attention::heads_fit(&n.title, n.subtitle.as_deref()) {
+			last.offer = offer(&n, &n.body, &n.body, approval);
+		}
+		if let Some(offer) = &last.offer {
+			n.actions = offer.actions();
+		}
+	} else {
+		last.offer = None;
+		n.body.clone_from(&last.body);
+	}
+	app.system.notify(n);
+}
+
+/// The buttons notification `n` gets for approval `asked`, when it says
+/// `body`, of which `request` is what the program waits with: only when its
+/// title and session keep to a line each, the request to two, it says all of
+/// the approval ([`says_all`]), and the buttons' labels fit
+/// ([`attention::buttons_fit`]).
+fn offer(n: &Notification, body: &str, request: &str, asked: Option<Prompt>) -> Option<Offer> {
+	let fits =
+		attention::heads_fit(&n.title, n.subtitle.as_deref()) && attention::in_two_lines(request);
+	asked
+		.filter(|asked| fits && says_all(body, asked))
+		.and_then(|prompt| Some(Offer { prompt, post: format!("{:x}", crate::random()?) }))
+		.filter(|offer| labels_fit(&offer.actions()))
+}
+
+/// Gives the pane's approval the answer of button `action` on a notification
+/// about pane `pane` with the local id: only when the notification is the last
+/// this window posted ([`Offer::post`]) and the pane still asks exactly what
+/// its buttons were posted for, as [`crate::needs::deliver`] checks. The answer
+/// that went, if any.
+///
+/// The system may deliver a press on a notification after a newer one took its
+/// place, which has the same id.
+///
+/// On a desktop nothing else posts under Tern's name. A phone
 /// also shows what a push service delivers, and a remote push chooses its
 /// own identifier (APNs' collapse id), so the id proves nothing: there a
 /// button answers only for a pane this process posted a notification about
-/// since the app last was active ([`Notices::shown`]). Any other press acts
-/// as a tap and opens Tern on the pane, where the user sees what is asked.
-/// That includes an app the system ended and relaunched for the button:
-/// nothing is remembered then, and nothing is lost either, since a fresh
-/// launch has no session state to answer from.
-fn own(app: &Tern, pane: u64) -> bool {
-	let phone = app.notices.phase.is_some() || super::phone::client(app);
-	!phone || app.notices.shown.contains(&pane)
+/// since the app last was active ([`Notices::shown`]). Any other press
+/// answers nothing. That includes an app the system ended and relaunched for
+/// the button: nothing is remembered then, and a fresh launch has no session
+/// state to answer from.
+fn own_answer(app: &mut Tern, pane: u64, action: &str) -> Option<Answer> {
+	if on_phone(app) && !app.notices.shown.contains(&pane) {
+		return None;
+	}
+	let last = app.notices.posted.get_mut(&pane)?;
+	let offer = last.offer.as_ref()?;
+	let (answer, post) = action.rsplit_once(':')?;
+	let answer = Answer::of(answer).filter(|_| post == offer.post)?;
+	let read = |screen: &Screen| attention::prompt(screen, "");
+	if !crate::needs::deliver(&mut app.session, pane, &offer.prompt, answer, read) {
+		return None;
+	}
+	last.answered = true;
+	last.offer = None;
+	Some(answer)
+}
+
+/// Whether a notification saying `body` says all of what allowing `asked`
+/// agrees to. Both have what hides marked, the approval also the joiners
+/// [`notice_body`] leaves to spelling: with one of those it is answered in
+/// Tern.
+fn says_all(body: &str, asked: &Prompt) -> bool {
+	// The question ends it, but for its detail: inside another one it is not
+	// what was read.
+	let said = asked
+		.detail
+		.as_ref()
+		.map_or(Some(body), |detail| body.strip_suffix(detail.as_str()));
+	asked.answers_on_lock_screen()
+		&& said
+			.and_then(|said| said.trim_end().strip_suffix(asked.text.as_str()))
+			.is_some_and(|before| before.is_empty() || before.ends_with(": "))
 }
 
 /// Brings Tern forward, this window in front.
@@ -556,7 +757,8 @@ fn body(e: &Entry, row: &Row) -> String {
 	}
 }
 
-/// The notification for entry `e`; `None` once its pane is gone.
+/// The notification for entry `e`, without buttons; `None` once its pane is
+/// gone.
 fn notification(s: &Session, e: &Entry) -> Option<Notification> {
 	let row = Row::of(s, e)?;
 	let body = body(e, &row);
@@ -565,14 +767,12 @@ fn notification(s: &Session, e: &Entry) -> Option<Notification> {
 		.map(|t| t.space)
 		.filter(|&space| space != s.space)
 		.and_then(|space| s.space_of(space))
-		.map(|sp| without_icons(sp.name.clone()));
-	let actions = approval(s, row.pane).map_or_default(|a| a.actions());
+		.map(|sp| notice_words(row.alert, sp.name.clone()));
 	Some(Notification {
 		id: id(row.pane),
-		title: without_icons(row.label),
+		title: notice_words(row.alert, row.label),
 		subtitle: session,
 		body,
-		actions,
 		channel: Some(channel(row.alert)),
 		..Notification::default()
 	})
@@ -589,23 +789,39 @@ impl Answer {
 	}
 }
 
-impl Prompt {
-	/// The notification's buttons for it. The answers that let the program
-	/// go on need the device unlocked; denying and opening Tern do not.
+impl Offer {
+	/// The notification's buttons for it, as [`own_answer`] reads them. The
+	/// answers that let the program go on need the device unlocked; denying and
+	/// opening Tern do not. Open in Tern, which a click on the notification does
+	/// too, leaves where the labels do not fit beside it.
 	fn actions(&self) -> Vec<NotificationAction> {
-		let action = |id: &str, label: std::borrow::Cow<'static, str>, unlock| NotificationAction {
-			id: String::from(id),
-			label: label.into_owned(),
-			unlock,
-		};
-		let mut out = vec![action("allow-once", tr!("phone.notices.allow_once"), true)];
-		if self.scopes {
-			out.push(action("allow-session", tr!("phone.notices.allow_for_this_session"), true));
+		let action =
+			|answer: Answer, label: std::borrow::Cow<'static, str>, unlock| NotificationAction {
+				id: format!("{}:{}", answer.as_str(), self.post),
+				label: label.into_owned(),
+				unlock,
+			};
+		let mut out = vec![action(Answer::Once, tr!("phone.notices.allow_once"), true)];
+		if self.prompt.scopes {
+			out.push(action(Answer::Session, tr!("phone.notices.session"), true));
 		}
-		out.push(action("deny", tr!("phone.notices.deny"), false));
-		out.push(action("open", tr!("phone.notices.open_in_tern"), false));
+		out.push(action(Answer::Deny, tr!("phone.notices.deny"), false));
+		out.push(NotificationAction {
+			id:     String::from(NotificationAction::OPEN),
+			label:  tr!("phone.notices.open_in_tern").into_owned(),
+			unlock: false,
+		});
+		if !labels_fit(&out) {
+			out.pop();
+		}
 		out
 	}
+}
+
+/// Whether the labels of the buttons `actions` fit beside each other.
+fn labels_fit(actions: &[NotificationAction]) -> bool {
+	let labels: Vec<&str> = actions.iter().map(|action| &*action.label).collect();
+	attention::buttons_fit(&labels)
 }
 
 /// The approval pane `pane`'s program waits on, if it asks one
@@ -614,22 +830,12 @@ fn approval(s: &Session, pane: u64) -> Option<Prompt> {
 	attention::prompt(s.pane(pane)?.term.as_ref()?.screen(), "").filter(Prompt::is_tool_approval)
 }
 
-/// Answers the approval pane `pane` waits on from its notification; false
-/// when it no longer asks.
-fn answer_approval(app: &mut Tern, pane: u64, answer: Answer) -> bool {
-	let Some(asked) = approval(&app.session, pane) else {
-		return false;
-	};
-	if !crate::needs::deliver(&mut app.session, pane, &asked, answer) {
-		return false;
-	}
-	if let Some(last) = app.notices.posted.get_mut(&pane) {
-		last.answered = true;
-	}
+/// Puts what `answer` did in place of pane `pane`'s notification.
+fn say_outcome(app: &mut Tern, pane: u64, answer: Answer) {
 	let label = app
 		.session
 		.pane(pane)
-		.map_or_default(|p| without_icons(p.label()));
+		.map_or_default(|p| notice_words(Alert::Waiting, p.label()));
 	let body = if answer == Answer::Deny {
 		String::from(answer.outcome())
 	} else {
@@ -644,7 +850,6 @@ fn answer_approval(app: &mut Tern, pane: u64, answer: Answer) -> bool {
 		..Notification::default()
 	});
 	app.render();
-	true
 }
 
 /// Pane `pane`'s notification id.
@@ -655,6 +860,20 @@ fn id(pane: u64) -> String {
 /// The pane notification `id` is about.
 fn pane_of(id: &str) -> Option<u64> {
 	id.strip_prefix(PREFIX)?.parse().ok()
+}
+
+/// Allow once pressed on the last notification posted for pane `pane`, or, when
+/// that has no such button, on one a push chose the id of.
+#[cfg(test)]
+pub(super) fn pressed(app: &mut Tern, pane: u64) -> bool {
+	let offer = app
+		.notices
+		.posted
+		.get(&pane)
+		.and_then(|last| last.offer.as_ref());
+	let button =
+		offer.map_or_else(|| String::from("allow-once"), |offer| offer.actions().swap_remove(0).id);
+	clicked(app, &id(pane), Some(&button))
 }
 
 #[cfg(test)]
@@ -772,6 +991,22 @@ mod tests {
 	}
 
 	#[test]
+	fn what_waits_marks_what_hides_in_its_title_and_session() {
+		let mut s = session(AgentSettings::default());
+		let home = s.space;
+		s.new_space(Some(String::from("a\u{200b}pi")));
+		let pane = s.focus_id().expect("a pane");
+		s.pane_mut(pane).expect("the pane").title = String::from("o\u{202e}mp");
+		// Back in the first session: the pane's is another one.
+		s.switch_space(home);
+		let from = s.inbox.next();
+		s.record(pane, Alert::Waiting, String::from("Allow edit?"));
+		let posted = due(&s, from, false, &[], &mut HashMap::new());
+		assert_eq!(posted[0].title, "o<U+202E>mp");
+		assert_eq!(posted[0].subtitle.as_deref(), Some("a<U+200B>pi"));
+	}
+
+	#[test]
 	fn a_repeated_alert_posts_once_until_its_entry_is_cleared() {
 		let mut s = session(AgentSettings::default());
 		let pane = s.focus_id().expect("a pane");
@@ -841,18 +1076,23 @@ mod tests {
 
 	#[test]
 	fn the_answers_that_let_a_program_go_on_need_the_device_unlocked() {
-		let make = |scopes| Prompt {
-			kind: attention::AskKind::Permission,
-			text: String::from("Allow?"),
-			short: String::from("Allow?"),
-			detail: None,
-			options: Vec::new(),
-			scopes,
-			action: attention::PromptAction::ToolApproval {
-				surface: String::from("s:1"),
-				node: String::from("n"),
+		let make = |scopes| Offer {
+			prompt: Prompt {
+				kind: attention::AskKind::Permission,
+				text: String::from("Allow?"),
+				short: String::from("Allow?"),
+				detail: None,
+				options: Vec::new(),
 				scopes,
+				whole: true,
+				request: attention::Request::default(),
+				action: attention::PromptAction::ToolApproval {
+					surface: String::from("s:1"),
+					node: String::from("n"),
+					scopes,
+				},
 			},
+			post:   String::from("7f"),
 		};
 		let asked = make(true);
 		let flags: Vec<_> = asked
@@ -860,15 +1100,70 @@ mod tests {
 			.into_iter()
 			.map(|a| (a.id, a.unlock))
 			.collect();
-		assert_eq!(flags, [
-			(String::from("allow-once"), true),
-			(String::from("allow-session"), true),
-			(String::from("deny"), false),
-			(String::from("open"), false),
+		assert_eq!(flags[..3], [
+			(String::from("allow-once:7f"), true),
+			(String::from("allow-session:7f"), true),
+			(String::from("deny:7f"), false),
 		]);
+		let open = (String::from("open"), false);
+		assert!(flags[3..].iter().all(|flag| *flag == open), "it may leave for room: {flags:?}");
+		// Beside Deny, Android's one line of buttons has 24 columns for them.
+		let labels: String = asked
+			.actions()
+			.into_iter()
+			.filter(|a| a.unlock)
+			.map(|a| a.label)
+			.collect();
+		assert!(attention::fits(&labels, 24), "{labels}");
 		let plain = make(false);
 		let ids: Vec<_> = plain.actions().into_iter().map(|a| a.id).collect();
-		assert_eq!(ids, ["allow-once", "deny", "open"]);
+		assert_eq!(ids[..2], ["allow-once:7f", "deny:7f"]);
+	}
+
+	#[cfg(target_os = "linux")]
+	#[test]
+	fn a_notification_has_only_buttons_whose_translated_labels_fit() {
+		let offered = |language: &str, scopes: bool| {
+			let mut s = session(agents(true, false));
+			let pane = s.focus_id().expect("a pane");
+			let mut screen = Screen::with_config(80, 24, stencil_term::Config {
+				surfaces: true,
+				..stencil_term::Config::default()
+			});
+			let (confirm, ask) = if scopes {
+				("scopes", r#"{"scopes":[{"id":"once"},{"id":"session"}]}"#)
+			} else {
+				("card", r#"{"always":false}"#)
+			};
+			let add = format!(
+				r#"["add","t","s1",null,{{"id":"t","k":"tool","p":{{"title":"Bash","target":"ls","status":"ask","confirm":"{confirm}","ask":{ask}}}}}]"#
+			);
+			let open = r#"{"id":"s1","mode":"inline"}"#;
+			let frame = format!(r#"{{"sf":"s1","s":1,"ops":[{add}]}}"#);
+			for (verb, body) in [("o", open), ("f", &*frame)] {
+				screen.feed(format!("\x1b_tsp;{verb};{body}\x1b\\").as_bytes());
+			}
+			let asked = attention::prompt(&screen, "");
+			s.pane_mut(pane).expect("the pane").title = String::from("omp");
+			s.record(pane, Alert::Waiting, String::from("Bash ls?"));
+			let n = notification(&s, &s.inbox.entries()[0]).expect("its pane is there");
+			let locale = stencil_i18n::Locale::parse(language).expect("a language");
+			stencil_i18n::with_locale(locale, || {
+				let buttons =
+					offer(&n, "Bash ls?", "Bash ls?", asked).map_or_default(|offer| offer.actions());
+				(
+					buttons.len(),
+					buttons
+						.last()
+						.is_some_and(|b| b.id == NotificationAction::OPEN),
+				)
+			})
+		};
+		assert_eq!(offered("en", false), (3, true));
+		assert_eq!(offered("en", true), (3, false), "Open in Tern leaves first");
+		assert_eq!(offered("de", false), (2, false));
+		assert_eq!(offered("de", true), (0, false), "Einmal erlauben is cut beside two others");
+		assert_eq!(offered("it", false), (0, false), "Consentire una sola volta");
 	}
 
 	#[test]

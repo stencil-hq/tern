@@ -247,11 +247,7 @@ fn action_event(
 	item: Option<&str>,
 	mods: Modifiers,
 ) -> Value {
-	// `act=value` (a picker's scope menu) sends the value apart.
-	let mut ev = match act.split_once('=') {
-		Some((act, value)) => json!({ "ev": "action", "id": id, "act": act, "value": value }),
-		None => json!({ "ev": "action", "id": id, "act": act }),
-	};
+	let mut ev = named_event(id, act);
 	if let Some(item) = item {
 		ev["item"] = json!(item);
 	} else if let Some(checked) = menu_check(cx.st, id, act) {
@@ -270,6 +266,50 @@ fn action_event(
 		ev["values"] = values;
 	}
 	ev
+}
+
+/// The event of action `act` on node `id`, less what the view adds to it.
+fn named_event(id: &str, act: &str) -> Value {
+	// `act=value` (a picker's scope menu) sends the value apart.
+	match act.split_once('=') {
+		Some((act, value)) => json!({ "ev": "action", "id": id, "act": act, "value": value }),
+		None => json!({ "ev": "action", "id": id, "act": act }),
+	}
+}
+
+/// Whether `menu`, an `actions.menu`, names action `act` in any entry.
+fn names_act(menu: &Value, act: &str) -> bool {
+	match menu {
+		Value::String(name) => name == act,
+		Value::Array(entries) => entries.iter().any(|entry| names_act(entry, act)),
+		Value::Object(entry) => entry.values().any(|value| names_act(value, act)),
+		_ => false,
+	}
+}
+
+/// The event a plain click on `node` sends its program, its surface left out,
+/// for a press made outside the view.
+///
+/// `None` where a click sends nothing, where the view answers the action
+/// itself (`resolve_acts`), and where it adds what only it knows: a form's
+/// values, a menu entry's state.
+#[must_use]
+pub fn click_event(doc: &Document, node: &Node) -> Option<Value> {
+	let actions = Props(node.props()).obj("actions");
+	let act = if node.kind() == Kind::Button {
+		Cow::Owned(kinds::button::sends(node)?)
+	} else {
+		Cow::Borrowed(actions?.str("click")?)
+	};
+	let viewed =
+		matches!(&*act, "toggle" | "copy" | "open" | "zoom" | "annotate" | "select" | "activate")
+			|| act.starts_with(crate::agents::LOCAL)
+			|| act.starts_with("tray.")
+			|| actions
+				.and_then(|actions| actions.get("menu"))
+				.is_some_and(|menu| names_act(menu, &act))
+			|| kinds::el::form_of(doc, node).is_some();
+	(!viewed).then(|| named_event(node.id(), &act))
 }
 
 /// The state choosing check or radio entry `act` of node `id`'s `actions.menu`
