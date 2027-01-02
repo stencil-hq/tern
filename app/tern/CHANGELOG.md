@@ -13,6 +13,10 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Fixed
+
+- Typing and moving the caret lagged in a draft with many `$$` formulas
+
 ## 1.1.0
 
 ### Added

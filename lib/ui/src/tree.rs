@@ -1133,6 +1133,11 @@ pub struct FragmentReads {
 }
 
 impl FragmentReads {
+	/// Whether the evaluation referred to nothing outside its own content.
+	pub(crate) fn is_empty(&self) -> bool {
+		self.ids.borrow().is_empty() && self.urls.borrow().is_empty()
+	}
+
 	pub(crate) fn id(&self, doc: &Document, id: &str) {
 		Self::note(&self.ids, &doc.fragments, id);
 	}

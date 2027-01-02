@@ -266,10 +266,10 @@ fn stops(inline: &layout::InlineLayout, scroll: Vec2) -> Span {
 
 /// What a hit test may meet of box item `at` of `plan` and its run
 /// ([`Extent`]): the plan's while it holds, else worked out from the box
-/// (its border box, its inline content, anywhere for the shapes of an `svg`
-/// that does not clip them) and the extents of the boxes of its run, and
-/// handed to the plan. A box of the run placed from another box than this
-/// one need not move with it: nothing bounds the run then.
+/// (its border box, its inline content, the shapes of an `svg` that does not
+/// clip them, [`super::svg::hit_reach`]) and the extents of the boxes of its
+/// run, and handed to the plan. A box of the run placed from another box than
+/// this one need not move with it: nothing bounds the run then.
 fn extent(doc: &Document, plan: &Plan, at: usize) -> Extent {
 	let Item::Box { node, geo, run, .. } = plan.items[at] else {
 		unreachable!("extents are those of box items")
@@ -281,11 +281,16 @@ fn extent(doc: &Document, plan: &Plan, at: usize) -> Extent {
 	let l = &n.layout;
 	let shapes =
 		n.tag() == Some(crate::Tag::Svg) && convert::overflow_clip(&n.style.computed) == [false; 2];
-	let mut rect = if shapes || !(l.width.is_finite() && l.height.is_finite()) {
-		UNBOUNDED
-	} else {
+	let mut rect = if l.width.is_finite() && l.height.is_finite() {
 		Span { lo: Vec2::ZERO, hi: Vec2::new(l.width, l.height) }
+	} else {
+		UNBOUNDED
 	};
+	if shapes {
+		let reach = super::svg::hit_reach(doc, node)
+			.map_or(UNBOUNDED, |reach| Span { lo: reach.origin(), hi: reach.max() });
+		rect = unite(rect, reach);
+	}
 	let scroll = n.painted_scroll(doc.scale);
 	for inline in l.inline.as_deref().into_iter().chain(&l.anonymous) {
 		rect = unite(rect, stops(inline, scroll));
@@ -1008,9 +1013,9 @@ impl Document {
 
 #[cfg(test)]
 mod tests {
-	use super::{Hits, Plan, client_rect, hit_in, hit_test, hits};
+	use super::{Hits, Plan, client_rect, hit_in, hit_test, hits, plan};
 	use crate::{
-		Document, NodeId, Tag,
+		Document, NodeId, SvgElement, Tag,
 		css::{Keyword as K, Property as P, Transform},
 	};
 
@@ -1294,6 +1299,175 @@ mod tests {
 				hit(doc, x as f32 + 0.25, y as f32 + 0.5);
 			}
 		}
+	}
+
+	/// An `svg` at (150, 80), 40 px square, that does not clip its shapes.
+	fn unclipped_svg(doc: &mut Document) -> NodeId {
+		let _ = doc.add_sheet(
+			"unclipped.css",
+			"body{margin:0}
+			svg{position:absolute;left:150px;top:80px;width:40px;height:40px;overflow:visible}",
+		);
+		let svg = doc.create(Tag::Svg);
+		doc.append(doc.body(), svg);
+		svg
+	}
+
+	fn shape(
+		doc: &mut Document,
+		svg: NodeId,
+		kind: SvgElement,
+		attrs: &[(&'static str, &str)],
+	) -> NodeId {
+		let node = doc.create(Tag::SvgElement(kind));
+		for &(name, value) in attrs {
+			doc.set_attr(node, name, value.to_owned());
+		}
+		doc.append(svg, node);
+		node
+	}
+
+	/// Whether hit tests pass over `svg` for the points its shapes miss.
+	fn bounded(doc: &Document, svg: NodeId) -> bool {
+		hit_test(doc, 0.0, 0.0);
+		let plan = plan(doc);
+		let rect = plan.extent(svg).expect("a met svg").rect;
+		rect.lo.is_finite() && rect.hi.is_finite()
+	}
+
+	/// Each way a shape takes the pointer outside the box of an `svg` that
+	/// does not clip it: bounding the `svg` by its shapes hides no hit, and the
+	/// bounds follow a shape that moves.
+	#[test]
+	fn an_unclipped_svg_is_bounded_by_what_its_shapes_hit() {
+		type Attrs = &'static [(&'static str, &'static str)];
+		let cases: [(SvgElement, Attrs, [f32; 2]); 6] = [
+			(SvgElement::Rect, &[("x", "60"), ("y", "50"), ("width", "30"), ("height", "20")], [
+				225.0, 140.0,
+			]),
+			// A wide miter past the corner of the outline.
+			(
+				SvgElement::Path,
+				&[
+					("d", "M0 60L60 70L0 80"),
+					("fill", "none"),
+					("stroke", "red"),
+					("stroke-width", "12"),
+					("stroke-miterlimit", "20"),
+				],
+				[240.0, 150.0],
+			),
+			(
+				SvgElement::Path,
+				&[
+					("d", "M10 0V10"),
+					("transform", "scale(8)"),
+					("stroke", "red"),
+					("stroke-width", "30"),
+					("vector-effect", "non-scaling-stroke"),
+				],
+				[242.0, 120.0],
+			),
+			// Nothing painted, and still hit: on the fill, on the stroke.
+			(
+				SvgElement::Rect,
+				&[
+					("x", "60"),
+					("width", "30"),
+					("height", "30"),
+					("visibility", "hidden"),
+					("pointer-events", "all"),
+				],
+				[225.0, 95.0],
+			),
+			(
+				SvgElement::Path,
+				&[
+					("d", "M60 0V60"),
+					("fill", "none"),
+					("stroke-width", "40"),
+					("pointer-events", "stroke"),
+				],
+				[226.0, 110.0],
+			),
+			// The box of a thin diagonal, turned.
+			(
+				SvgElement::Path,
+				&[
+					("d", "M0 0L60 60L59 60Z"),
+					("transform", "translate(60 40) rotate(45)"),
+					("pointer-events", "bounding-box"),
+				],
+				[180.0, 162.0],
+			),
+		];
+		for (i, (kind, attrs, [x, y])) in cases.into_iter().enumerate() {
+			let mut doc = Document::new();
+			let svg = unclipped_svg(&mut doc);
+			let node = shape(&mut doc, svg, kind, attrs);
+			doc.update(0.0);
+			assert_eq!(hit(&doc, x, y), Some(node), "case {i}");
+			assert!(bounded(&doc, svg), "case {i}");
+			sweep(&doc);
+			doc.set_style(node, "transform:translate(-120px,-60px)");
+			doc.update(1.0);
+			sweep(&doc);
+			doc.remove(node);
+			doc.update(2.0);
+			assert_ne!(hit(&doc, x, y), Some(node), "case {i}");
+			assert!(bounded(&doc, svg), "case {i}");
+		}
+	}
+
+	/// The bounds of an unclipped `svg` follow what an animation moves: the
+	/// shape, or only the edge of its stroke, which changes no geometry.
+	#[test]
+	fn an_unclipped_svg_is_hit_where_an_animation_moved_its_shape() {
+		for (to, from_edge, to_edge) in [
+			("transform:translate(160px,90px)", [212.0, 95.0], [396.0, 185.0]),
+			("stroke-width:80px", [212.0, 82.0], [270.0, 95.0]),
+		] {
+			let mut doc = Document::new();
+			let svg = unclipped_svg(&mut doc);
+			let _ = doc.add_sheet("away.css", &format!("@keyframes away{{to{{{to}}}}}"));
+			let node = shape(&mut doc, svg, SvgElement::Rect, &[
+				("x", "60"),
+				("width", "30"),
+				("height", "30"),
+				("stroke", "red"),
+			]);
+			doc.set_style(node, "animation:away 1s linear forwards");
+			doc.update(0.0);
+			assert_eq!(hit(&doc, from_edge[0], from_edge[1]), Some(node), "{to}");
+			assert_ne!(hit(&doc, to_edge[0], to_edge[1]), Some(node), "{to}");
+			assert!(bounded(&doc, svg), "{to}");
+			for step in 1..=10 {
+				doc.update(f64::from(step) * 100.0);
+				sweep(&doc);
+			}
+			assert_eq!(hit(&doc, to_edge[0], to_edge[1]), Some(node), "{to}");
+		}
+	}
+
+	/// What a `use` draws changes with its target, in another `svg` here:
+	/// nothing bounds the `svg` it is in.
+	#[test]
+	fn an_unclipped_svg_is_hit_where_the_target_of_its_use_moved() {
+		let mut doc = Document::new();
+		let source = doc.create(Tag::Svg);
+		doc.append(doc.body(), source);
+		let svg = unclipped_svg(&mut doc);
+		let target = shape(&mut doc, source, SvgElement::Rect, &[
+			("id", "tile"),
+			("width", "20"),
+			("height", "20"),
+		]);
+		let node = shape(&mut doc, svg, SvgElement::Use, &[("href", "#tile")]);
+		doc.update(0.0);
+		assert_eq!(hit(&doc, 160.0, 90.0), Some(node));
+		doc.set_attr(target, "x", "80");
+		doc.update(1.0);
+		assert_eq!(hit(&doc, 240.0, 90.0), Some(node));
 	}
 
 	/// Overlapping, clipped, scrolled and transformed boxes, content that
