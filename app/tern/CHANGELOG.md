@@ -13,6 +13,10 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Fixed
+
+- Clear Recent appears with the recent files when you reopen the Files picker, without shifting the list
+
 ## 1.1.0
 
 ### Added

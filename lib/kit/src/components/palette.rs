@@ -254,7 +254,8 @@ impl Palette {
 		self
 	}
 
-	/// Adds app-specific controls to each group heading.
+	/// Patches app-specific controls when a group heading mounts or is listed
+	/// again.
 	#[must_use]
 	pub fn group_slot(mut self, slot: impl Fn(&mut Document, NodeId, &str) + 'static) -> Self {
 		self.group_slot = Some(Rc::new(slot));

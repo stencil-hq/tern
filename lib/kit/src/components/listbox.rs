@@ -260,7 +260,7 @@ pub enum ListboxAction {
 type Slot = Rc<dyn Fn(&mut Document, NodeId)>;
 /// Additional content of an option as it mounts: its node and source row.
 type RowSlot = Rc<dyn Fn(&mut Document, NodeId, usize)>;
-/// Group decoration mounted after the group heading's text.
+/// Patches a mounted group heading's decoration on each listing.
 pub type ListboxGroupSlot = Rc<dyn Fn(&mut Document, NodeId, &str)>;
 
 /// A reusable listbox. Attach an external input with [`Listbox::field`] or
@@ -346,7 +346,7 @@ impl Listbox {
 		self
 	}
 
-	/// Adds controls or decorations to each group heading.
+	/// Patches each group heading's controls when it mounts or is listed again.
 	#[must_use]
 	pub fn group_slot(mut self, slot: impl Fn(&mut Document, NodeId, &str) + 'static) -> Self {
 		self.group_slot = Some(Rc::new(slot));
@@ -951,7 +951,16 @@ impl ListboxHandle {
 				ui.toggle_class(node, "sel", on);
 				ui.set_attr(node, "aria-selected", if on { "true" } else { "false" });
 			},
-			Some(Entry::Head(g)) => s.groups[g].1 = Some(node),
+			Some(Entry::Head(g)) => {
+				let (label, mounted) = &mut s.groups[g];
+				// Relisting resets the binding, but viewport demand can revisit it.
+				if mounted.replace(node) != Some(node)
+					&& let Some(slot) = s.group_slot.clone()
+				{
+					let label = label.clone();
+					slot(ui, node, &label);
+				}
+			},
 			Some(Entry::Row(_)) => self.dress(ui, entry, node, stamp),
 			None => {},
 		}
@@ -1069,16 +1078,6 @@ impl ListboxHandle {
 				.zip(&s.nodes)
 				.enumerate()
 				.filter_map(|(p, (&index, &node))| Some((index, self.live(ui, node, p)?)))
-				.collect()
-		})
-	}
-
-	/// Returns each mounted group label and its heading node.
-	pub fn group_nodes(self, ui: &Document) -> Vec<(String, NodeId)> {
-		ui.state::<State>(self.root).map_or_else(Vec::new, |s| {
-			s.groups
-				.iter()
-				.filter_map(|(label, node)| Some((label.clone(), (*node).filter(|&n| ui.contains(n))?)))
 				.collect()
 		})
 	}

@@ -910,18 +910,7 @@ fn prepare_source(app: &mut Tern, query: &str) {
 	if app.palette.scope == Scope::Files && hits.iter().any(|(item, ..)| item.group == "Recent") {
 		groups.push((display_group("Recent").into_owned(), GroupTail::ClearRecent));
 	}
-	// A heading is keyed by its name. Its controls can change without
-	// that identity changing, so patch live slots as well as future mounts.
-	let had_groups = !app.palette.groups.borrow().is_empty();
 	app.palette.groups.replace(groups);
-	if had_groups || !app.palette.groups.borrow().is_empty() {
-		let groups = app.palette.groups.borrow();
-		if let Some(list) = app.palette.controller().list(&app.ui) {
-			for (name, head) in list.group_nodes(&app.ui) {
-				group_heading(&mut app.ui, head, &name, &groups);
-			}
-		}
-	}
 	let mut views = Vec::with_capacity(hits.len());
 	for (item, marks, score, _) in hits {
 		let action = item.action;
@@ -4347,8 +4336,21 @@ mod tests {
 			std::thread::sleep(std::time::Duration::from_millis(1));
 			super::poll(&mut app);
 		}
-		super::set_query(&mut app, "task11");
+		let first_row = |app: &Tern| {
+			let row = app.ui.query_all("#pal .ck-item").unwrap()[0];
+			app.ui.rect_now(row)
+		};
 		stencil_window::update(&mut app, 500.0);
+		let initial = first_row(&app);
+		super::close(&mut app);
+		stencil_window::update(&mut app, 1_000.0);
+		super::open_scope(&mut app, Scope::Files);
+		stencil_window::update(&mut app, 1_500.0);
+		assert_eq!(app.ui.query_all(".tn-pl-clear-recent").unwrap().len(), 1);
+		assert_eq!(first_row(&app), initial, "reopening Files must not move Recent rows");
+
+		super::set_query(&mut app, "task11");
+		stencil_window::update(&mut app, 2_000.0);
 		let remove = app.ui.query_all(".tn-pl-forget-recent").unwrap()[0];
 		app.ui.click(remove);
 		app.drain_deferred();
@@ -4358,7 +4360,7 @@ mod tests {
 		assert!(!found[0].recent, "the file is still searchable");
 		assert!(file.path.is_file());
 		super::set_query(&mut app, "task10");
-		stencil_window::update(&mut app, 1_000.0);
+		stencil_window::update(&mut app, 2_500.0);
 		let clear = app.ui.query_all(".tn-pl-clear-recent").unwrap()[0];
 		app.ui.click(clear);
 		app.drain_deferred();
