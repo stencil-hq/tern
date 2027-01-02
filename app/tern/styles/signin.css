@@ -15,6 +15,10 @@
 		-webkit-app-region: no-drag;
 	}
 
+	.tn-signin-card.movable [data-window-handle] {
+		cursor: grab;
+		user-select: none;
+	}
 	.tn-signin-card .mdl-head {
 		justify-content: flex-end;
 	}

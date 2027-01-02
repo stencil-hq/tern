@@ -36,6 +36,17 @@ pub fn fit(cx: &mut Cx<'_>, node: &Node, m: &mut Mounted) {
 	// a change affects geometry needed below, before consuming reveals.
 	let ps = m.state::<PickerState>();
 	let md = ui.has_class(root, "sz-md");
+	// Search and header buttons keep their gestures. Dock placement can
+	// change with the pane layout even if the picker itself hasn't changed.
+	let floating = !cx.env.phone
+		&& !ps.at_composer
+		&& !ps.barred
+		&& !ui.has_class(root, "sz-screen")
+		&& !ui.has_class(root, "sq-none")
+		&& !ui.has_class(root, "no-title")
+		&& !crate::kinds::at_dock(ui, root);
+	stencil_kit::drag::window::panel(ui, dom.sheet, "pk-title", floating);
+	stencil_kit::drag::window::fit(ui, dom.sheet);
 	let limit = cx
 		.st
 		.popup_rows

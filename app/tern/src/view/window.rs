@@ -396,6 +396,7 @@ pub fn set_home_indicator(app: &mut Tern, points: f64) {
 		return;
 	}
 	app.home_indicator = points;
+	stencil_kit::drag::window::set_insets(&mut app.ui, app.status_bar as f32, points as f32);
 	let html = app.ui.root();
 	app.ui
 		.style(html)
@@ -415,6 +416,7 @@ pub fn set_status_bar(app: &mut Tern, points: f64) {
 		return;
 	}
 	app.status_bar = points;
+	stencil_kit::drag::window::set_insets(&mut app.ui, points as f32, app.home_indicator as f32);
 	let html = app.ui.root();
 	app.ui
 		.style(html)

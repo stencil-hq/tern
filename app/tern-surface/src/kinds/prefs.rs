@@ -215,6 +215,9 @@ pub fn fit(cx: &mut Cx<'_>, _node: &Node, m: &mut Mounted) {
 	if cx.ui.has_class(el, "sf-window") != window {
 		cx.ui.toggle_class(el, "sf-window", window);
 	}
+	let floating = window && !super::at_dock(cx.ui, el);
+	stencil_kit::drag::window::settings(cx.ui, root, floating);
+	stencil_kit::drag::window::fit(cx.ui, root);
 	if window {
 		if pf.height > 0.0 {
 			pf.height = 0.0;

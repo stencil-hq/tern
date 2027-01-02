@@ -588,6 +588,7 @@ impl RetainedComponent for Dialog {
 				danger:   props.danger,
 			},
 		);
+		crate::drag::window::dialog(doc, layer, card, "mdl-head");
 		super::decorative_glyph(doc, |g| g.warn, error);
 		let msg = doc.create(Tag::Span);
 		doc.add_class(msg, "mono");
@@ -700,6 +701,7 @@ impl RetainedComponent for Dialog {
 		let alert = props.alert;
 		doc.toggle_class(layer, "alert", alert);
 		doc.toggle_class(handle.card, "mdl-alert", alert);
+		crate::drag::window::enable(doc, handle.card, !alert);
 		doc.toggle_class(handle.card, "danger", props.danger);
 		doc.set_attr(handle.card, "role", if alert { "alertdialog" } else { "dialog" });
 		for size in [DialogSize::Sm, DialogSize::Md, DialogSize::Lg] {
@@ -936,6 +938,114 @@ mod tests {
 		assert_eq!(*log.borrow(), ["primary", "closed"]);
 		assert!(!dlg.is_open(&doc));
 		assert_eq!(doc.focused(), Some(outside), "focus goes back");
+	}
+
+	#[test]
+	fn dragging_a_caption_keeps_the_draft_and_all_controls_reachable() {
+		use stencil_math::Vec2;
+		use stencil_ui::{Pointer, PointerButton};
+
+		let mut doc = Document::new();
+		crate::install(&mut doc, &[&crate::testing::GEIST]);
+		doc.set_viewport(1200.0, 840.0, 1.0);
+		let scope = doc.body();
+		let dlg = Dialog::new("Edit")
+			.tabs_action(vec![("a".into(), "Fields".into()), ("b".into(), "Keys".into())], "a")
+			.body(|doc, body| {
+				doc.mount_component::<TextField>(body, TextField::default().label("Name"));
+			})
+			.open(&mut doc, scope);
+		doc.set_style(dlg.card, "zoom: 1.25");
+		let layout = |doc: &mut Document, t| {
+			doc.begin_layout_batch();
+			doc.update(t);
+			doc.finish_layout(|_| {});
+		};
+		layout(&mut doc, 0.0);
+		layout(&mut doc, 800.0);
+		let input = doc.focused().unwrap();
+		doc.set_input_value(input, "albums");
+		let title = doc.query_all(".mdl-t").unwrap()[0];
+		let start = doc.rect(dlg.card).raw();
+		let (button, pointer, mods) = (PointerButton::Primary, Pointer::MOUSE, Modifiers::default());
+		let drag = |doc: &mut Document, target, by: Vec2| {
+			let p = doc.rect(target).raw().center();
+			doc.handle_input(InputEvent::PointerDown {
+				x: p.x,
+				y: p.y,
+				clicks: 1,
+				button,
+				pointer,
+				mods,
+			});
+			let Vec2 { x, y } = p + by;
+			doc.handle_input(InputEvent::PointerMove { x, y, pointer, mods });
+			doc.handle_input(InputEvent::PointerUp { x, y, pointer, button, mods });
+			doc.rect(dlg.card).raw()
+		};
+		let by = Vec2::new(128.0, 130.0);
+		let moved = drag(&mut doc, title, by);
+		assert!((moved.origin() - start.origin() - by).length() < 1.0, "{start:?} → {moved:?}");
+		assert_eq!(doc.focused(), Some(input));
+		assert_eq!(doc.input_value(input), "albums");
+		dlg.shake(&mut doc);
+		layout(&mut doc, 880.0);
+		let shaking = doc.rect_now(dlg.card).raw();
+		assert!(shaking.x < moved.x && shaking.x >= moved.x - 11.0);
+		assert_eq!(shaking.y, moved.y);
+		layout(&mut doc, 1250.0);
+		let tabs = dlg.tabs.unwrap();
+		let second = doc.children(tabs.root)[2];
+		assert_eq!(drag(&mut doc, second, -by), moved, "tabs are not handles");
+		drag(&mut doc, second, Vec2::ZERO);
+		assert_eq!(tabs.value(&doc).as_deref(), Some("b"));
+		let edge = drag(&mut doc, title, Vec2::new(1500.0, 1100.0));
+		assert!((edge.max() - doc.rect(dlg.layer).raw().max()).length() < 1.0);
+		doc.set_viewport(800.0, 480.0, 1.0);
+		layout(&mut doc, 1400.0);
+		let after = doc.rect(dlg.card).raw();
+		assert!(after.max().x <= 801.0 && after.max().y <= 481.0, "{after:?}");
+		let edge = drag(&mut doc, title, Vec2::new(-900.0, -780.0));
+		assert!((edge.origin() - doc.rect(dlg.layer).raw().origin()).length() < 1.0);
+		// Safe areas and ancestor clips can move without a box resize.
+		crate::drag::window::set_insets(&mut doc, 60.0, 24.0);
+		layout(&mut doc, 1420.0);
+		assert!(doc.rect(dlg.card).raw().y >= 60.0);
+		let bottom = drag(&mut doc, title, Vec2::new(0.0, 820.0));
+		assert!(bottom.bottom() <= 457.0, "{bottom:?}");
+		crate::drag::window::set_insets(&mut doc, 0.0, 0.0);
+		doc.set_style(dlg.layer, "clip-path: inset(0 0 80px)");
+		layout(&mut doc, 1440.0);
+		assert!(doc.rect(dlg.card).raw().bottom() <= 401.0);
+		doc.set_style(dlg.layer, "");
+		layout(&mut doc, 1460.0);
+		drag(&mut doc, title, Vec2::new(-900.0, -780.0));
+		// A clipped pane can show less than the height of the dialog. Keep
+		// the handle, not the footer, in the remaining strip after resize.
+		doc.set_style(dlg.layer, "clip-path: inset(570px 0 0)");
+		doc.set_viewport(900.0, 670.0, 1.0);
+		layout(&mut doc, 1500.0);
+		let caption = doc.rect(title).raw();
+		assert!(caption.y >= 570.0 && caption.bottom() <= 670.0, "{caption:?}");
+		assert_eq!(doc.input_value(input), "albums");
+		doc.begin_layout_batch();
+		assert!(!doc.finish_layout(|_| {}), "an unchanged clip must not trigger another fit");
+		crate::drag::window::transit(&mut doc, dlg.layer, true);
+		doc.set_style(dlg.layer, "clip-path: inset(570px 0 0); translate: -160px 0");
+		layout(&mut doc, 1550.0);
+		assert!((doc.rect(title).raw().x - (caption.x - 160.0)).abs() < 1.0);
+		crate::drag::window::transit(&mut doc, dlg.layer, false);
+		doc.set_style(dlg.layer, "");
+		layout(&mut doc, 1600.0);
+		assert!((doc.rect(title).raw().x - caption.x).abs() < 1.0);
+		assert!(doc.rect(dlg.card).raw().bottom() <= 671.0);
+		// Unlike a tab swipe, a panned host stays at its new position.
+		doc.set_style(dlg.layer, "translate: -160px 0");
+		layout(&mut doc, 1650.0);
+		assert!(doc.rect(dlg.card).raw().x >= 0.0);
+		let close = doc.query_all(".mdl-x").unwrap()[0];
+		drag(&mut doc, close, Vec2::ZERO);
+		assert!(!dlg.is_open(&doc));
 	}
 
 	#[test]

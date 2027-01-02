@@ -93,6 +93,12 @@ pub mod viewer;
 pub mod web;
 pub mod work;
 
+/// The host seats sheets on a pane that reaches the Dock. A pane above it
+/// still presents independent floating windows.
+fn at_dock(ui: &Document, root: NodeId) -> bool {
+	ui.has_class(ui.root(), "lay-dock") && ui.closest(root, ".tn-pane.foot").is_some()
+}
+
 /// How a kind's children are drawn.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Children {

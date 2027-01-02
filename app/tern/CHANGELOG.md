@@ -13,6 +13,10 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Added
+
+- Drag a floating window by its title to see what’s behind it, including Settings, SQLite editors and chat dialogs
+
 ## 1.1.0
 
 ### Added

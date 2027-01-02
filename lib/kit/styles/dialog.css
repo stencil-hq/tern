@@ -46,6 +46,10 @@
 		}
 	}
 
+	.mdl.movable > .mdl-head {
+		cursor: grab;
+		user-select: none;
+	}
 	.mdl-head {
 		display: flex;
 		align-items: center;

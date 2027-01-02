@@ -1509,7 +1509,7 @@ fn address_fields(
 				<div class="tn-hs-hint">{tr!("stage.hosts.ssh_host_hostname_ip_port_or_endpoint")}</div>
 				<div ref={&mut user} class="tn-hs-field user"><i:user/></div>
 			} else {
-				<div class="tn-hd-head">
+				<div class="tn-hd-head" data-window-handle="">
 					<span class="tn-hd-ic" aria-hidden="true"><i:server/></span>
 					<div>
 						<div class="tn-hd-t">{tr!("stage.hosts.add_remote_host")}</div>
@@ -2438,7 +2438,7 @@ fn render_verify(
 	let step = ui!(retain ui, card =>
 		<div class="tn-hd-step" hidden={fingerprint.is_none()}>
 			if let Some(print) = fingerprint {
-				<div class="tn-hd-head">
+				<div class="tn-hd-head" data-window-handle="">
 					<span class="tn-hd-ic warn" aria-hidden="true"><i:key/></span>
 					<div>
 						if phone {

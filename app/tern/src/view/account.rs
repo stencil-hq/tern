@@ -323,11 +323,11 @@ fn build(ui: &mut Document, body: NodeId, phase: &Phase, issuer: &str) {
 	};
 	ui!(patch ui, body =>
 		<div class="mdl-body">
-			<div class="tn-signin-head">
+			<div class="tn-signin-head" data-window-handle="">
 				<span class={format!("tn-signin-mark {tone}")} aria-hidden="true"><Icon props={icon}/></span>
 				<Chip props={Chip::default().class("tn-signin-pill").label(pill)}/>
 			</div>
-			<h1 id="signin-title" class="tn-signin-t">{title}</h1>
+			<h1 id="signin-title" class="tn-signin-t" data-window-handle="">{title}</h1>
 			<p class="tn-signin-s">
 				match phase {
 					Phase::Welcome => {

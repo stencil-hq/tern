@@ -22,25 +22,31 @@ const PATH: [(f32, f32); 6] =
 /// How long one shake lasts (ms).
 const MS: f64 = 400.0;
 
+/// A new position or refusal supersedes any animation at the old one.
+pub(crate) fn stop_shake(doc: &mut Document, node: NodeId) {
+	if let Some(Shaking(old)) = doc.take_state::<Shaking>(node) {
+		doc.anim_cancel(old);
+	}
+}
+
 /// Shakes `node` from the start, cutting short a shake still playing.
 pub fn shake(doc: &mut Document, node: NodeId) {
 	if !doc.contains(node) {
 		return;
 	}
-	if let Some(Shaking(old)) = doc.take_state::<Shaking>(node) {
-		doc.anim_cancel(old);
-	}
+	stop_shake(doc, node);
 	if doc.reduced_motion {
 		return;
 	}
 	// The house `--ease` on each swing, as a CSS animation's timing function
 	// eases each keyframe segment.
 	let ease = TimingFunction::CubicBezier(0.2, 0.7, 0.2, 1.0);
+	let base = crate::drag::window::translation(doc, node);
 	let keys = Vec::from(PATH.map(|(at, x)| {
 		Keyframe::new()
 			.at(at)
 			.ease(ease)
-			.set(Property::Translate, Transform::translate_x(x))
+			.set(Property::Translate, Transform::translate(base.x + x, base.y))
 	}));
 	let id = doc.animate(node, keys, timing(MS, TimingFunction::Linear, Fill::None));
 	doc.set_state(node, Shaking(id));

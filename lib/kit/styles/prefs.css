@@ -1273,6 +1273,11 @@
    as an icon tab strip over a hairline) over a narrow document whose rows wrap their controls under the label when short of room;
    stacked (.stack, a phone): the pages as a full-screen list (.listing), each page pushed over it under a back button (.searching: results);
    closed, the root keeps .leaving (inert) until the exit a host's sheet draws on it ends: a host that still gives the sheet a box can draw its exit */
+	.pf.sheet.movable .pf-brand,
+	.pf.sheet.movable.wide .pf-head {
+		cursor: grab;
+		user-select: none;
+	}
 	.pf.sheet {
 		flex-direction: column;
 		background: light-dark(var(--bg-5), var(--bg-3));

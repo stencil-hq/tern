@@ -855,7 +855,11 @@ pub fn sync(app: &mut Tern) {
 	match (&app.git.dialog.form, app.git.dialog.handle) {
 		(None, Some(_)) => close(app),
 		(Some(_), None) => build(app),
-		_ => {},
+		(Some(form), Some(handle)) => {
+			let floating = movable(app, form, handle.card);
+			stencil_kit::drag::window::enable(&mut app.ui, handle.card, floating);
+		},
+		(None, None) => {},
 	}
 	fill_message(app);
 }
@@ -1486,6 +1490,13 @@ fn handle_action(app: &mut Tern, act: &DialogAction) {
 	}
 }
 
+/// Keep Kit alerts centered and phone sheets attached to the bottom.
+fn movable(app: &Tern, form: &Form, card: NodeId) -> bool {
+	!crate::view::phone::on(app)
+		&& !app.ui.has_class(card, "mdl-alert")
+		&& !matches!(form, Form::Confirm { .. } | Form::DiscardRows)
+}
+
 /// Mounts the card for the open form and focuses its first field.
 fn build(app: &mut Tern) {
 	let Some(form) = app.git.dialog.form.clone() else {
@@ -1537,6 +1548,9 @@ fn build(app: &mut Tern) {
 		},
 	}
 	let handle = dialog.open(ui, body);
+	let floating = movable(app, &form, handle.card);
+	let ui = &mut app.ui;
+	stencil_kit::drag::window::enable(ui, handle.card, floating);
 	ui.set_attr(handle.layer, "id", "dlg");
 	ui.attach_component_sheets(handle.layer, stencil_kit::DIALOG_HOST, &[
 		super::DIALOG,

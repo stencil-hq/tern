@@ -241,6 +241,7 @@ impl RetainedComponent for ModalCard {
 	fn render(doc: &mut Document, root: NodeId, state: &mut Self::State) {
 		let spec = &state.spec;
 		let (mut primary, mut secondary, mut tertiary) = (None, None, None);
+		let mut card = NodeId::default();
 		ui!(patch doc, root =>
 			<div class="da-modal-scrim"
 				on:click={move |doc, ev| {
@@ -249,7 +250,7 @@ impl RetainedComponent for ModalCard {
 						doc.emit(ev.current, ModalAct::Close);
 					}
 				}}>
-				<div class="da-modal" class:wide={spec.wide} data-modal={spec.key.clone()} role="dialog"
+				<div ref={&mut card} class="da-modal" class:wide={spec.wide} data-modal={spec.key.clone()} role="dialog"
 					on:click={|_, ev| ev.stop()}>
 				<div class="da-modal-body">
 					<div class="da-modal-head">
@@ -621,6 +622,7 @@ impl RetainedComponent for ModalCard {
 			doc.set_input_value(n, &spec.init_primary);
 		}
 		if previous.is_none() {
+			stencil_kit::drag::window::dialog(doc, root, card, "da-modal-head");
 			if let Some(n) = secondary {
 				doc.set_input_value(n, &spec.init_secondary);
 			}

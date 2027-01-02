@@ -141,8 +141,9 @@ pub fn finish_layout_with<H>(
 /// A size observer ([`Document::observe_size`]), held by its node so removal
 /// releases it.
 struct DocumentSize {
-	f:    Rc<dyn Fn(&mut Document, NodeId, gfx::Size)>,
-	told: Option<gfx::Size>,
+	f:     Rc<dyn Fn(&mut Document, NodeId, gfx::Size)>,
+	told:  Option<gfx::Size>,
+	refit: Option<fn(&Document, NodeId) -> bool>,
 }
 
 impl Document {
@@ -172,9 +173,18 @@ impl Document {
 		if self.state::<DocumentSize>(node).is_none() {
 			self.states.sizes.push(node);
 		}
-		self.set_state(node, DocumentSize { f: Rc::new(f), told: None });
+		self.set_state(node, DocumentSize { f: Rc::new(f), told: None, refit: None });
 		let now = self.now;
 		self.wake_at(now);
+	}
+
+	/// Invalidate an existing size observer when another measurement changes
+	/// (e.g. an ancestor clip). Checked during layout, without requesting a
+	/// frame. The observer must consume the change before the next pass.
+	pub fn refit_size_when(&mut self, node: NodeId, changed: Option<fn(&Document, NodeId) -> bool>) {
+		if let Some(observer) = self.state_mut::<DocumentSize>(node) {
+			observer.refit = changed;
+		}
 	}
 
 	/// Stops telling `node`'s size ([`Self::observe_size`]).
@@ -230,18 +240,16 @@ impl Document {
 		let mut observed = false;
 		let mut i = 0;
 		while let Some(&node) = self.states.sizes.get(i) {
-			if !self.contains(node) || self.state::<DocumentSize>(node).is_none() {
+			let Some(o) = self.state::<DocumentSize>(node) else {
 				self.states.sizes.remove(i);
 				continue;
-			}
+			};
 			i += 1;
 			let size = self.box_size(node);
-			let Some(o) = self.state_mut::<DocumentSize>(node) else {
-				continue;
-			};
-			if o.told == Some(size) {
+			if o.told == Some(size) && !o.refit.is_some_and(|changed| changed(self, node)) {
 				continue;
 			}
+			let o = self.state_mut::<DocumentSize>(node).unwrap();
 			o.told = Some(size);
 			let f = o.f.clone();
 			observed = true;

@@ -3390,6 +3390,8 @@
 	}
 
 	.da-modal-head {
+		cursor: grab;
+		user-select: none;
 		flex: none;
 		display: flex;
 		align-items: center;

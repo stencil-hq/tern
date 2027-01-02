@@ -23,11 +23,12 @@
 	}
 	.mdl.dlg-card {
 		position: absolute;
-		left: 50%;
+		/* Center in layout so the movable window's bounds include its resting position. */
+		inset-inline: 0;
+		margin-inline: auto;
 		top: 14vh;
 		width: min(440px, calc(100vw - 48px));
 		max-width: none;
-		transform: translateX(-50%);
 		border-radius: 14px;
 		background: var(--modal-fill);
 		backdrop-filter: var(--modal-filter);
@@ -53,7 +54,7 @@
 	@keyframes dlgIn {
 		from {
 			opacity: 0;
-			transform: translateX(-50%) translateY(10px) scale(0.97);
+			transform: translateY(10px) scale(0.97);
 		}
 	}
 }

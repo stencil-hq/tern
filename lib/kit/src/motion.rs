@@ -47,6 +47,7 @@ pub use leave::leave;
 pub use replace::replace;
 pub use run::{SpringAnimation, SpringCallbacks, SpringRun};
 pub use shake::shake;
+pub(crate) use shake::stop_shake;
 pub use shape::{FlipGeometry, FlipRect, flip_morph_spring};
 pub use stencil_ui::anim::Keyframe;
 

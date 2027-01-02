@@ -7999,6 +7999,127 @@ fn clicks_ask_for_the_keys_between_the_composer_and_a_settings_sheet() {
 }
 
 #[test]
+fn floating_panels_move_by_their_title_but_follow_a_new_anchor() {
+	let mut pane = Pane::new();
+	pane.phone = true;
+	pane.app.ui.set_viewport(1100.0, 780.0, 1.0);
+	pane.frame(json!([["add", "layer", "s1", null, {"id":"layer", "k":"col", "c":[
+		{"id":"info", "k":"overlay", "p":{"modal":true,"head":"Details","end":"tools",
+			"meta":[{"t":"Source","href":"https://example.com"}]}, "c":[
+			{"id":"tools", "k":"text", "p":{"text":"Filter"}},
+			{"id":"note", "k":"text", "p":{"text":"Item details"}}
+		]}
+	]}]]));
+	pane.sync();
+	pane.phone = false;
+	pane.sync();
+	pane.now += 800.0;
+	pane.sync();
+	let card = classed_under(&pane, "info", "sf-ov-card");
+	let title = classed_under(&pane, "info", "sf-ov-title");
+	let drag = |pane: &mut Pane, target| {
+		let from = pane.app.ui.rect(target).raw().center();
+		let to = from + Vec2::new(80.0, 64.0);
+		pane.press(from, 1);
+		pane.move_to(to);
+		pane.release(to);
+		pane.sync();
+		pane.app.ui.rect(card).raw()
+	};
+	let parent = pane.app.ui.parent(card).unwrap();
+	pane
+		.app
+		.ui
+		.style(parent)
+		.set(Property::Scale, css::Transform::scale(0.5));
+	pane.sync();
+	let start = pane.app.ui.rect(card).raw();
+	let tools = pane.el("tools").unwrap();
+	let link = classed_under(&pane, "info", "sf-link");
+	assert_eq!(drag(&mut pane, tools), start);
+	assert_eq!(drag(&mut pane, link), start);
+	let moved = drag(&mut pane, title);
+	assert_eq!(moved, start.translate(80.0, 64.0));
+
+	// A fit while the host slides offscreen must not move the resting card.
+	pane
+		.app
+		.ui
+		.style(parent)
+		.set(Property::Translate, css::Transform::translate_x(900.0));
+	pane.sync();
+	stencil_kit::drag::window::fit(&mut pane.app.ui, card);
+	pane.app.ui.style(parent).clear(Property::Translate);
+	pane.sync();
+	assert_eq!(pane.app.ui.rect(card).raw(), moved);
+
+	// Shrink the window with a zoomed pane reaching beyond its right edge.
+	pane
+		.app
+		.ui
+		.style(parent)
+		.set(Property::Translate, css::Transform::translate_x(280.0));
+	pane.app.ui.set_viewport(820.0, 700.0, 1.0);
+	pane.sync();
+	let fitted = pane.app.ui.rect(card).raw();
+	assert!(fitted.right() <= 820.0 && fitted.x >= 0.0, "{fitted:?}");
+	pane
+		.app
+		.ui
+		.style(parent)
+		.clear(Property::Translate)
+		.clear(Property::Scale);
+	pane.app.ui.set_viewport(1100.0, 780.0, 1.0);
+	pane.frame(json!([["set", "info", {"role":"omp.overlay.alert"}]]));
+	pane.sync();
+	pane.now += 800.0;
+	pane.sync();
+	let alert = pane.app.ui.rect(card).raw();
+	assert_eq!(drag(&mut pane, title), alert);
+	pane.frame(json!([["set", "info", {"role":"omp.overlay.report","anchor":"top"}]]));
+	pane.sync();
+	pane.now += 800.0;
+	pane.sync();
+	let anchored = pane.app.ui.rect(card).raw();
+	assert_eq!(anchored.center().x, start.center().x);
+	assert!(anchored.y < start.y);
+	assert_eq!(drag(&mut pane, title), anchored);
+}
+
+#[test]
+fn a_settings_window_leaving_phone_mode_moves_instead_of_swiping_to_dismiss() {
+	let mut pane = Pane::new();
+	pane.window_settings = true;
+	pane.phone = true;
+	pane.app.ui.set_viewport(1200.0, 900.0, 1.0);
+	pane.frame(json!([["add", "layer", "s1", null, {"id":"layer","k":"col","c":[
+		{"id":"pf","k":"prefs","p":{"title":"Settings","page":"a","pages":[{"id":"a","label":"A"}]}}
+	]}]]));
+	pane.sync();
+	pane.phone = false;
+	pane.sync();
+	pane.now += 1000.0;
+	pane.sync();
+	let card = classed_under(&pane, "pf", "pf");
+	let title = classed_under(&pane, "pf", "pf-brand");
+	let before = pane.app.ui.rect(card).raw();
+	let from = pane.app.ui.rect(title).raw().center();
+	let to = from + Vec2::new(32.0, 24.0);
+	pane.press(from, 1);
+	pane.move_to(to);
+	pane.release(to);
+	pane.sync();
+	assert_eq!(pane.app.ui.rect(card).raw(), before.translate(32.0, 24.0));
+	assert!(
+		!pane
+			.view
+			.take()
+			.iter()
+			.any(|out| matches!(out, Output::Escape))
+	);
+}
+
+#[test]
 fn a_settings_window_reveals_a_focused_section_below_its_pinned_heading() {
 	let mut pane = Pane::new();
 	pane.window_settings = true;
@@ -11863,6 +11984,62 @@ fn a_picker_follows_the_device_mode_between_phone_and_desktop() {
 	pane.sync();
 	assert_eq!(all(&pane, ".sf-picker.ph").len(), 1, "the phone sheet again");
 	assert_eq!(all(&pane, ".pk-seg").len(), 1);
+}
+
+#[test]
+fn dragging_a_scrollable_question_does_not_move_the_picker() {
+	let mut pane = Pane::new();
+	pane.app.ui.set_viewport(1200.0, 800.0, 1.0);
+	open_picker(
+		&mut pane,
+		json!({
+			"title":"Allow command?", "subtitle":"long argument\n".repeat(40),
+			"modal":false, "size":"md", "items":[{"id":"a","label":"Allow"}]
+		}),
+	);
+	pane.pass(800.0);
+	let sheet = all(&pane, ".pk-sheet")[0];
+	let question = all(&pane, ".pk-title .sub")[0];
+	assert!(pane.app.ui.user_scrollable(question)[1]);
+	let start = pane.app.ui.rect(sheet).raw().origin();
+	let at = pane.app.ui.rect(question).raw().center();
+	let to = at - Vec2::new(0.0, 50.0);
+	pane.press(at, 1);
+	pane.move_to(to);
+	pane.release(to);
+	pane.sync();
+	assert_eq!(pane.app.ui.rect(sheet).raw().origin(), start);
+}
+
+#[test]
+fn a_modeless_picker_moves_only_when_free_of_the_composer() {
+	let mut pane = Pane::new();
+	pane.app.ui.set_viewport(1200.0, 800.0, 1.0);
+	open_picker(
+		&mut pane,
+		json!({
+			"title":"Agents", "modal":false, "size":"md",
+			"items":[{"id":"a","label":"Alpha"}]
+		}),
+	);
+	pane.pass(800.0);
+	let drag = |pane: &mut Pane| {
+		let sheet = all(pane, ".pk-sheet")[0];
+		let title = all(pane, ".pk-title")[0];
+		let at = pane.app.ui.rect(title).raw().center();
+		let to = at + Vec2::new(80.0, 44.0);
+		let before = pane.app.ui.rect(sheet).raw().origin();
+		pane.press(at, 1);
+		pane.move_to(to);
+		pane.release(to);
+		pane.sync();
+		pane.app.ui.rect(sheet).raw().origin() - before
+	};
+	assert_eq!(drag(&mut pane), Vec2::new(80.0, 44.0));
+	pane.frame(json!([["set", "pk", {"anchor":"composer"}]]));
+	pane.sync();
+	pane.pass(800.0);
+	assert_eq!(drag(&mut pane), Vec2::ZERO);
 }
 
 /// An update keeps the bar's buttons and the scope rows whose action or

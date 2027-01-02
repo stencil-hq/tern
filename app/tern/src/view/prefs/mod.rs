@@ -1353,6 +1353,9 @@ pub fn open(app: &mut Tern, page: Option<Page>) {
 	palette::close(app);
 	let kit = app.prefs.kit;
 	let sheet = kit.root();
+	if !kit.is_open(&app.ui) {
+		stencil_kit::drag::window::reset(&mut app.ui, sheet);
+	}
 	let scope = app
 		.ui
 		.focused()
@@ -1680,6 +1683,7 @@ pub fn stage_resized(app: &mut Tern) {
 	}
 	let wide = roomy(app, zoom::factor(app));
 	let kit = app.prefs.kit;
+	stencil_kit::drag::window::fit(&mut app.ui, kit.root());
 	if kit.wide(&app.ui) != wide {
 		kit::set_wide(&mut app.ui, kit, wide);
 		let exit_label = String::new();
@@ -1773,6 +1777,10 @@ fn present(app: &mut Tern) {
 	kit::set_stacked(&mut app.ui, kit, stacked);
 	let open = is_open(app);
 	let window = open && !stacked;
+	if open {
+		let floating = window && super::shell::layout(app) != Some(crate::settings::Layout::Dock);
+		stencil_kit::drag::window::settings(&mut app.ui, kit.root(), floating);
+	}
 	dim(&mut app.ui, app.stage.root(), window);
 	let zoom = zoom::factor(app);
 	let wide = if window {

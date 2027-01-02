@@ -368,7 +368,7 @@ pub(super) fn sync(app: &mut Tern, hidden: bool) {
 	let root = ui!(retain ui, d.card =>
 		<div class="tn-hd-step" hidden={view.is_none()}>
 			if let Some(view) = view {
-				<div class="tn-hd-head">
+				<div class="tn-hd-head" data-window-handle="">
 					<span class="tn-hd-ic" aria-hidden="true"><i:terminal/></span>
 					<div>
 						<div class="tn-hd-t">{

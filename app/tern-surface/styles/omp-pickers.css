@@ -683,6 +683,10 @@
 		width: 16px;
 		height: 16px;
 	}
+	.pk-sheet.movable .pk-title {
+		cursor: grab;
+		user-select: none;
+	}
 	.pk-title {
 		flex: none;
 		display: flex;

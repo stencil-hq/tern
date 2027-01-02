@@ -607,6 +607,8 @@
 	}
 	.tn-hd-head {
 		display: flex;
+		cursor: grab;
+		user-select: none;
 		gap: 12px;
 		align-items: flex-start;
 		margin-bottom: 4px;

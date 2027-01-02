@@ -983,6 +983,40 @@ impl Document {
 		to_local(self, node, x, y)
 	}
 
+	/// The part of an axis-aligned box available to its children, in local
+	/// layout pixels. Follow the painted parent chain so a scaled or panned
+	/// host respects the viewport, overflow and inset clips. Rounded and
+	/// non-rectangular clips contribute their bounding boxes only.
+	pub fn visible_local_bounds(&self, node: NodeId) -> Option<crate::PxRect<crate::LocalPx>> {
+		let mut bounds = gfx::Rect::from_origin_size(Vec2::ZERO, self.box_size(node));
+		let mut at = node;
+		let mut matrix = stencil_math::Mat4::IDENTITY;
+		loop {
+			let n = self.node(at);
+			let style = &n.style.computed;
+			let axes = convert::overflow_clip(style);
+			let path = !style.is(Property::ClipPath, Keyword::None);
+			if axes != [false; 2] || path {
+				let g = geometry::BoxGeom::of(self, at, Vec2::ZERO, Vec2::ZERO, self.scale);
+				let mut clip = g.overflow_clip(axes).0;
+				if path && let Some(shape) = geometry::clip_path(style, &g, n.layout.margin) {
+					clip = clip.intersect(&shape.bounds());
+				}
+				let lo = geometry::unproject(&matrix, clip.x, clip.y)?;
+				let hi = geometry::unproject(&matrix, clip.right(), clip.bottom())?;
+				bounds = bounds.intersect(&gfx::Rect::from_corners(lo, hi));
+			}
+			let (parent, step) = geometry::to_parent(self, at);
+			matrix = step * matrix;
+			let Some(parent) = parent else { break };
+			at = parent;
+		}
+		let lo = geometry::unproject(&matrix, 0.0, 0.0)?;
+		let hi = geometry::unproject(&matrix, self.viewport.w, self.viewport.h)?;
+		let visible = bounds.intersect(&gfx::Rect::from_corners(lo, hi));
+		(!visible.is_empty()).then(|| crate::PxRect::new(visible))
+	}
+
 	/// Whether viewport point `(x, y)` is in a window drag region (CSS
 	/// `app-region` / `-webkit-app-region`), for frameless window drivers.
 	/// Brings layout up to date, hit-tests the point and walks the target and
@@ -1021,6 +1055,34 @@ mod tests {
 		let hit = hit_test(doc, x, y);
 		assert_eq!(hit, hit_in(doc, &fresh, x, y).pointer, "hit at ({x}, {y}) went stale");
 		hit
+	}
+
+	#[test]
+	fn local_bounds_combine_inset_overflow_and_viewport_after_scaling() {
+		let mut doc = Document::new();
+		doc.set_viewport(300.0, 200.0, 1.0);
+		let _ = doc.add_sheet(
+			"clip.css",
+			"body{margin:0}
+			.host{width:200px;height:80px;overflow:hidden;transform:scale(2);
+				transform-origin:0 0;clip-path:inset(15px 0 0 20px)}
+			.child{width:200px;height:100px}",
+		);
+		let host = doc.create(Tag::Div);
+		let child = doc.create(Tag::Div);
+		doc.add_class(host, "host");
+		doc.add_class(child, "child");
+		doc.append(doc.body(), host);
+		doc.append(host, child);
+		doc.flush();
+		assert_eq!(
+			doc.visible_local_bounds(child).unwrap().raw(),
+			crate::gfx::Rect::new(20.0, 15.0, 130.0, 65.0)
+		);
+		doc.style(host)
+			.set(P::Translate, Transform::translate_x(350.0));
+		doc.flush();
+		assert!(doc.visible_local_bounds(child).is_none());
 	}
 
 	#[test]

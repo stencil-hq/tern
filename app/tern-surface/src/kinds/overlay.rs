@@ -333,6 +333,9 @@ fn draw(cx: &mut Cx<'_>, node: &Node, m: &mut Mounted, pass: Pass) {
 		ui.add_class(meta, "sf-hidden");
 		let end = ui.create(Tag::Div);
 		ui.add_class(end, "sf-ov-end");
+		// The program owns this slot, including custom editors without a native
+		// input tag.
+		ui.set_attr(end, "data-no-drag", "");
 		ui.add_class(end, "sf-hidden");
 		ui.append(head, icon);
 		ui.append(head, title);
@@ -636,7 +639,7 @@ pub(crate) fn float(st: &State, ui: &Document, m: &Mounted, layer: NodeId) -> Op
 
 /// Places a node- or caret-anchored card beside its anchor (layout is up
 /// to date); hides it while the anchor is not drawn.
-pub fn fit(cx: &mut Cx<'_>, _node: &Node, m: &mut Mounted) {
+pub fn fit(cx: &mut Cx<'_>, node: &Node, m: &mut Mounted) {
 	let el = m.el;
 	let Some(o) = m.get::<Ov>() else { return };
 	let (Some(card), Some(body)) = (o.card, o.body) else {
@@ -667,6 +670,15 @@ pub fn fit(cx: &mut Cx<'_>, _node: &Node, m: &mut Mounted) {
 		m.state::<Ov>().presentation = wanted;
 	}
 	let o = m.get::<Ov>().expect("initialized overlay");
+	let floating = matches!(o.anchor, Some(Anchor::Center))
+		&& !cx.env.phone
+		&& !o.floats
+		&& node.role() != Some("omp.overlay.alert")
+		&& !ui.has_class(el, "sz-full")
+		&& !ui.has_class(card, "nohead")
+		&& !super::at_dock(ui, el);
+	stencil_kit::drag::window::panel(ui, card, "sf-ov-head", floating);
+	stencil_kit::drag::window::fit(ui, card);
 	let Some(anchor @ (Anchor::Node { .. } | Anchor::Caret(_))) = o.anchor.as_ref() else {
 		return;
 	};

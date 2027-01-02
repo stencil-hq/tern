@@ -335,8 +335,10 @@ struct Drag {
 fn drag(cx: &mut Cx<'_>, root: NodeId, el: NodeId) {
 	let d = Rc::new(Cell::new(Drag::default()));
 	let down = Rc::clone(&d);
-	cx.on(el, EventKind::PointerDown, move |_st, ui, ev| {
-		if ev.button != PointerButton::Primary
+	// The same heading can later be a desktop window's title bar.
+	cx.on(el, EventKind::PointerDown, move |st, ui, ev| {
+		if !st.host.phone
+			|| ev.button != PointerButton::Primary
 			|| ui.closest(ev.target, "button").is_some_and(|b| b != el)
 		{
 			return;
@@ -348,6 +350,11 @@ fn drag(cx: &mut Cx<'_>, root: NodeId, el: NodeId) {
 	cx.on(el, EventKind::PointerMove, move |st, ui, ev| {
 		let mut g = moving.get();
 		if !g.held {
+			return;
+		}
+		if !st.host.phone {
+			moving.take();
+			follow(ui, root, 0.0);
 			return;
 		}
 		ev.prevent();
@@ -369,7 +376,8 @@ fn drag(cx: &mut Cx<'_>, root: NodeId, el: NodeId) {
 			}
 			follow(ui, root, 0.0);
 			let dy = (g.at - g.from) / st.zoom.max(0.01);
-			if ev.kind == EventKind::PointerUp
+			if st.host.phone
+				&& ev.kind == EventKind::PointerUp
 				&& (dy > phone_sheet::DISMISS || (dy > 16.0 && g.v > FLING))
 			{
 				st.out.push(Output::Escape);

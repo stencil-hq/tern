@@ -114,10 +114,14 @@ pub fn hook(
 	root: NodeId,
 	dismiss: impl Fn(&mut State, &mut UiDoc) + 'static,
 ) {
+	// Overlay headers survive a switch to a desktop window or an anchored
+	// panel. Their swipe recognizer belongs only to the phone sheet.
+	let overlay = cx.ui.has_class(root, "sf-overlay");
+	let active = move |ui: &UiDoc| !overlay || ui.has_class(root, "ph");
 	let drag = Rc::new(Cell::new(Drag::default()));
 	let d = Rc::clone(&drag);
 	cx.on(el, EventKind::PointerDown, move |_st: &mut State, ui, ev| {
-		if ev.button != PointerButton::Primary || on_button(ui, ev.target, el) {
+		if !active(ui) || ev.button != PointerButton::Primary || on_button(ui, ev.target, el) {
 			return;
 		}
 		d.set(Drag { from: ev.y, at: ev.y, t: ui.now, v: 0.0, held: true });
@@ -127,6 +131,11 @@ pub fn hook(
 	cx.on(el, EventKind::PointerMove, move |st: &mut State, ui, ev| {
 		let mut g = d.get();
 		if !g.held {
+			return;
+		}
+		if !active(ui) {
+			d.take();
+			follow(ui, root, 0.0);
 			return;
 		}
 		ev.prevent();
@@ -150,7 +159,7 @@ pub fn hook(
 				return;
 			}
 			follow(ui, root, 0.0);
-			if ev.kind == EventKind::PointerCancel {
+			if ev.kind == EventKind::PointerCancel || !active(ui) {
 				return;
 			}
 			let dy = (g.at - g.from) / st.zoom.max(0.01);

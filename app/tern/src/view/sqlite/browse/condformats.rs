@@ -612,6 +612,7 @@ fn ask_reset(app: &mut Tern, id: u64) {
 				);
 			})
 			.open(&mut app.ui, root);
+	stencil_kit::drag::window::enable(&mut app.ui, confirm.card, false);
 	edit(app, id, |e| e.confirm = Some(confirm));
 }
 

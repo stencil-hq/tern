@@ -3828,6 +3828,7 @@ fn start_slide(app: &mut Tern) {
 	};
 	app.ui.style(app.stage.root).set(Property::ClipPath, clip);
 	let stage_root = app.stage.root;
+	stencil_kit::drag::window::transit(&mut app.ui, stage_root, true);
 	let timer = app.ui.after_for(stage_root, ms, |doc| {
 		super::defer(doc, |app| {
 			end_motion(app);
@@ -4117,6 +4118,7 @@ pub fn end_motion(app: &mut Tern) {
 		app.ui.discard(ghost);
 	}
 	if motion.slide.is_some() {
+		stencil_kit::drag::window::transit(&mut app.ui, app.stage.root, false);
 		app.ui.style(app.stage.root).clear(Property::ClipPath);
 	}
 }

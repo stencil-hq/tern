@@ -6,6 +6,8 @@
 use stencil_math::Vec2;
 use stencil_ui::{Document, NodeId, ScrollBehavior, TimerId};
 
+pub mod window;
+
 /// The axes on which a press must travel before lifting.
 #[derive(Clone, Copy, Debug)]
 pub enum Axis {

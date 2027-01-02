@@ -912,6 +912,10 @@
 	.sf-blurred .sf-picker.pk-inline:not(.ph):not(.pk-tap) :is(.pk-sheet, .pk-sbar) {
 		visibility: hidden;
 	}
+	.sf-ov-card.movable > .sf-ov-head {
+		cursor: grab;
+		user-select: none;
+	}
 	.sf-ov-head {
 		flex: none;
 		display: flex;

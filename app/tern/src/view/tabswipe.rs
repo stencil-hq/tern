@@ -461,6 +461,9 @@ fn follow(app: &mut Tern, progress: f32) {
 	ui.toggle_class(root, "ready", p >= tuning.commit);
 	// Rubber-banded: the stage lags the fingers more as it goes.
 	let x = sign * FOLLOW_PX * p.mul_add(-0.35, 1.0) * p;
+	if !s.moved {
+		stencil_kit::drag::window::transit(ui, app.regions.panel, true);
+	}
 	ui.style(stage).set(P::Transform, Transform::translate_x(x));
 	// The tab coming in rides a stage's width behind it.
 	let w = ui.box_size(root).w;
@@ -480,6 +483,11 @@ fn commit(app: &mut Tern) {
 		return;
 	};
 	hide_chip(app);
+	if app.ui.reduced_motion {
+		clear_stage(app);
+		switch(app, s);
+		return;
+	}
 	if super::stage::slides(app) {
 		clear_stage(app);
 		super::stage::carry(app, s.x);
@@ -489,6 +497,7 @@ fn commit(app: &mut Tern) {
 	let stage = app.stage.root();
 	let w = app.ui.rect(stage).raw().w.max(FOLLOW_PX);
 	let ui = &mut app.ui;
+	stencil_kit::drag::window::transit(ui, app.regions.panel, true);
 	ui.add_class(stage, "tsw-go");
 	ui.style(stage)
 		.set(P::Transform, Transform::translate_x(s.way.sign() * w * 0.5))
@@ -525,6 +534,7 @@ fn settled(doc: &mut Document, ev: &mut Event) {
 		},
 		Some(P::Transform) if doc.has_class(stage, "tsw-back") => {
 			doc.remove_class(stage, "tsw-back");
+			crate::view::defer(doc, end_transit);
 		},
 		_ => {},
 	}
@@ -541,6 +551,7 @@ fn arrived(doc: &mut Document, ev: &mut Event) {
 	for way in [Way::Next, Way::Prev] {
 		if ev.animation.as_deref() == Some(way.arrival_keyframes()) {
 			doc.remove_class(stage, way.arrival());
+			crate::view::defer(doc, end_transit);
 		}
 	}
 }
@@ -571,11 +582,12 @@ fn switch(app: &mut Tern, s: Swipe) -> bool {
 /// (nothing in Tiles, whose carousel brings it); [`arrived`] drops the
 /// class.
 fn arrive(app: &mut Tern, way: Way) {
-	if super::stage::slides(app) {
+	if app.ui.reduced_motion || super::stage::slides(app) {
 		return;
 	}
 	let stage = app.stage.root();
 	clear_stage(app);
+	stencil_kit::drag::window::transit(&mut app.ui, app.regions.panel, true);
 	app.ui.add_class(stage, way.arrival());
 }
 
@@ -588,6 +600,12 @@ fn cancel(app: &mut Tern) {
 	};
 	hide_chip(app);
 	if !s.moved {
+		return;
+	}
+	// No transition event will land a swipe already back at its origin
+	// or a return with Reduce Motion enabled.
+	if app.ui.reduced_motion || s.x == 0.0 {
+		clear_stage(app);
 		return;
 	}
 	let stage = app.stage.root();
@@ -605,8 +623,16 @@ fn hide_chip(app: &mut Tern) {
 	ui.remove_class(root, "ready");
 }
 
+fn end_transit(app: &mut Tern) {
+	let stage = app.stage.root();
+	if !app.tabswipe.swipe.is_held() && !STAGE_CLASSES.iter().any(|c| app.ui.has_class(stage, c)) {
+		stencil_kit::drag::window::transit(&mut app.ui, app.regions.panel, false);
+	}
+}
+
 /// Puts the stage back where it rests, with none of the swipe's classes.
 fn clear_stage(app: &mut Tern) {
+	stencil_kit::drag::window::transit(&mut app.ui, app.regions.panel, false);
 	let stage = app.stage.root();
 	let ui = &mut app.ui;
 	for class in STAGE_CLASSES {

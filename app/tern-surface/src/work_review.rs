@@ -28,6 +28,7 @@ pub struct Review {
 	restore:   Option<NodeId>,
 	/// The review; `files-open` while the file list stays open.
 	root:      NodeId,
+	card:      NodeId,
 	/// Opens and closes the file list.
 	files:     NodeId,
 	zoom:      NodeId,
@@ -88,6 +89,7 @@ pub fn open(cx: &mut Cx<'_>, changes: Changes, anchor: NodeId) {
 		anchor,
 		restore,
 		root,
+		card,
 		files,
 		zoom,
 		close: done,
@@ -338,6 +340,9 @@ pub fn fit(cx: &mut Cx<'_>) -> bool {
 	let width = cx.st.css(cx.ui.client_size(review.root).w);
 	cx.ui.toggle_class(review.root, "narrow", width < 600.0);
 	cx.ui.toggle_class(review.root, "touch", cx.env.phone);
+	let floating = !cx.env.phone && !cx.ui.has_class(review.root, "zoomed");
+	stencil_kit::drag::window::panel(cx.ui, review.card, "sf-wr-head", floating);
+	stencil_kit::drag::window::fit(cx.ui, review.card);
 	let moved = review.patch.fit(cx, &review.changes);
 	review.follow(cx.ui);
 	review.inspector.fit(cx.ui, &review.changes, cx.env.phone);
