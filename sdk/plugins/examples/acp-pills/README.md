@@ -10,6 +10,14 @@ From the root of a Tern checkout, link the example locally:
 tern plugin link sdk/plugins/examples/acp-pills
 ```
 
+For a headless check, put a Tern built from this branch on your PATH and run
+`bun tools/tern/acp-pills.ts` from the checkout root. The replay loads the
+example itself, measures the editor caret after `café 東京 `, checks the two
+mark rectangles over `/review $tidy`, then clears the draft and checks that
+both marks disappear. Compare the full-pane `marked.png` and `marked-dark.png`
+under `target/shots/acp-pills/{900x600,390x844}/acp-pills/` for paint and
+contrast; layout checks alone cannot detect occlusion.
+
 Try these checks offline in an already open ACP chat. Leave the draft unsent.
 
 1. Type `/help café 東京 $tidy` into an empty composer. The pills should cover

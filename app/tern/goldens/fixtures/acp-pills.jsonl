@@ -1,0 +1,4 @@
+{"t":0,"dir":"out","verb":"o","body":{"id":"acp","mode":"inline","title":"ACP","role":"omp.session"}}
+{"t":1,"dir":"out","verb":"f","body":{"sf":"acp","s":1,"ops":[["add","main","acp",null,{"id":"main","k":"col","c":[{"id":"prompt","k":"card","p":{"role":"omp.user","tone":"user"},"c":[{"id":"question","k":"md","p":{"text":"What should I check next?"}}]},{"id":"reply","k":"md","p":{"text":"Review the draft before sending it."}}]}],["add","dock","acp",null,{"id":"dock","k":"col","c":[{"id":"composer","k":"col","p":{"role":"omp.composer"},"c":[{"id":"dock.composer.editor.line.input","k":"editor","p":{"text":"café 東京 ","cursor":8}}]}]}],["add","layer","acp",null,{"id":"layer","k":"col"}]]}}
+{"t":2,"dir":"out","verb":"f","body":{"sf":"acp","s":2,"ops":[["set","dock.composer.editor.line.input",{"text":"café 東京 /review $tidy","cursor":21}]]}}
+{"t":3,"dir":"out","verb":"f","body":{"sf":"acp","s":3,"ops":[["set","dock.composer.editor.line.input",{"text":"","cursor":0}]]}}

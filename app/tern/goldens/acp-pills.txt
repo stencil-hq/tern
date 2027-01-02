@@ -1,0 +1,12 @@
+# Measure the prefix with the native caret, then replace and clear the draft.
+ready
+surface-play "app/tern/goldens/fixtures/acp-pills.jsonl" until 1
+plugins load "sdk/plugins/examples/acp-pills"
+wait 500
+shot start
+surface-play "app/tern/goldens/fixtures/acp-pills.jsonl" from 1 until 2
+wait 500
+shot marked
+surface-play "app/tern/goldens/fixtures/acp-pills.jsonl" from 2
+wait 500
+shot cleared
