@@ -14,7 +14,7 @@
 //!   largest;
 //! - Linux: a systemd user scope per tab, its cgroup holding the program
 //!   (`linux`);
-//! - Windows: a named job object per tab holding the launcher and the program
+//! - Windows: a named job object per tab holding its panes' programs
 //!   (`windows`).
 //!
 //! An unset ceiling is the host's whole capacity. The launcher fails closed:

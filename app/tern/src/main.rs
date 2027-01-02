@@ -128,6 +128,8 @@ static TAG_MIMALLOC_MEMORY: extern "C" fn() = {
 /// ([`tern::sandbox`]); everything else is the app's command line.
 fn main() -> ExitCode {
 	let command = std::env::args().nth(1);
+	#[cfg(all(hosts, native))]
+	tern::settings::resolve_config_dir();
 	// An extension owns this process and its inherited pipes. Never detach
 	// it, hand its arguments to another Tern, or start a daemon or pane.
 	#[cfg(desktop)]
@@ -221,16 +223,18 @@ fn main() -> ExitCode {
 	#[cfg(windows)]
 	{
 		let launcher = std::env::var_os(LAUNCHER_ENV);
-		// SAFETY: no other thread runs yet. The marker is for this process
-		// alone, not the daemon, windows and shells it starts.
+		// SAFETY: no other thread runs yet; the marker is this process's alone.
 		unsafe { std::env::remove_var(LAUNCHER_ENV) };
 		if command.as_deref().is_some_and(is_command_line) {
 			stencil_os::console::attach_parent();
-		} else if let Some(launcher) = launcher {
-			if launcher != DETACHED && hand_off() {
+		} else {
+			let (hand_off_needed, typed) = launcher_flags(launcher.as_deref());
+			if hand_off_needed && hand_off(typed) {
 				return ExitCode::SUCCESS;
 			}
-			tern::view::world::mark_typed();
+			if typed {
+				tern::view::world::mark_typed();
+			}
 		}
 	}
 	// The runtime's `serve` is a headless dev session on a local control
@@ -451,27 +455,40 @@ const LAUNCHER_ENV: &str = "TERN_CONSOLE_LAUNCHER";
 /// outside a console, or the window [`hand_off`] starts.
 #[cfg(windows)]
 const DETACHED: &str = "detached";
+/// [`LAUNCHER_ENV`] on an untyped [`hand_off`] restart.
+#[cfg(windows)]
+const HANDED_OFF: &str = "handed-off";
 
-/// Restarts a window launch `tern.com` waits for as a `tern.exe` of its own
-/// and says whether it did: the launcher waits for its child and ends it
+#[cfg(windows)]
+fn launcher_flags(launcher: Option<&std::ffi::OsStr>) -> (bool, bool) {
+	use std::ffi::OsStr;
+
+	let handed = launcher == Some(OsStr::new(HANDED_OFF));
+	let detached = handed || launcher == Some(OsStr::new(DETACHED));
+	let typed = launcher.is_some() && !handed;
+	(!detached, typed)
+}
+
+/// Restarts a window launch as a `tern.exe` of its own, outside any launcher
+/// job, and says whether it did: the launcher waits for its child and ends it
 /// with the console, which suits commands but not windows. The new process
 /// leaves the launcher's job (`SILENT_BREAKAWAY_OK`), starts in this one's
-/// directory and gets [`LAUNCHER_ENV`] as [`DETACHED`], so it opens the
-/// window of a typed `tern`. When it can't start, this process opens the
-/// window itself.
+/// directory; gets [`LAUNCHER_ENV`] as [`DETACHED`] or [`HANDED_OFF`], and
+/// opens the window once, typed only for [`DETACHED`]. When it can't start,
+/// this process opens the window itself.
 #[cfg(windows)]
-fn hand_off() -> bool {
+fn hand_off(typed: bool) -> bool {
 	let Ok(exe) = std::env::current_exe() else {
 		return false;
 	};
 	let mut command = std::process::Command::new(exe);
 	command
 		.args(std::env::args_os().skip(1))
-		.env(LAUNCHER_ENV, DETACHED)
+		.env(LAUNCHER_ENV, if typed { DETACHED } else { HANDED_OFF })
 		.stdin(std::process::Stdio::null())
 		.stdout(std::process::Stdio::null())
 		.stderr(std::process::Stdio::null());
-	command.spawn().is_ok()
+	stencil_os::process::spawn_breaking_away(&mut command, 0).is_ok()
 }
 
 /// Set on the window [`detach`] starts, which then opens the window of a
@@ -620,5 +637,20 @@ mod tests {
 		] {
 			assert!(!detaches(&args(stays), true), "{stays:?}");
 		}
+	}
+}
+
+#[cfg(all(test, windows))]
+mod windows_launcher_tests {
+	use std::ffi::OsStr;
+
+	use super::{DETACHED, HANDED_OFF, launcher_flags};
+
+	#[test]
+	fn direct_window_launches_hand_off_untyped_and_typed_launches_stay_typed() {
+		assert_eq!(launcher_flags(None), (true, false));
+		assert_eq!(launcher_flags(Some(OsStr::new("waited"))), (true, true));
+		assert_eq!(launcher_flags(Some(OsStr::new(DETACHED))), (false, true));
+		assert_eq!(launcher_flags(Some(OsStr::new(HANDED_OFF))), (false, false));
 	}
 }

@@ -544,4 +544,109 @@ mod tests {
 			})
 		);
 	}
+
+	#[cfg(windows)]
+	#[test]
+	#[ignore = "runs as a subprocess"]
+	fn close_session_fake_agent() {
+		use std::io::{BufRead as _, Write as _};
+
+		let Some(observed) = std::env::var_os("TERN_TEST_CLOSE_OBSERVED") else {
+			return;
+		};
+		let mut output = std::io::stdout().lock();
+		writeln!(output).expect("stdout");
+		for line in std::io::stdin().lock().lines() {
+			let line = line.expect("line");
+			let Ok(message) = serde_json::from_str::<serde_json::Value>(&line) else {
+				continue;
+			};
+			if message.get("method").and_then(serde_json::Value::as_str) == Some("session/close") {
+				std::fs::write(&observed, b"session/close").expect("mark session close");
+			}
+			if let Some(id) = message.get("id") {
+				let reply = serde_json::json!({"jsonrpc": "2.0", "id": id, "result": {}});
+				writeln!(output, "{reply}").expect("reply");
+				output.flush().expect("flush");
+			}
+		}
+	}
+
+	#[cfg(windows)]
+	#[test]
+	#[ignore = "runs as a subprocess"]
+	fn close_session_helper() {
+		let (Some(ready), Some(observed)) =
+			(std::env::var_os("TERN_TEST_CLOSE_READY"), std::env::var_os("TERN_TEST_CLOSE_OBSERVED"))
+		else {
+			return;
+		};
+		stencil_os::hangup::arm(std::time::Duration::from_secs(2));
+		let exe = std::env::current_exe().expect("test binary");
+		let mut command = Command::new(exe);
+		command
+			.args(["--exact", "acp::tests::close_session_fake_agent", "--ignored", "-q"])
+			.env("TERN_TEST_CLOSE_OBSERVED", &observed);
+		let mut client = stencil_acp::Client::spawn(
+			command,
+			std::env::current_dir().expect("cwd"),
+			stencil_thread::Wake::Noop,
+		)
+		.expect("fake agent");
+		std::fs::write(ready, b"ready").expect("ready");
+		while stencil_os::hangup::exit_code().is_none() {
+			std::thread::sleep(std::time::Duration::from_millis(10));
+		}
+		let id = client.request("session/close", &serde_json::json!({"sessionId": "s1"}));
+		let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+		loop {
+			for event in client.poll() {
+				if matches!(event, stencil_acp::Event::Answer { id: answered, .. } if answered == id) {
+					stencil_os::hangup::finished();
+					std::process::exit(0);
+				}
+			}
+			if std::time::Instant::now() >= deadline {
+				break;
+			}
+			std::thread::sleep(std::time::Duration::from_millis(10));
+		}
+		client.shutdown();
+		stencil_os::hangup::finished();
+		std::process::exit(1);
+	}
+
+	#[cfg(windows)]
+	#[test]
+	fn closing_a_windows_pane_sends_session_close_before_ending_the_tree() {
+		use std::time::{Duration, Instant};
+
+		use stencil_term::{SpawnOptions, Terminal};
+		use stencil_thread::Wake;
+
+		let base = tempfile::tempdir().expect("tempdir");
+		let ready = base.path().join("ready");
+		let observed = base.path().join("observed");
+		let exe = std::env::current_exe().expect("test binary");
+		let program = exe.to_str().expect("test binary path");
+		let args = ["--exact", "acp::tests::close_session_helper", "--ignored", "-q"];
+		let env = vec![
+			("TERN_TEST_CLOSE_READY".to_owned(), ready.display().to_string()),
+			("TERN_TEST_CLOSE_OBSERVED".to_owned(), observed.display().to_string()),
+		];
+		let mut options = SpawnOptions::new(program, &args, base.path(), 80, 24);
+		options.env = &env;
+		let pane = Terminal::spawn_with(options, Wake::Noop).expect("pane");
+		let deadline = Instant::now() + Duration::from_secs(10);
+		while !ready.exists() {
+			assert!(Instant::now() < deadline, "helper never connected its fake agent");
+			std::thread::sleep(Duration::from_millis(25));
+		}
+		drop(pane);
+		let deadline = Instant::now() + Duration::from_secs(6);
+		while !observed.exists() {
+			assert!(Instant::now() < deadline, "session/close was not sent before the pane ended");
+			std::thread::sleep(Duration::from_millis(25));
+		}
+	}
 }

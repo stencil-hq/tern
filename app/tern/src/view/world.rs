@@ -2018,6 +2018,15 @@ pub fn boot(args: &[String], mode: Mode) -> Result<Tern, String> {
 	if let Some(file) = file {
 		open_file(&mut app, file)?;
 	}
+	#[cfg(windows)]
+	if !headless
+		&& !exec_argv(std::env::args().skip(1).collect())
+			.iter()
+			.any(|arg| matches!(arg.as_str(), "--control" | "--out" | "--exit-after-first-frame"))
+		&& let Err(error) = std::env::set_current_dir(crate::session::home_dir())
+	{
+		tracing::warn!(error = %error, "cannot work from the home directory");
+	}
 	// After an update, the release notes since the version launched before
 	// open as a note once the window settles (`Doc::tick`), unless the user
 	// turned that off (`Settings::whats_new`); the version is recorded

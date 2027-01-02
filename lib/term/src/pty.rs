@@ -603,6 +603,9 @@ pub(crate) struct Spawn<'a> {
 	pub(crate) cols:    u16,
 	/// The initial height in cells.
 	pub(crate) rows:    u16,
+	/// Whether the program manages its own jobs (a sandbox launcher).
+	#[cfg(windows)]
+	pub(crate) own_job: bool,
 }
 
 /// A host's surface-clock sample, in monotonic milliseconds.
@@ -984,7 +987,16 @@ impl Terminal {
 			},
 			None => (program, args),
 		};
-		let spawn = Spawn { program, args: &args, cwd, env: env.entries(), cols, rows };
+		let spawn = Spawn {
+			program,
+			args: &args,
+			cwd,
+			env: env.entries(),
+			cols,
+			rows,
+			#[cfg(windows)]
+			own_job: !launcher.is_empty(),
+		};
 		let local = Local::spawn(&spawn, wake)?;
 		let mut screen = Screen::with_config(cols, rows, config);
 		#[cfg(windows)]

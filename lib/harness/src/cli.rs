@@ -216,8 +216,8 @@ fn scenario_files<A: Harness>(arg: &str) -> Result<Vec<PathBuf>, Usage> {
 struct Live<A> {
 	/// `--control`.
 	control: Option<Endpoint>,
-	/// `--out`.
-	out:     Option<PathBuf>,
+	/// `--out`, absolute against the launch directory.
+	out:     PathBuf,
 	/// The app.
 	app:     PhantomData<fn() -> A>,
 }
@@ -228,12 +228,12 @@ impl<A: Harness> Launcher for Live<A> {
 	}
 
 	fn flag(&mut self, flag: &str, value: String) {
-		match flag {
-			"--control" => {
-				let Ok(ep) = value.parse();
-				self.control = Some(ep);
-			},
-			_ => self.out = Some(PathBuf::from(value)),
+		if flag == "--control" {
+			let Ok(ep) = value.parse();
+			self.control = Some(ep);
+		} else {
+			let path = PathBuf::from(value);
+			self.out = std::path::absolute(&path).unwrap_or(path);
 		}
 	}
 
@@ -243,10 +243,7 @@ impl<A: Harness> Launcher for Live<A> {
 			Some(Err(err)) => return Err(err.to_string()),
 			None => None,
 		};
-		let out = self
-			.out
-			.unwrap_or_else(|| default_out(A::NAME))
-			.join("live");
+		let out = self.out.join("live");
 		if let Some(listener) = &listener {
 			listener.announce(A::NAME);
 		}
@@ -697,7 +694,12 @@ pub fn run<A: Harness>() -> ExitCode {
 		Some("shot" | "serve" | "audit" | "film" | "ctl" | "bundle") => "help dev",
 		_ => "help",
 	};
-	let live = Live::<A> { control: None, out: None, app: PhantomData };
+	let default_live_out = default_out(A::NAME);
+	let live = Live::<A> {
+		control: None,
+		out:     std::path::absolute(&default_live_out).unwrap_or(default_live_out),
+		app:     PhantomData,
+	};
 	let result = match first.as_deref() {
 		_ if wants_help => help::<A>(&["dev".to_owned()]),
 		Some("shot") => shot::<A>(rest),

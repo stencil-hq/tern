@@ -36,9 +36,10 @@ use windows_sys::{
 			LibraryLoader::{GetModuleHandleW, GetProcAddress, LoadLibraryW},
 			Pipes::CreatePipe,
 			Threading::{
-				CREATE_UNICODE_ENVIRONMENT, CreateProcessW, DeleteProcThreadAttributeList,
-				EXTENDED_STARTUPINFO_PRESENT, GetExitCodeProcess, InitializeProcThreadAttributeList,
-				LPPROC_THREAD_ATTRIBUTE_LIST, PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE, PROCESS_INFORMATION,
+				CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT, CreateProcessW,
+				DeleteProcThreadAttributeList, EXTENDED_STARTUPINFO_PRESENT, GetExitCodeProcess,
+				InitializeProcThreadAttributeList, LPPROC_THREAD_ATTRIBUTE_LIST,
+				PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE, PROCESS_INFORMATION, ResumeThread,
 				STARTF_USESTDHANDLES, STARTUPINFOEXW, TerminateProcess, UpdateProcThreadAttribute,
 				WaitForSingleObject,
 			},
@@ -57,6 +58,8 @@ const FLAGS: u32 = PSEUDOCONSOLE_INHERIT_CURSOR | 0x2 | 0x4;
 
 /// A program started on its pseudoconsole.
 pub(crate) struct Started {
+	/// Drops before `console` to end the process tree first.
+	pub job:     Option<OwnedHandle>,
 	/// The pseudoconsole; dropping it closes the program's console.
 	pub console: Console,
 	/// The program.
@@ -92,9 +95,10 @@ pub(crate) fn start(command: &Spawn<'_>) -> Result<Started, TermError> {
 		Console::open(command.cols, command.rows, &console_in, &console_out).map_err(open)?;
 	// The pseudoconsole holds its own handles to its ends.
 	drop((console_in, console_out));
-	let process = launch(&console, &application, &mut line, &env, dir.as_deref())
-		.map_err(|e| failed(e.to_string()))?;
-	Ok(Started { console, process, input: File::from(input), output: File::from(output) })
+	let (process, job) =
+		launch(&console, &application, &mut line, &env, dir.as_deref(), command.own_job)
+			.map_err(|e| failed(e.to_string()))?;
+	Ok(Started { job, console, process, input: File::from(input), output: File::from(output) })
 }
 
 /// A pseudoconsole: the `ConPTY` host rendering its programs' console as VT
@@ -200,6 +204,11 @@ impl Process {
 			return Err(io::Error::last_os_error());
 		}
 		Ok(())
+	}
+
+	/// Duplicates this handle for a thread ending the process later.
+	pub(crate) fn duplicate(&self) -> io::Result<Self> {
+		Ok(Self { handle: self.handle.try_clone()?, pid: self.pid })
 	}
 
 	/// The exit code of the ended process.
@@ -315,7 +324,8 @@ fn launch(
 	line: &mut [u16],
 	env: &[u16],
 	dir: Option<&[u16]>,
-) -> io::Result<Process> {
+	own_job: bool,
+) -> io::Result<(Process, Option<OwnedHandle>)> {
 	let mut attributes = Attributes::new(console)?;
 	let mut info = STARTUPINFOEXW::default();
 	info.StartupInfo.cb = size_of::<STARTUPINFOEXW>() as u32;
@@ -338,7 +348,7 @@ fn launch(
 			ptr::null(),
 			ptr::null(),
 			0,
-			EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT,
+			EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT | CREATE_SUSPENDED,
 			env.as_ptr().cast(),
 			dir.map_or(ptr::null(), <[u16]>::as_ptr),
 			(&raw const info).cast(),
@@ -348,15 +358,31 @@ fn launch(
 	if ok == 0 {
 		return Err(io::Error::last_os_error());
 	}
-	// SAFETY: fresh handles the call gave this process; the thread's is
-	// closed at once.
-	let (handle, _thread) = unsafe {
+	// SAFETY: fresh handles `CreateProcessW` gave this process.
+	let (handle, thread) = unsafe {
 		(
 			OwnedHandle::from_raw_handle(started.hProcess),
 			OwnedHandle::from_raw_handle(started.hThread),
 		)
 	};
-	Ok(Process { handle, pid: started.dwProcessId })
+	let job = if own_job {
+		None
+	} else {
+		stencil_os::process::kill_on_close(
+			handle.as_handle(),
+			stencil_os::process::Leaving::OnRequest,
+		)
+	};
+	// SAFETY: `thread` is the suspended primary thread of the new process.
+	if unsafe { ResumeThread(thread.as_raw_handle()) } == u32::MAX {
+		let error = io::Error::last_os_error();
+		if job.is_none() {
+			// SAFETY: the suspended process never ran; end it on failure.
+			unsafe { TerminateProcess(handle.as_raw_handle(), 1) };
+		}
+		return Err(error);
+	}
+	Ok((Process { handle, pid: started.dwProcessId }, job))
 }
 
 /// A process attribute list naming the pseudoconsole a program starts on,
@@ -878,5 +904,133 @@ mod tests {
 		let env = env_with(&[dir_b.path()], ".EXE");
 		let explicit = dir_a.path().join("python3.12");
 		assert_eq!(resolve(explicit.to_str().unwrap(), &env), expected);
+	}
+
+	#[test]
+	#[ignore = "runs as a subprocess"]
+	fn conpty_job_helper_child() {
+		if std::env::var_os("TERN_CONPTY_JOB_CHILD").is_none() {
+			return;
+		}
+		std::thread::sleep(std::time::Duration::from_secs(30));
+	}
+
+	#[test]
+	#[ignore = "runs as a subprocess"]
+	#[allow(clippy::zombie_processes, reason = "the pane job and KillGuard end the children")]
+	fn conpty_job_helper_parent() {
+		use std::os::windows::process::CommandExt as _;
+
+		use windows_sys::Win32::System::Threading::{CREATE_BREAKAWAY_FROM_JOB, CREATE_NO_WINDOW};
+
+		let Ok(pids_path) = std::env::var("TERN_CONPTY_JOB_PIDS") else {
+			return;
+		};
+		let Ok(breakaway_cwd) = std::env::var("TERN_CONPTY_JOB_BREAKAWAY_CWD") else {
+			return;
+		};
+		let exe = std::env::current_exe().unwrap();
+		let windowless = std::process::Command::new(&exe)
+			.args(["--exact", "pty::conpty::tests::conpty_job_helper_child", "--ignored", "-q"])
+			.env("TERN_CONPTY_JOB_CHILD", "1")
+			.creation_flags(CREATE_NO_WINDOW)
+			.spawn()
+			.unwrap();
+		let breakaway = std::process::Command::new(&exe)
+			.args(["--exact", "pty::conpty::tests::conpty_job_helper_child", "--ignored", "-q"])
+			.env("TERN_CONPTY_JOB_CHILD", "1")
+			.current_dir(breakaway_cwd)
+			.creation_flags(CREATE_NO_WINDOW | CREATE_BREAKAWAY_FROM_JOB)
+			.spawn()
+			.unwrap();
+		let tmp = format!("{pids_path}.tmp");
+		std::fs::write(&tmp, format!("{} {}", windowless.id(), breakaway.id())).unwrap();
+		std::fs::rename(&tmp, &pids_path).unwrap();
+		std::thread::sleep(std::time::Duration::from_secs(30));
+	}
+
+	#[test]
+	fn dropping_started_kills_windowless_descendant_releases_cwd_and_spares_breakaway() {
+		use std::time::{Duration, Instant};
+
+		struct KillGuard([u32; 2]);
+		impl Drop for KillGuard {
+			fn drop(&mut self) {
+				for pid in self.0 {
+					let _ = stencil_os::process::signal(pid, stencil_os::process::Signal::Kill);
+					let _ = stencil_os::process::exited_within(pid, Duration::from_secs(2));
+				}
+			}
+		}
+
+		fn alive(pid: u32) -> bool {
+			stencil_os::process::alive(pid)
+		}
+
+		let base = TempDir::new("conpty-job");
+		let work = base.path().join("work");
+		std::fs::create_dir(&work).unwrap();
+		let pids_path = base.path().join("pids.txt");
+		let exe = std::env::current_exe().unwrap();
+		let exe_str = exe.to_str().unwrap();
+		let mut env: Vec<(OsString, OsString)> = std::env::vars_os().collect();
+		env.push((OsString::from("TERN_CONPTY_JOB_PIDS"), pids_path.as_os_str().to_owned()));
+		env.push((
+			OsString::from("TERN_CONPTY_JOB_BREAKAWAY_CWD"),
+			base.path().as_os_str().to_owned(),
+		));
+		let args = [
+			"--exact".to_owned(),
+			"pty::conpty::tests::conpty_job_helper_parent".to_owned(),
+			"--ignored".to_owned(),
+			"-q".to_owned(),
+		];
+		let started = start(&Spawn {
+			program: exe_str,
+			args:    &args,
+			cwd:     &work,
+			cols:    80,
+			rows:    24,
+			env:     &env,
+			own_job: false,
+		})
+		.expect("start conpty");
+		assert!(started.job.is_some());
+
+		let deadline = Instant::now() + Duration::from_secs(10);
+		let (windowless_pid, breakaway_pid) = loop {
+			if let Ok(text) = std::fs::read_to_string(&pids_path) {
+				let mut parts = text.split_whitespace();
+				if let (Some(a), Some(b)) = (parts.next(), parts.next()) {
+					break (a.parse::<u32>().unwrap(), b.parse::<u32>().unwrap());
+				}
+			}
+			assert!(Instant::now() < deadline, "helper parent never wrote child pids");
+			std::thread::sleep(Duration::from_millis(25));
+		};
+		let _guard = KillGuard([windowless_pid, breakaway_pid]);
+		assert!(alive(windowless_pid));
+		assert!(alive(breakaway_pid));
+		assert!(
+			std::fs::rename(&work, base.path().join("work_while_running")).is_err(),
+			"cwd should be locked while running"
+		);
+
+		drop(started);
+
+		let renamed = base.path().join("work_renamed");
+		let release_deadline = Instant::now() + Duration::from_secs(2);
+		loop {
+			if !alive(windowless_pid) && std::fs::rename(&work, &renamed).is_ok() {
+				break;
+			}
+			assert!(
+				Instant::now() < release_deadline,
+				"windowless descendant stayed alive ({}) or kept cwd locked",
+				alive(windowless_pid),
+			);
+			std::thread::sleep(Duration::from_millis(20));
+		}
+		assert!(alive(breakaway_pid), "breakaway child must survive pane close");
 	}
 }

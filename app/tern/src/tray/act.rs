@@ -424,7 +424,11 @@ pub fn launch() -> Result<(), String> {
 			e = stencil_i18n::Arg::display(&e)
 		)
 	})?;
-	let mut child = command.spawn().map_err(|e| {
+	#[cfg(windows)]
+	let spawned = stencil_os::process::spawn_breaking_away(&mut command, 0);
+	#[cfg(not(windows))]
+	let spawned = command.spawn();
+	let mut child = spawned.map_err(|e| {
 		stencil_i18n::tr!(
 			"core.tray_act.couldn_t_start_value1_e",
 			value1 = stencil_i18n::Arg::display(&(exe.display())),

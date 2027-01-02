@@ -2693,8 +2693,22 @@ pub fn file() -> Option<PathBuf> {
 	config_dir().map(|dir| dir.join(FILE))
 }
 
-/// Where settings live: `$TERN_CONFIG_DIR`, else the platform's
-/// configuration directory for Tern ([`Env::config_dir`]).
+/// Resolves a relative `TERN_CONFIG_DIR` before the working directory changes.
+#[cfg(native)]
+pub fn resolve_config_dir() {
+	let Some(dir) = Env::current().path(CONFIG_DIR_ENV) else {
+		return;
+	};
+	if dir.is_absolute() {
+		return;
+	}
+	if let Ok(dir) = std::path::absolute(&dir) {
+		// SAFETY: main calls this at startup before any other thread runs.
+		unsafe { std::env::set_var(CONFIG_DIR_ENV, dir) };
+	}
+}
+
+/// Where settings live: `$TERN_CONFIG_DIR` or Tern's platform config dir.
 pub fn config_dir() -> Option<PathBuf> {
 	config_dir_in(Env::current())
 }

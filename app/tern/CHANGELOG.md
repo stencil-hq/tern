@@ -511,6 +511,13 @@ versions (`src/changelog.rs`).
 
 - Find in rendered Markdown could leave the match hidden behind the find bar
 
+### Fixed
+
+#### Windows
+
+- Closing a tab on Windows could keep its folder locked for a few seconds, so it could not be renamed right away
+- A Tern window started from a folder kept that folder locked until the window closed
+
 ## 1.0.7
 
 ### Changed

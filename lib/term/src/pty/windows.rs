@@ -15,6 +15,7 @@ use std::{
 	},
 	path::Path,
 	ptr,
+	time::{Duration, Instant},
 };
 
 use stencil_thread::{Builder, Qos, Wake};
@@ -45,11 +46,15 @@ use super::{
 	reader::{self, Shared},
 };
 
+/// How long a pane lets its console clients close before ending its tree.
+const CLOSE_GRACE: Duration = Duration::from_secs(6);
+
 /// A program on a local pseudoconsole.
 pub(super) struct Local {
-	/// The pseudoconsole (for resizing); dropping it ends the program's
-	/// console.
-	console: conpty::Console,
+	/// Ends the program's process tree once its console has closed.
+	job:     Option<OwnedHandle>,
+	/// The pseudoconsole (for resizing); dropping it ends the program's console.
+	console: Option<conpty::Console>,
 	/// The program.
 	process: conpty::Process,
 	/// Input to the program, written in order by its writer thread so a
@@ -57,7 +62,7 @@ pub(super) struct Local {
 	/// the thread.
 	input:   flume::Sender<Vec<u8>>,
 	/// The thread reading its output into the queue.
-	reader:  reader::Reader,
+	reader:  Option<reader::Reader>,
 	/// The previous pump's allocation, exchanged for the next output.
 	output:  Vec<u8>,
 	/// Its exit code once known.
@@ -84,7 +89,7 @@ impl Local {
 		if let Err(error) = stencil_os::console::heed_ctrl_c() {
 			tracing::warn!(%error, "cannot stop ignoring Ctrl+C");
 		}
-		let conpty::Started { console, process, input, output } =
+		let conpty::Started { job, console, process, input, output } =
 			conpty::start(&Spawn { cwd, ..*spawn }).inspect_err(
 				|e| tracing::warn!(program = spawn.program, error = %e, "cannot spawn pty program"),
 			)?;
@@ -103,17 +108,34 @@ impl Local {
 		let input = start_writer(conpty_input::TspOverOsc::new(input))?;
 		watch_exit(&process, wake.clone())?;
 		let reader = reader::Reader::start(source, wake)?;
-		Ok(Self { console, process, input, reader, output: Vec::new(), status: None })
+		Ok(Self {
+			job,
+			console: Some(console),
+			process,
+			input,
+			reader: Some(reader),
+			output: Vec::new(),
+			status: None,
+		})
 	}
 
 	/// The output queue.
 	pub(super) fn out(&self) -> &Shared {
-		self.reader.shared()
+		self
+			.reader
+			.as_ref()
+			.expect("the terminal holds its reader")
+			.shared()
 	}
 
 	/// Takes the output for this pump; the caller empties it after parsing.
 	pub(super) fn take_output(&mut self) -> &mut Vec<u8> {
-		self.reader.shared().take(&mut self.output);
+		self
+			.reader
+			.as_ref()
+			.expect("the terminal holds its reader")
+			.shared()
+			.take(&mut self.output);
 		&mut self.output
 	}
 
@@ -134,7 +156,9 @@ impl Local {
 	/// Resizes the pseudoconsole to `cols`×`rows` cells (a pseudoconsole
 	/// has no pixel size).
 	pub(super) fn resize(&self, cols: u16, rows: u16, _width: u16, _height: u16) {
-		if let Err(e) = self.console.resize(cols, rows) {
+		if let Some(console) = &self.console
+			&& let Err(e) = console.resize(cols, rows)
+		{
 			tracing::warn!(error = %e, cols, rows, "cannot resize the pty");
 		}
 	}
@@ -166,11 +190,42 @@ impl Local {
 	}
 }
 
+/// Waits for the console's readers to end, then runs `finish`.
+fn close_after_reader(
+	reader: reader::Reader,
+	finish: impl FnOnce() + Send + 'static,
+) -> io::Result<()> {
+	let shared = reader.shared_arc();
+	Builder::new("term-pty-close", Qos::Background)
+		.spawn(move || {
+			let _reader = reader;
+			let deadline = Instant::now() + CLOSE_GRACE;
+			while !shared.closed() && Instant::now() < deadline {
+				std::thread::sleep(Duration::from_millis(20));
+			}
+			finish();
+		})
+		.map(drop)
+}
+
 impl Drop for Local {
-	/// Ends a program still running.
+	/// Ends a program still running after its console got its chance to close.
 	fn drop(&mut self) {
-		if self.try_wait().is_none() {
-			let _ = self.process.kill();
+		drop(self.console.take());
+		let closed = self.reader.take().map(|reader| match self.job.take() {
+			Some(job) => close_after_reader(reader, move || drop(job)),
+			None => match self.process.duplicate() {
+				Ok(process) => close_after_reader(reader, move || {
+					let _ = process.kill();
+				}),
+				Err(error) => Err(error),
+			},
+		});
+		if let Some(Err(error)) = closed {
+			tracing::warn!(error = %error, "cannot start pty close reaper");
+			if self.try_wait().is_none() {
+				let _ = self.process.kill();
+			}
 		}
 	}
 }
@@ -464,6 +519,27 @@ mod tests {
 
 	use super::*;
 
+	struct TempDir(std::path::PathBuf);
+
+	impl TempDir {
+		fn new(label: &str) -> Self {
+			let dir = std::env::temp_dir().join(format!("stencil-{label}-{}", std::process::id()));
+			let _ = std::fs::remove_dir_all(&dir);
+			std::fs::create_dir_all(&dir).unwrap();
+			Self(dir)
+		}
+
+		fn path(&self) -> &std::path::Path {
+			&self.0
+		}
+	}
+
+	impl Drop for TempDir {
+		fn drop(&mut self) {
+			let _ = std::fs::remove_dir_all(&self.0);
+		}
+	}
+
 	fn encode_wide(text: &str) -> Vec<u16> {
 		OsString::from(text).encode_wide().collect()
 	}
@@ -536,5 +612,71 @@ mod tests {
 			(OsString::from("EXP"), expanded.unwrap()),
 		];
 		assert!(conpty::environment_block(&vars).is_ok());
+	}
+
+	#[test]
+	#[ignore = "runs as a subprocess"]
+	fn graceful_close_helper() {
+		let (Ok(ready), Ok(mark)) =
+			(std::env::var("TERN_CLOSE_READY"), std::env::var("TERN_CLOSE_MARK"))
+		else {
+			return;
+		};
+		stencil_os::hangup::arm(Duration::from_secs(2));
+		std::fs::write(ready, b"ready").unwrap();
+		while stencil_os::hangup::exit_code().is_none() {
+			std::thread::sleep(Duration::from_millis(10));
+		}
+		std::thread::sleep(Duration::from_millis(200));
+		std::fs::write(mark, b"closed").unwrap();
+		stencil_os::hangup::finished();
+		std::process::exit(1);
+	}
+
+	#[test]
+	fn closing_a_pane_lets_its_program_finish_closing() {
+		let exe = std::env::current_exe().unwrap();
+		let exe_str = exe.to_str().unwrap().to_owned();
+		for (index, own_job) in [false, true].into_iter().enumerate() {
+			let base = TempDir::new(&format!("close-grace-{index}"));
+			let ready = base.path().join("ready");
+			let mark = base.path().join("mark");
+			let mut env: Vec<(OsString, OsString)> = std::env::vars_os().collect();
+			env.push((OsString::from("TERN_CLOSE_READY"), ready.as_os_str().to_owned()));
+			env.push((OsString::from("TERN_CLOSE_MARK"), mark.as_os_str().to_owned()));
+			let args = [
+				"--exact".to_owned(),
+				"pty::windows::tests::graceful_close_helper".to_owned(),
+				"--ignored".to_owned(),
+				"-q".to_owned(),
+			];
+			let local = Local::spawn(
+				&Spawn {
+					program: &exe_str,
+					args: &args,
+					cwd: base.path(),
+					env: &env,
+					cols: 80,
+					rows: 24,
+					own_job,
+				},
+				Wake::Noop,
+			)
+			.expect("start local pty");
+			let deadline = Instant::now() + Duration::from_secs(10);
+			while !ready.exists() {
+				assert!(Instant::now() < deadline, "helper never armed its close handler");
+				std::thread::sleep(Duration::from_millis(25));
+			}
+			drop(local);
+			let deadline = Instant::now() + Duration::from_secs(6);
+			while !mark.exists() {
+				assert!(
+					Instant::now() < deadline,
+					"the pane closed before the program finished closing"
+				);
+				std::thread::sleep(Duration::from_millis(25));
+			}
+		}
 	}
 }

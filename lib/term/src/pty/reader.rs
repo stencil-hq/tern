@@ -230,9 +230,7 @@ impl Shared {
 		}
 	}
 
-	/// The pseudoterminal reached its end (every process holding its
-	/// other side closed it): nothing more will be read. Never on Windows,
-	/// where the pseudoconsole stays open until the terminal drops.
+	/// Whether the pseudoterminal reached its end: nothing more will be read.
 	pub(super) fn closed(&self) -> bool {
 		self.closed.load(Ordering::Acquire)
 	}
@@ -265,6 +263,11 @@ impl Reader {
 	/// The queue the thread fills.
 	pub(super) fn shared(&self) -> &Shared {
 		&self.shared
+	}
+
+	/// Keeps the queue alive for a teardown watcher after the terminal drops.
+	pub(super) fn shared_arc(&self) -> Arc<Shared> {
+		Arc::clone(&self.shared)
 	}
 }
 

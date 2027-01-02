@@ -847,6 +847,8 @@ mod tests {
 	/// does.
 	#[cfg(windows)]
 	struct Shell {
+		/// Drops before `console` to end the program's process tree first.
+		_job:    Option<std::os::windows::io::OwnedHandle>,
 		process: crate::pty::conpty::Process,
 		console: Option<crate::pty::conpty::Console>,
 	}
@@ -981,6 +983,8 @@ mod tests {
 			env: env.entries(),
 			cols: 120,
 			rows: 40,
+			#[cfg(windows)]
+			own_job: false,
 		};
 		#[cfg(unix)]
 		{
@@ -991,7 +995,11 @@ mod tests {
 		#[cfg(windows)]
 		{
 			let started = crate::pty::conpty::start(&command).expect("spawn shell");
-			let shell = Shell { process: started.process, console: Some(started.console) };
+			let shell = Shell {
+				_job:    started.job,
+				process: started.process,
+				console: Some(started.console),
+			};
 			(shell, Box::new(started.output), Box::new(started.input))
 		}
 	}

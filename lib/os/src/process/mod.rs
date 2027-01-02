@@ -641,15 +641,24 @@ pub fn spawn_detached(command: &mut std::process::Command) -> io::Result<std::pr
 /// The process could not be started.
 #[cfg(windows)]
 pub fn spawn_detached(command: &mut std::process::Command) -> io::Result<std::process::Child> {
+	use windows_sys::Win32::System::Threading::{CREATE_NO_WINDOW, DETACHED_PROCESS};
+	keep_std_handles();
+	// No new process group: its programs would start ignoring Ctrl+C.
+	spawn_breaking_away(command, DETACHED_PROCESS | CREATE_NO_WINDOW)
+}
+
+/// Spawns `command` with `flags`, retrying without the breakaway flag when this
+/// process's job forbids it.
+#[cfg(windows)]
+pub fn spawn_breaking_away(
+	command: &mut std::process::Command,
+	flags: u32,
+) -> io::Result<std::process::Child> {
 	use std::os::windows::process::CommandExt as _;
 
 	use windows_sys::Win32::{
-		Foundation::ERROR_ACCESS_DENIED,
-		System::Threading::{CREATE_BREAKAWAY_FROM_JOB, CREATE_NO_WINDOW, DETACHED_PROCESS},
+		Foundation::ERROR_ACCESS_DENIED, System::Threading::CREATE_BREAKAWAY_FROM_JOB,
 	};
-	keep_std_handles();
-	// No new process group: its programs would start ignoring Ctrl+C.
-	let flags = DETACHED_PROCESS | CREATE_NO_WINDOW;
 	command.creation_flags(flags | CREATE_BREAKAWAY_FROM_JOB);
 	match command.spawn() {
 		// A job that forbids breaking away refuses the flag itself.
@@ -661,12 +670,60 @@ pub fn spawn_detached(command: &mut std::process::Command) -> io::Result<std::pr
 	}
 }
 
+/// Resumes a process created suspended; errors when it cannot be resumed.
+#[cfg(windows)]
+pub fn resume_suspended(pid: u32) -> io::Result<()> {
+	use std::os::windows::io::{AsRawHandle as _, FromRawHandle as _, OwnedHandle};
+
+	use windows_sys::Win32::{
+		Foundation::INVALID_HANDLE_VALUE,
+		System::{
+			Diagnostics::ToolHelp::{
+				CreateToolhelp32Snapshot, TH32CS_SNAPTHREAD, THREADENTRY32, Thread32First, Thread32Next,
+			},
+			Threading::{OpenThread, ResumeThread, THREAD_SUSPEND_RESUME},
+		},
+	};
+
+	// SAFETY: a system thread snapshot with no inherited handle.
+	let snapshot = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0) };
+	if snapshot == INVALID_HANDLE_VALUE {
+		return Err(io::Error::last_os_error());
+	}
+	// SAFETY: a fresh handle this function owns.
+	let snapshot = unsafe { OwnedHandle::from_raw_handle(snapshot) };
+	let mut entry =
+		THREADENTRY32 { dwSize: size_of::<THREADENTRY32>() as u32, ..Default::default() };
+	// SAFETY: a live snapshot and an entry whose size is set.
+	let mut more = unsafe { Thread32First(snapshot.as_raw_handle(), &raw mut entry) } != 0;
+	while more {
+		if entry.th32OwnerProcessID == pid {
+			// SAFETY: opens the snapshot's thread with the right to resume it.
+			let thread = unsafe { OpenThread(THREAD_SUSPEND_RESUME, 0, entry.th32ThreadID) };
+			if !thread.is_null() {
+				// SAFETY: a fresh thread handle this function owns.
+				let thread = unsafe { OwnedHandle::from_raw_handle(thread) };
+				// SAFETY: a live thread handle.
+				if unsafe { ResumeThread(thread.as_raw_handle()) } == u32::MAX {
+					return Err(io::Error::last_os_error());
+				}
+				return Ok(());
+			}
+		}
+		// SAFETY: the snapshot stays live for the walk.
+		more = unsafe { Thread32Next(snapshot.as_raw_handle(), &raw mut entry) } != 0;
+	}
+	Err(not_found())
+}
+
 /// Whether what a process in a job starts leaves the job.
 #[cfg(windows)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Leaving {
 	/// It stays in the job and ends with it.
 	Never,
+	/// Leaves the job when spawned with `CREATE_BREAKAWAY_FROM_JOB`.
+	OnRequest,
 	/// It leaves the job and outlives it.
 	Silently,
 }
@@ -686,9 +743,10 @@ pub fn kill_on_close(
 	use std::os::windows::io::{AsRawHandle as _, FromRawHandle as _, OwnedHandle};
 
 	use windows_sys::Win32::System::JobObjects::{
-		AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
-		JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
-		JobObjectExtendedLimitInformation, SetInformationJobObject,
+		AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_BREAKAWAY_OK,
+		JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK,
+		JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
+		SetInformationJobObject,
 	};
 
 	// SAFETY: no attributes, no name.
@@ -702,6 +760,7 @@ pub fn kill_on_close(
 	limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
 		| match leaving {
 			Leaving::Never => 0,
+			Leaving::OnRequest => JOB_OBJECT_LIMIT_BREAKAWAY_OK,
 			Leaving::Silently => JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK,
 		};
 	// SAFETY: `limits` is the extended limit information the class names,

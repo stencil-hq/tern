@@ -336,7 +336,11 @@ fn launch(url: &str) -> io::Result<()> {
 	}
 	#[cfg(target_os = "macos")]
 	stencil_os::responsibility::disclaim(&mut command)?;
-	command.spawn().map(|child| {
+	#[cfg(windows)]
+	let spawned = stencil_os::process::spawn_breaking_away(&mut command, 0);
+	#[cfg(not(windows))]
+	let spawned = command.spawn();
+	spawned.map(|child| {
 		tracing::debug!(pid = child.id(), "window process spawned for an attach link");
 	})
 }

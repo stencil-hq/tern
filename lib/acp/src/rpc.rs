@@ -160,19 +160,87 @@ pub struct Connection {
 	reaped: Receiver<()>,
 }
 
+/// The agent and its Windows job, dropped after the agent is reaped.
+struct Running {
+	child: Child,
+	#[cfg(windows)]
+	job:   Option<std::os::windows::io::OwnedHandle>,
+}
+
+impl Running {
+	async fn reap(self, grace: Duration) -> io::Result<ExitStatus> {
+		#[cfg(windows)]
+		let Self { child, job } = self;
+		#[cfg(not(windows))]
+		let Self { child } = self;
+		let status = reap(child, grace).await;
+		#[cfg(windows)]
+		drop(job);
+		status
+	}
+}
+
 /// Shared with the I/O tasks.
 struct Shared {
 	/// Messages since the last [`Connection::take`].
 	inbox:   Mutex<Vec<Incoming>>,
 	/// The agent, until it is reaped (by the reader once stdout closed, or
 	/// on shutdown or drop).
-	child:   Mutex<Option<Child>>,
+	running: Mutex<Option<Running>>,
 	/// The last [`STDERR_LINES`] lines of its stderr.
 	stderr:  Mutex<VecDeque<String>>,
 	/// The messages both ways.
 	traffic: Recorder,
 	/// Pokes the caller.
 	wake:    Wake,
+}
+
+/// Starts agent `command` suspended and outside the pane's job when allowed.
+#[cfg(windows)]
+fn spawn_suspended(mut command: Command) -> io::Result<Child> {
+	use std::os::windows::process::CommandExt as _;
+
+	use windows_sys::Win32::{
+		Foundation::ERROR_ACCESS_DENIED,
+		System::Threading::{CREATE_BREAKAWAY_FROM_JOB, CREATE_NO_WINDOW, CREATE_SUSPENDED},
+	};
+
+	let mut retry = duplicate_command(&command);
+	let flags = CREATE_NO_WINDOW | CREATE_SUSPENDED;
+	command.creation_flags(flags | CREATE_BREAKAWAY_FROM_JOB);
+	match tokio::process::Command::from(command).spawn() {
+		Err(error) if error.raw_os_error() == i32::try_from(ERROR_ACCESS_DENIED).ok() => {
+			retry.creation_flags(flags);
+			tokio::process::Command::from(retry).spawn()
+		},
+		spawned => spawned,
+	}
+}
+
+#[cfg(windows)]
+fn duplicate_command(command: &Command) -> Command {
+	use std::process::Stdio;
+
+	let mut copy = Command::new(command.get_program());
+	copy.args(command.get_args());
+	if let Some(dir) = command.get_current_dir() {
+		copy.current_dir(dir);
+	}
+	for (key, value) in command.get_envs() {
+		match value {
+			Some(value) => {
+				copy.env(key, value);
+			},
+			None => {
+				copy.env_remove(key);
+			},
+		}
+	}
+	copy
+		.stdin(Stdio::piped())
+		.stdout(Stdio::piped())
+		.stderr(Stdio::piped());
+	copy
 }
 
 /// Starts the agent `command` with piped stdio; `wake` is called whenever a
@@ -192,9 +260,19 @@ pub fn spawn(mut command: Command, wake: Wake) -> Result<Connection, SpawnError>
 	detach(&mut command);
 	let runtime = stencil_os::io(Qos::User);
 	let _guard = runtime.enter();
+	#[cfg(windows)]
+	let mut child = spawn_suspended(command)
+		.map_err(|source| SpawnError::Program { program: program.clone(), source })?;
+	#[cfg(not(windows))]
 	let mut child = tokio::process::Command::from(command)
 		.spawn()
 		.map_err(|source| SpawnError::Program { program: program.clone(), source })?;
+	#[cfg(windows)]
+	let job = child.raw_handle().and_then(|raw| {
+		// SAFETY: `child` is not reaped yet and owns the handle across this call.
+		let handle = unsafe { std::os::windows::io::BorrowedHandle::borrow_raw(raw) };
+		stencil_os::process::kill_on_close(handle, stencil_os::process::Leaving::Never)
+	});
 	let (Some(stdin), Some(stdout), Some(stderr)) =
 		(child.stdin.take(), child.stdout.take(), child.stderr.take())
 	else {
@@ -205,10 +283,27 @@ pub fn spawn(mut command: Command, wake: Wake) -> Result<Connection, SpawnError>
 		let source = io::Error::other(stencil_i18n::tr!("error.missing_pipes").into_owned());
 		return Err(SpawnError::Program { program, source });
 	};
+	#[cfg(windows)]
+	if let Err(source) = child
+		.id()
+		.ok_or_else(|| io::Error::other("the agent started without a process id"))
+		.and_then(stencil_os::process::resume_suspended)
+	{
+		let _ = child.start_kill();
+		stencil_os::io(Qos::Background).spawn(async move {
+			let _ = child.wait().await;
+		});
+		return Err(SpawnError::Program { program, source });
+	}
 	tracing::debug!(pid = child.id(), program, "agent started");
+	let running = Running {
+		child,
+		#[cfg(windows)]
+		job,
+	};
 	let shared = Arc::new(Shared {
 		inbox: Mutex::default(),
-		child: Mutex::new(Some(child)),
+		running: Mutex::new(Some(running)),
 		stderr: Mutex::default(),
 		traffic: Recorder::from_env(wake.clone()),
 		wake,
@@ -343,11 +438,12 @@ impl Connection {
 		// which flushes what is queued and closes stdin.
 		let (closed, _) = flume::bounded(0);
 		drop(std::mem::replace(&mut self.out, closed));
-		let child = self.shared.child.lock().take();
-		if let Some(child) = child {
+		let running = self.shared.running.lock().take();
+		if let Some(running) = running {
 			let (done, waited) = flume::bounded(1);
 			stencil_os::io(Qos::Background).spawn(async move {
-				let _ = done.send_async(reap(child, GRACE).await.ok()).await;
+				let status = running.reap(GRACE).await.ok();
+				let _ = done.send_async(status).await;
 			});
 			let status = waited.recv().ok().flatten();
 			tracing::debug!(?status, "agent shut down");
@@ -365,9 +461,11 @@ impl Drop for Connection {
 	fn drop(&mut self) {
 		// `out` goes right after this, so the writer sends what is queued and
 		// closes stdin; a writer stuck on a full pipe is unstuck by the kill.
-		let child = self.shared.child.lock().take();
-		if let Some(child) = child {
-			stencil_os::io(Qos::Background).spawn(reap(child, GRACE));
+		let running = self.shared.running.lock().take();
+		if let Some(running) = running {
+			stencil_os::io(Qos::Background).spawn(async move {
+				let _ = running.reap(GRACE).await;
+			});
 		}
 	}
 }
@@ -467,12 +565,13 @@ async fn read(
 	}
 	// `None` when the connection shut down or dropped first and reaps it
 	// itself.
-	let child = shared.child.lock().take();
-	let status = match child {
-		Some(child) => {
+	let running = shared.running.lock().take();
+	let status = match running {
+		Some(running) => {
 			let (done, waited) = flume::bounded(1);
 			stencil_os::io(Qos::Background).spawn(async move {
-				let _ = done.send_async(reap(child, GRACE).await.ok()).await;
+				let status = running.reap(GRACE).await.ok();
+				let _ = done.send_async(status).await;
 			});
 			waited.recv_async().await.ok().flatten()
 		},
@@ -578,7 +677,7 @@ mod tests {
 		};
 		// The reader takes the agent once stdout closes and reaps it once
 		// shutdown closes its stdin.
-		while conn.shared.child.lock().is_some() {
+		while conn.shared.running.lock().is_some() {
 			assert!(Instant::now() < deadline, "the reader never took the agent");
 			thread::sleep(REAP_POLL);
 		}
@@ -593,10 +692,10 @@ mod tests {
 		let conn = spawn(command, Wake::Noop).unwrap();
 		let pid = conn
 			.shared
-			.child
+			.running
 			.lock()
 			.as_ref()
-			.map(|child| libc::pid_t::try_from(child.id().unwrap()).unwrap())
+			.map(|running| libc::pid_t::try_from(running.child.id().unwrap()).unwrap())
 			.expect("the agent runs");
 		// SAFETY: `getpgid` only reads the group of our own unreaped child.
 		let group = unsafe { libc::getpgid(pid) };
@@ -605,5 +704,79 @@ mod tests {
 		conn.shutdown();
 		assert_eq!(group, pid, "the agent leads its own group");
 		assert_ne!(group, ours, "the agent left the caller's group");
+	}
+}
+
+#[cfg(all(test, windows))]
+mod windows_tests {
+	use std::{
+		thread,
+		time::{Duration, Instant},
+	};
+
+	use super::*;
+
+	#[test]
+	#[ignore = "runs as a subprocess"]
+	fn rpc_windows_helper_child() {
+		if std::env::var_os("ACP_RPC_HELPER_CHILD").is_none() {
+			return;
+		}
+		thread::sleep(Duration::from_secs(30));
+	}
+
+	#[test]
+	#[ignore = "runs as a subprocess"]
+	#[allow(clippy::zombie_processes, reason = "the connection's job ends the child")]
+	fn rpc_windows_helper_agent() {
+		if std::env::var_os("ACP_RPC_HELPER_AGENT").is_none() {
+			return;
+		}
+		let exe = std::env::current_exe().unwrap();
+		let child = Command::new(exe)
+			.args(["--exact", "rpc::windows_tests::rpc_windows_helper_child", "--ignored", "-q"])
+			.env("ACP_RPC_HELPER_CHILD", "1")
+			.stdin(Stdio::null())
+			.stdout(Stdio::null())
+			.stderr(Stdio::null())
+			.spawn()
+			.unwrap();
+		eprintln!("{}", child.id());
+		// Exits when the connection closes stdin, leaving the child in the
+		// connection's job.
+		let mut stdin = std::io::stdin().lock();
+		let _ = std::io::copy(&mut stdin, &mut std::io::sink());
+	}
+
+	#[test]
+	fn shutdown_ends_the_agents_descendants() {
+		let exe = std::env::current_exe().unwrap();
+		let mut command = Command::new(exe);
+		command
+			.args([
+				"--exact",
+				"rpc::windows_tests::rpc_windows_helper_agent",
+				"--ignored",
+				"-q",
+				"--nocapture",
+			])
+			.env("ACP_RPC_HELPER_AGENT", "1");
+		let conn = spawn(command, Wake::Noop).unwrap();
+		let deadline = Instant::now() + Duration::from_secs(10);
+		let pid = loop {
+			let said = conn.stderr_tail();
+			if let Some(pid) = said.iter().find_map(|line| line.trim().parse::<u32>().ok()) {
+				break pid;
+			}
+			assert!(Instant::now() < deadline, "the agent never said its helper's pid");
+			thread::sleep(Duration::from_millis(20));
+		};
+		assert!(stencil_os::process::alive(pid), "the helper runs");
+		conn.shutdown();
+		let deadline = Instant::now() + Duration::from_secs(2);
+		while stencil_os::process::alive(pid) {
+			assert!(Instant::now() < deadline, "the helper outlived the connection");
+			thread::sleep(Duration::from_millis(20));
+		}
 	}
 }

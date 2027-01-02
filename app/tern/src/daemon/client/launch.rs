@@ -172,15 +172,15 @@ pub(in crate::daemon) fn spawn_daemon(exe: &Path, socket: &Path) -> io::Result<(
 	#[cfg(target_os = "macos")]
 	stencil_os::responsibility::disclaim(&mut command)?;
 	#[cfg(windows)]
-	{
-		use std::os::windows::process::CommandExt as _;
-
+	let mut child = {
 		use windows_sys::Win32::System::Threading::{CREATE_NO_WINDOW, DETACHED_PROCESS};
-		// No new process group: it would start the daemon ignoring Ctrl+C,
-		// which each pane spawn has to undo for its program
-		// (`stencil_os::console::heed_ctrl_c`).
-		command.creation_flags(DETACHED_PROCESS | CREATE_NO_WINDOW);
-	}
+		// No new process group: child panes would inherit ignoring Ctrl+C.
+		let flags = DETACHED_PROCESS | CREATE_NO_WINDOW;
+		stencil_os::process::spawn_breaking_away(&mut command, flags).inspect_err(|error| {
+			tracing::error!(error = %error, "cannot spawn daemon process");
+		})?
+	};
+	#[cfg(not(windows))]
 	let mut child = command.spawn().inspect_err(|error| {
 		tracing::error!(error = %error, "cannot spawn daemon process");
 	})?;
