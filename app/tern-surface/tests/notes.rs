@@ -181,6 +181,66 @@ fn a_note_marks_its_range_and_follows_a_rewrap() {
 	assert!(marks(&mut pane).is_empty());
 }
 
+/// Dock marks belong to the dock even when the same note spans history.
+#[test]
+fn a_note_across_regions_paints_in_each_region_and_clears_both() {
+	let mut pane = chat("History");
+	pane.frame(json!([["add", "dock", "s1", null, {"id": "dock", "k": "col", "c": [
+		{"id": "draft", "k": "text", "p": {"text": "/review"}},
+	]}]]));
+	let ranges =
+		vec![TextRange { node: "draft".into(), from: 0, to: 7, of: Of::Drawn }, TextRange {
+			node: "t".into(),
+			from: 0,
+			to:   5,
+			of:   Of::Drawn,
+		}];
+	pane
+		.view
+		.set_notes(&mut pane.app.ui, vec![note("mixed", ranges, Some("Review"))]);
+	pane.sync();
+	let draft = pane.el("draft").expect("draft drawn");
+	let ui = &mut pane.app.ui;
+	let dock = ui
+		.query_all(".sf-dock > .sf-notes > .sf-note-mark")
+		.unwrap();
+	assert_eq!(dock.len(), 1);
+	assert_eq!(
+		ui.query_all(".sf-main > .sf-notes > .sf-note-mark")
+			.unwrap()
+			.len(),
+		1
+	);
+	assert_eq!(ui.query_all(".sf-note-badge").unwrap().len(), 1);
+	let center = ui.rect(dock[0]).raw().center();
+	assert!(ui.rect(draft).raw().contains(center));
+	let range = TextRange { node: "draft".into(), from: 0, to: 7, of: Of::Drawn };
+	pane
+		.view
+		.set_notes(ui, vec![note("draft", vec![range], None)]);
+	pane.sync();
+	assert_eq!(marks(&mut pane).len(), 1);
+	assert!(
+		pane
+			.app
+			.ui
+			.query_all(".sf-main > .sf-notes")
+			.unwrap()
+			.is_empty()
+	);
+	pane.view.set_notes(&mut pane.app.ui, Vec::new());
+	pane.sync();
+	assert!(marks(&mut pane).is_empty());
+	assert!(
+		pane
+			.app
+			.ui
+			.query_all(".sf-region > .sf-notes")
+			.unwrap()
+			.is_empty()
+	);
+}
+
 /// A range over two lines marks each; one over a node never drawn marks
 /// nothing; offsets past the text are cut to it.
 #[test]

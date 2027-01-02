@@ -1,45 +1,18 @@
-/* ACP names the agent in data-app. Notes expose their look and tone, not
-   the plugin or target node, so also require the matching composer. */
-.tv-grid:has(
-	~ .tv-dock > .sf-dock[data-surface='omp.session'][data-app]
-		.sf-editor[data-id='dock.composer.editor.line.input']
-) {
-	/* Notes live in the transcript, even for dock text. Release its stacking
-	   contexts only while marked; raising the grid would put the welcome
-	   card and its hit targets above the editor. Termview sets the scroll
-	   transform, edge mask and blur inline. */
-	&:has(
-		> .tv-blocks > .tv-block > .sf-main[data-surface='omp.session'][data-app] > .sf-notes
-			> .sf-note-mark[data-look='highlight']:not(.muted):is([data-tone='info'], [data-tone='success'])
-	) {
-		transform: none !important;
-		> .tv-blocks {
-			z-index: auto;
-			overflow: visible;
-			mask-image: none !important;
-			filter: none !important;
-		}
+/* The dock paints its own annotations above the editor, independently of history. */
+.sf-dock[data-surface='omp.session'][data-app] > .sf-notes
+	> .sf-note-mark[data-look='highlight']:not(.muted):is([data-tone='info'], [data-tone='success']) {
+	pointer-events: none;
+	/* Leave a gap between wrapped lines without narrowing the mark. */
+	transform: scaleY(0.9);
+	border-radius: var(--r-chip);
+	mix-blend-mode: multiply;
+	[data-theme='dark'] & {
+		mix-blend-mode: screen;
 	}
-
-	/* Blend with the editor ink rather than baking the marks into the
-	   transcript's retained fragment. Only the marks cross the dock (3),
-	   below the overlay layer (6). Keep Tern's native highlight fills. */
-	> .tv-blocks > .tv-block > .sf-main[data-surface='omp.session'][data-app] > .sf-notes
-		> .sf-note-mark[data-look='highlight']:not(.muted):is([data-tone='info'], [data-tone='success']) {
-		z-index: 4;
-		pointer-events: none;
-		/* Leave a gap between wrapped lines without narrowing the mark. */
-		transform: scaleY(0.9);
-		border-radius: var(--r-chip);
-		mix-blend-mode: multiply;
-		[data-theme='dark'] & {
-			mix-blend-mode: screen;
-		}
-		&[data-tone='info'] {
-			box-shadow: 0 0 0 1px var(--accent-border);
-		}
-		&[data-tone='success'] {
-			box-shadow: 0 0 0 1px var(--ok-border);
-		}
+	&[data-tone='info'] {
+		box-shadow: 0 0 0 1px var(--accent-border);
+	}
+	&[data-tone='success'] {
+		box-shadow: 0 0 0 1px var(--ok-border);
 	}
 }
