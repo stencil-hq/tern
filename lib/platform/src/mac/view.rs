@@ -13,7 +13,7 @@ use std::{
 	sync::{Arc, atomic::AtomicBool},
 };
 
-use dispatch2::{DispatchQueue, MainThreadBound};
+use dispatch2::{DispatchQueue, DispatchTime, MainThreadBound};
 use objc2::{
 	AnyThread, DefinedClass, MainThreadOnly, Message, define_class, msg_send,
 	rc::{Retained, Weak},
@@ -60,7 +60,7 @@ use super::{
 use crate::Tray;
 use crate::{
 	App, Chrome, Cursor, DRect, DSize, DVec2, Decorations, DragData, DragOps, DropOp, EditCommand,
-	Event, FrameTime, Image, Key, Menu, Modifiers, Pointer, PointerButton, Vec2,
+	Event, FrameTime, Image, Key, Menu, Modifiers, Pointer, PointerButton, ScrollPhase, Vec2,
 	input::utf16_to_byte,
 };
 
@@ -452,18 +452,184 @@ pub struct ViewIvars {
 	first_mouse: Cell<Option<isize>>,
 }
 
-/// Three fingers on the trackpad, as [`StencilView::track_fingers`] follows
-/// them.
+/// AppKit can send the raw touches to the parent while a native page
+/// receives the scroll wheel. Only one of them may drive a gesture.
+#[derive(Clone, Copy, Default)]
+struct Fingers {
+	/// The last three-touch centroid (trackpad points, y down).
+	last:       Option<DVec2>,
+	/// A page owns the trackpad scroll, including the flick's momentum.
+	scrolling:  Option<u64>,
+	/// A coast continues after the contacts leave the trackpad.
+	coasting:   bool,
+	/// This trio already scrolled or dragged, even if the wheel ended first.
+	suppressed: bool,
+	/// Travel while suppressed, to recognize a discrete repeat on lift.
+	travel:     DVec2,
+	/// Hit at landing: opening a preview can hide the page before lift.
+	over_page:  bool,
+	/// The page's wheel can follow the raw lift in the same input batch.
+	lift:       Option<Lift>,
+	/// A page-owned lift can be repeated as a swipe even with no travel.
+	repeat:     Option<f64>,
+}
+
 #[derive(Clone, Copy)]
-enum Fingers {
-	/// Not three fingers.
-	Idle,
-	/// A swipe: their centroid at the last step (normalized trackpad
-	/// coordinates, y up).
-	Swiping(NSPoint),
-	/// Moving the pointer with a button down (Accessibility's three-finger
-	/// drag): no swipe until they stop being three.
-	Dragging,
+struct Lift {
+	at:       f64,
+	pos:      Vec2,
+	discrete: Option<crate::SwipeDirection>,
+}
+
+/// Allow one frame for the page to take a just-ended touch sequence.
+const LIFT_GRACE: std::time::Duration = std::time::Duration::from_millis(17);
+
+impl Fingers {
+	/// Hold a page's raw commit for the wheel from the same input batch.
+	/// A suppressed trio has already lost arbitration, even if the device
+	/// sampled no travel between landing and lifting.
+	fn record_lift(&mut self, phase: ScrollPhase, at: f64, pos: Vec2) -> bool {
+		if phase == ScrollPhase::Ended && self.over_page {
+			self.lift = Some(Lift { at, pos, discrete: None });
+			return true;
+		}
+		if phase == ScrollPhase::Canceled && self.last.is_none() {
+			self.repeat = Some(at);
+		}
+		false
+	}
+
+	/// A late callback for an older gesture cannot end a newer one.
+	fn finish_lift(&mut self, at: f64) -> Option<(Vec2, Option<crate::SwipeDirection>)> {
+		let lift = self.lift?;
+		if lift.at.to_bits() != at.to_bits() {
+			return None;
+		}
+		self.lift = None;
+		Some((lift.pos, lift.discrete))
+	}
+
+	fn repeats_lift(&mut self, at: f64, direction: crate::SwipeDirection) -> bool {
+		// A mouse utility can also send swipeWithEvent: for Back or
+		// Forward. Don't consume it for a vertical trackpad gesture.
+		let DVec2 { x, y } = self.travel;
+		let raw = if x.abs() > y.abs() {
+			swipe_direction(-x, 0.0)
+		} else {
+			swipe_direction(0.0, -y)
+		};
+		if raw.is_some_and(|raw| raw != direction) {
+			return false;
+		}
+		if let Some(lift) = &mut self.lift {
+			// Let the document decide whether the raw swipe was claimed.
+			// If not, the discrete event can still navigate page history.
+			lift.discrete = Some(direction);
+			return true;
+		}
+		self.suppressed
+			|| self.repeat.take().is_some_and(|lift| {
+				// Use input timestamps, not time spent sitting on the main queue.
+				(0.0..=LIFT_GRACE.as_secs_f64()).contains(&(at - lift))
+			})
+	}
+
+	/// Whether an outstanding swipe needs a cancellation.
+	fn interrupt(&mut self) -> bool {
+		if let Some(lift) = self.lift.take() {
+			self.repeat = lift.discrete.is_none().then_some(lift.at);
+			return true;
+		}
+		let cancel = !self.suppressed && self.last.is_some();
+		self.suppressed |= cancel;
+		cancel
+	}
+
+	#[cfg(feature = "webview")]
+	fn page_wheel(
+		&mut self,
+		page: u64,
+		phase: ScrollPhase,
+		momentum: ScrollPhase,
+		moved: bool,
+	) -> bool {
+		// The first coasting step may arrive without the fingers' end. A
+		// fast flick can also carry the last motion on the end itself.
+		let step = if matches!(momentum, ScrollPhase::Began | ScrollPhase::Changed)
+			|| phase == ScrollPhase::None
+		{
+			momentum
+		} else {
+			phase
+		};
+		if matches!(step, ScrollPhase::Ended | ScrollPhase::Canceled) {
+			self.detach(page);
+			return moved && self.interrupt();
+		}
+		if step == ScrollPhase::Began || (step == ScrollPhase::Changed && moved) {
+			// The first nonzero delta may come after the raw touches lift.
+			self.scrolling = Some(page);
+			self.coasting = momentum != ScrollPhase::None;
+			return self.interrupt();
+		}
+		false
+	}
+
+	#[cfg(feature = "webview")]
+	fn detach(&mut self, page: u64) {
+		if self.scrolling == Some(page) {
+			self.scrolling = None;
+			self.coasting = false;
+		}
+	}
+
+	fn step(
+		&mut self,
+		count: usize,
+		canceled: bool,
+		dragging: bool,
+		centroid: impl FnOnce() -> DVec2,
+	) -> Option<(ScrollPhase, DVec2)> {
+		if count != 3 || canceled {
+			let suppressed = std::mem::take(&mut self.suppressed);
+			if !self.coasting && (count < 2 || canceled) {
+				self.scrolling = None;
+			}
+			// Mark the actual lift, even if a page already interrupted the
+			// swipe. AppKit's discrete repeat follows lift, not interruption.
+			if self.last.take().is_none() && !suppressed {
+				return None;
+			}
+			let phase = if suppressed || canceled || count > 3 {
+				ScrollPhase::Canceled
+			} else {
+				ScrollPhase::Ended
+			};
+			return Some((phase, DVec2::ZERO));
+		}
+		// A third contact can bounce back while AppKit is still deciding
+		// the previous lift. It cannot start a second swipe in that batch.
+		if self.lift.is_some() {
+			return None;
+		}
+		let at = centroid();
+		let last = self.last.replace(at);
+		if last.is_none() {
+			self.repeat = None;
+			self.travel = DVec2::ZERO;
+		}
+		let delta = at - last.unwrap_or(at);
+		self.travel += delta;
+		if self.scrolling.is_some() || dragging || self.suppressed {
+			let cancel = !self.suppressed && last.is_some();
+			self.suppressed = true;
+			return cancel.then_some((ScrollPhase::Canceled, DVec2::ZERO));
+		}
+		if last.is_none() {
+			return Some((ScrollPhase::Began, DVec2::ZERO));
+		}
+		(delta != DVec2::ZERO).then_some((ScrollPhase::Changed, delta))
+	}
 }
 
 impl ViewIvars {
@@ -537,7 +703,7 @@ impl ViewIvars {
 			accessibility: Accessibility::new(),
 			drop_target: DropTarget::new(),
 			drag_source: Cell::new(None),
-			fingers: Cell::new(Fingers::Idle),
+			fingers: Cell::default(),
 			click_activates_window: Cell::new(true),
 			first_mouse: Cell::new(None),
 		}
@@ -747,6 +913,22 @@ define_class!(
 		#[unsafe(method(scrollWheel:))]
 		fn scroll_wheel(&self, event: &NSEvent) {
 			let (dx, dy, precise) = scroll_delta(event);
+			// A preview can move the page out from under the last wheel.
+			// Don't let the delayed lift commit after that interruption.
+			let mut fingers = self.ivars().fingers.get();
+			if precise && fingers.lift.is_some() && event.phase() == objc2_app_kit::NSEventPhase::MayBegin {
+				// The next finger has only landed. Don't let the document
+				// treat it as a scroll interrupting the outstanding lift.
+				return;
+			}
+			if precise
+				&& fingers.lift.is_some()
+				&& (dx != 0.0 || dy != 0.0 || event.phase() == objc2_app_kit::NSEventPhase::Began)
+				&& fingers.interrupt()
+			{
+				self.ivars().fingers.set(fingers);
+				self.cancel_fingers(event);
+			}
 			let scroll = Event::Scroll {
 				pos: self.event_pos(event),
 				dx,
@@ -787,7 +969,14 @@ define_class!(
 
 		#[unsafe(method(swipeWithEvent:))]
 		fn swipe_with_event(&self, event: &NSEvent) {
-			if let Some(direction) = swipe_direction(event.deltaX(), event.deltaY()) {
+			// AppKit may follow raw touches with a discrete swipe.
+			let mut fingers = self.ivars().fingers.get();
+			let Some(direction) = swipe_direction(event.deltaX(), event.deltaY()) else {
+				return;
+			};
+			let repeat = fingers.repeats_lift(event.timestamp(), direction);
+			self.ivars().fingers.set(fingers);
+			if !repeat {
 				self.dispatch_ns(event, Event::Swipe { pos: self.event_pos(event), direction });
 			}
 		}
@@ -2876,6 +3065,9 @@ impl StencilView {
 		if !iv.attached.get() {
 			return false;
 		}
+		if matches!(event, Event::WindowFocus(false)) {
+			iv.fingers.set(Fingers::default());
+		}
 		let taken = iv.client.borrow_mut().take();
 		let Some(mut client) = taken else {
 			iv.queued.borrow_mut().push(Queued::Event(event));
@@ -2936,8 +3128,6 @@ impl StencilView {
 	/// presses the left button), so no swipe starts or goes on; see
 	/// [`pointer_dragging`](Self::pointer_dragging).
 	fn track_fingers(&self, event: &NSEvent, canceled: bool) {
-		/// Fingers the gesture follows.
-		const FINGERS: usize = 3;
 		let iv = self.ivars();
 		let touching = event.touchesMatchingPhase_inView(NSTouchPhase::Touching, Some(self));
 		let touches: Vec<Retained<NSTouch>> = touching
@@ -2945,62 +3135,94 @@ impl StencilView {
 			.iter()
 			.filter(|t| !t.isResting())
 			.collect();
-		let pos = self.event_pos(event);
-		let tracked = iv.fingers.get();
-		if touches.len() != FINGERS || canceled {
-			iv.fingers.set(Fingers::Idle);
-			if matches!(tracked, Fingers::Swiping(_)) {
-				let phase = if canceled || touches.len() > FINGERS {
-					crate::ScrollPhase::Canceled
-				} else {
-					crate::ScrollPhase::Ended
-				};
-				self.dispatch_ns(event, Event::FingerSwipe { pos, dx: 0.0, dy: 0.0, phase });
-			}
-			return;
-		}
-		if matches!(tracked, Fingers::Dragging) {
-			return;
-		}
-		if NSEvent::pressedMouseButtons() != 0 {
-			self.pointer_dragging(event);
-			iv.fingers.set(Fingers::Dragging);
-			return;
-		}
-		#[expect(clippy::cast_precision_loss, reason = "three fingers")]
-		let n = FINGERS as f64;
-		let centroid = touches.iter().fold(NSPoint::new(0.0, 0.0), |sum, t| {
-			let p = t.normalizedPosition();
-			NSPoint::new(sum.x + p.x / n, sum.y + p.y / n)
+		let mut fingers = iv.fingers.get();
+		let step = fingers.step(touches.len(), canceled, NSEvent::pressedMouseButtons() != 0, || {
+			let size = touches[0].deviceSize();
+			let sum = touches.iter().fold(DVec2::ZERO, |sum, t| {
+				let p = t.normalizedPosition();
+				sum + DVec2::new(p.x, -p.y)
+			});
+			DVec2::new(sum.x * size.width / 3.0, sum.y * size.height / 3.0)
 		});
-		iv.fingers.set(Fingers::Swiping(centroid));
-		let finger_swipe = match tracked {
-			Fingers::Swiping(last) => {
-				let size = touches[0].deviceSize();
-				let (dx, dy) =
-					((centroid.x - last.x) * size.width, (last.y - centroid.y) * size.height);
-				if dx == 0.0 && dy == 0.0 {
-					return;
-				}
-				Event::FingerSwipe { pos, dx, dy, phase: crate::ScrollPhase::Changed }
-			},
-			Fingers::Idle | Fingers::Dragging => {
-				Event::FingerSwipe { pos, dx: 0.0, dy: 0.0, phase: crate::ScrollPhase::Began }
-			},
+		let Some((phase, delta)) = step else {
+			iv.fingers.set(fingers);
+			return;
 		};
-		self.dispatch_ns(event, finger_swipe);
+		let pos = self.event_pos(event);
+		let at = event.timestamp();
+		if phase == ScrollPhase::Began {
+			fingers.over_page = self.under_web_view(event.locationInWindow());
+		}
+		if fingers.record_lift(phase, at, pos) {
+			iv.fingers.set(fingers);
+			let view = MainThreadBound::new(Weak::from(self), self.mtm());
+			let when = DispatchTime::try_from(LIFT_GRACE).unwrap_or(DispatchTime::NOW);
+			let _ = DispatchQueue::main().post_after(when, move || {
+				if let Some(mtm) = MainThreadMarker::new()
+					&& let Some(view) = view.into_inner(mtm).load()
+				{
+					view.finish_lift(at);
+				}
+			});
+			return;
+		}
+		iv.fingers.set(fingers);
+		self.dispatch_ns(event, Event::FingerSwipe { pos, dx: delta.x, dy: delta.y, phase });
+	}
+
+	fn finish_lift(&self, at: f64) {
+		let mut fingers = self.ivars().fingers.get();
+		if let Some((pos, discrete)) = fingers.finish_lift(at) {
+			self.ivars().fingers.set(fingers);
+			self.dispatch(Event::FingerSwipe { pos, dx: 0.0, dy: 0.0, phase: ScrollPhase::Ended });
+			if let Some(direction) = discrete {
+				self.dispatch(Event::Swipe { pos, direction });
+			}
+		}
+	}
+
+	/// Unlike a wheel sent to this view, a page wheel never passes through
+	/// the document's swipe arbitration. Observe it without scrolling the host.
+	#[cfg(feature = "webview")]
+	pub(super) fn page_wheel(&self, page: u64, event: &NSEvent) {
+		// MayBegin is only a touch landing. Unlike a real Began it has
+		// not yet committed to scrolling instead of a three-finger swipe.
+		if event.phase() == objc2_app_kit::NSEventPhase::MayBegin {
+			return;
+		}
+		let phase = scroll_phase(event.phase());
+		let moved = event.hasPreciseScrollingDeltas()
+			&& (event.scrollingDeltaX() != 0.0 || event.scrollingDeltaY() != 0.0);
+		let mut fingers = self.ivars().fingers.get();
+		let cancel = fingers.page_wheel(page, phase, scroll_phase(event.momentumPhase()), moved);
+		self.ivars().fingers.set(fingers);
+		if cancel {
+			self.cancel_fingers(event);
+		}
+	}
+
+	/// A page leaving the window may never receive its momentum end.
+	#[cfg(feature = "webview")]
+	pub(super) fn page_left(&self, page: u64) {
+		let mut fingers = self.ivars().fingers.get();
+		fingers.detach(page);
+		self.ivars().fingers.set(fingers);
+	}
+
+	fn cancel_fingers(&self, event: &NSEvent) {
+		let pos = self.event_pos(event);
+		let phase = ScrollPhase::Canceled;
+		self.dispatch_ns(event, Event::FingerSwipe { pos, dx: 0.0, dy: 0.0, phase });
 	}
 
 	/// A mouse button is down (`event`): three fingers swiping on the
 	/// trackpad move the pointer instead (three-finger drag), so their swipe
 	/// ends `Canceled` and none starts until they stop being three.
 	fn pointer_dragging(&self, event: &NSEvent) {
-		let iv = self.ivars();
-		if matches!(iv.fingers.get(), Fingers::Swiping(_)) {
-			iv.fingers.set(Fingers::Dragging);
-			let pos = self.event_pos(event);
-			let phase = crate::ScrollPhase::Canceled;
-			self.dispatch_ns(event, Event::FingerSwipe { pos, dx: 0.0, dy: 0.0, phase });
+		let mut fingers = self.ivars().fingers.get();
+		if fingers.interrupt() {
+			self.ivars().fingers.set(fingers);
+			self.cancel_fingers(event);
 		}
 	}
 
@@ -3178,6 +3400,149 @@ mod tests {
 	thread_local! {
 		static FRAME_PENDING: Cell<bool> = const { Cell::new(false) };
 		static DELIVERED_INTERVAL: Cell<Option<f64>> = const { Cell::new(None) };
+	}
+
+	#[cfg(feature = "webview")]
+	#[test]
+	fn a_page_scroll_and_a_resting_finger_never_move_the_window() {
+		use ScrollPhase::{Began, Changed, Ended};
+
+		let mut fingers = Fingers::default();
+		let touch = |f: &mut Fingers, n, y| f.step(n, false, false, || DVec2::new(0.0, y));
+		// The wheel goes only to the page. The parent still sees a third
+		// contact appear and move well past the tab preview threshold.
+		assert!(!fingers.page_wheel(1, Began, ScrollPhase::None, true));
+		assert_eq!(touch(&mut fingers, 2, 0.0), None);
+		assert_eq!(touch(&mut fingers, 3, 0.0), None);
+		assert!(!fingers.page_wheel(1, Changed, ScrollPhase::None, true));
+		assert_eq!(touch(&mut fingers, 3, 90.0), None);
+		assert!(!fingers.page_wheel(1, Ended, ScrollPhase::None, false));
+		assert_eq!(touch(&mut fingers, 3, 150.0), None);
+		assert_eq!(touch(&mut fingers, 0, 0.0), Some((ScrollPhase::Canceled, DVec2::ZERO)));
+		// A quick upward flick coasts with no finger phase. Another
+		// contact mustn't pull the tab strip down between wheel events.
+		assert!(!fingers.page_wheel(1, ScrollPhase::None, Began, true));
+		assert_eq!(touch(&mut fingers, 1, 0.0), None);
+		assert_eq!(touch(&mut fingers, 3, 0.0), None);
+		assert!(!fingers.page_wheel(1, ScrollPhase::None, Changed, true));
+		assert_eq!(touch(&mut fingers, 3, 150.0), None);
+		fingers.detach(2);
+		assert_eq!(fingers.scrolling, Some(1));
+		fingers.detach(1);
+		assert_eq!(touch(&mut fingers, 3, 200.0), None);
+		assert_eq!(touch(&mut fingers, 0, 0.0), Some((ScrollPhase::Canceled, DVec2::ZERO)));
+		// A fresh, intentional three-finger gesture works again.
+		assert_eq!(touch(&mut fingers, 3, 0.0), Some((Began, DVec2::ZERO)));
+		assert_eq!(touch(&mut fingers, 3, 90.0), Some((Changed, DVec2::new(0.0, 90.0))));
+		assert_eq!(touch(&mut fingers, 2, 0.0), Some((Ended, DVec2::ZERO)));
+	}
+
+	#[cfg(feature = "webview")]
+	#[test]
+	fn late_page_scroll_cancels_the_swipe_once_and_cannot_restart_it() {
+		let mut fingers = Fingers::default();
+		let touch = |f: &mut Fingers| f.step(3, false, false, || DVec2::ZERO);
+		assert_eq!(touch(&mut fingers), Some((ScrollPhase::Began, DVec2::ZERO)));
+		assert!(fingers.page_wheel(1, ScrollPhase::Began, ScrollPhase::None, false));
+		assert!(!fingers.page_wheel(1, ScrollPhase::Changed, ScrollPhase::None, true));
+		assert!(!fingers.page_wheel(1, ScrollPhase::Changed, ScrollPhase::None, true));
+		assert!(!fingers.page_wheel(1, ScrollPhase::Canceled, ScrollPhase::None, false));
+		assert_eq!(touch(&mut fingers), None);
+		assert_eq!(
+			fingers.step(0, false, false, || unreachable!()),
+			Some((ScrollPhase::Canceled, DVec2::ZERO))
+		);
+		assert_eq!(touch(&mut fingers), Some((ScrollPhase::Began, DVec2::ZERO)));
+		assert_eq!(
+			fingers.step(3, false, true, || DVec2::ZERO),
+			Some((ScrollPhase::Canceled, DVec2::ZERO))
+		);
+		assert_eq!(touch(&mut fingers), None);
+	}
+
+	#[cfg(feature = "webview")]
+	#[test]
+	fn a_flick_reported_only_on_lift_cancels_the_pending_swipe() {
+		for phase in [ScrollPhase::Ended, ScrollPhase::Canceled] {
+			let mut fingers = Fingers::default();
+			assert_eq!(
+				fingers.step(3, false, false, || DVec2::ZERO),
+				Some((ScrollPhase::Began, DVec2::ZERO))
+			);
+			assert!(fingers.page_wheel(1, phase, ScrollPhase::None, true));
+			assert_eq!(fingers.step(3, false, false, || DVec2::new(0.0, 130.0)), None);
+			assert_eq!(
+				fingers.step(2, false, false, || unreachable!()),
+				Some((ScrollPhase::Canceled, DVec2::ZERO))
+			);
+
+			// In the opposite order the zero-delta wheel start is enough:
+			// by the time lift arrives the host knows the page took over.
+			assert_eq!(
+				fingers.step(3, false, false, || DVec2::ZERO),
+				Some((ScrollPhase::Began, DVec2::ZERO))
+			);
+			assert!(fingers.page_wheel(1, ScrollPhase::Began, ScrollPhase::None, false));
+			assert_eq!(
+				fingers.step(0, false, false, || unreachable!()),
+				Some((ScrollPhase::Canceled, DVec2::ZERO))
+			);
+			assert!(!fingers.page_wheel(1, phase, ScrollPhase::None, true));
+		}
+	}
+
+	#[cfg(feature = "webview")]
+	#[test]
+	fn a_first_page_wheel_after_lift_preempts_the_commit() {
+		use ScrollPhase::{Began, Changed, Ended};
+		for wheel in [Began, Changed, Ended] {
+			let mut fingers = Fingers::default();
+			let swipe = |f: &mut Fingers, at| {
+				f.over_page = true;
+				assert_eq!(f.step(3, false, false, || DVec2::ZERO), Some((Began, DVec2::ZERO)));
+				let travel = DVec2::new(0.0, 130.0);
+				assert_eq!(f.step(3, false, false, || travel), Some((Changed, travel)));
+				let (phase, _) = f.step(2, false, false, || unreachable!()).unwrap();
+				assert!(f.record_lift(phase, at, Vec2::ZERO));
+			};
+			swipe(&mut fingers, 1.0);
+			assert_eq!(fingers.step(3, false, false, || DVec2::ZERO), None);
+			assert!(fingers.page_wheel(1, wheel, ScrollPhase::None, true));
+			assert!(!fingers.repeats_lift(1.001, crate::SwipeDirection::Right));
+			assert!(fingers.repeats_lift(1.002, crate::SwipeDirection::Down));
+			assert_eq!(fingers.finish_lift(1.0), None);
+			fingers.page_wheel(1, Ended, ScrollPhase::None, false);
+			swipe(&mut fingers, 2.0);
+			assert_eq!(fingers.finish_lift(1.0), None);
+			assert!(fingers.repeats_lift(2.002, crate::SwipeDirection::Down));
+			assert_eq!(
+				fingers.finish_lift(2.0),
+				Some((Vec2::ZERO, Some(crate::SwipeDirection::Down)))
+			);
+			swipe(&mut fingers, 3.0);
+			assert_eq!(fingers.finish_lift(3.0), Some((Vec2::ZERO, None)));
+		}
+	}
+
+	#[cfg(feature = "webview")]
+	#[test]
+	fn a_suppressed_lift_needs_no_minimum_travel_to_ignore_its_repeat() {
+		for y in [0.0, 0.5] {
+			let mut fingers = Fingers::default();
+			fingers.page_wheel(1, ScrollPhase::Began, ScrollPhase::None, false);
+			assert_eq!(fingers.step(3, false, false, || DVec2::ZERO), None);
+			if y != 0.0 {
+				assert_eq!(fingers.step(3, false, false, || DVec2::new(0.0, y)), None);
+			}
+			let (phase, _) = fingers.step(0, false, false, || unreachable!()).unwrap();
+			assert!(!fingers.record_lift(phase, 1.0, Vec2::ZERO));
+			assert!(fingers.repeats_lift(1.002, crate::SwipeDirection::Down));
+			assert!(!fingers.repeats_lift(1.004, crate::SwipeDirection::Down));
+			assert_eq!(
+				fingers.step(3, false, false, || DVec2::ZERO),
+				Some((ScrollPhase::Began, DVec2::ZERO))
+			);
+		}
 	}
 
 	/// A screen block asks for full screen while another window's transition

@@ -894,6 +894,7 @@ define_class!(
 
 		#[unsafe(method(scrollWheel:))]
 		fn scroll_wheel(&self, event: &NSEvent) {
+			self.ivars().target.wheel(event);
 			let Some(web) = self.web() else {
 				return;
 			};
@@ -2238,6 +2239,7 @@ impl Entry {
 	/// keyboard back to the app's view; its Web Inspector closes.
 	fn close(&self) {
 		drop(self.inspector.take());
+		self.target.stop_scroll();
 		focus(&self.view, &self.target, false);
 		self.web.close(Vec::new());
 		self.frame.removeFromSuperview();
@@ -2430,6 +2432,7 @@ impl Views {
 			return;
 		}
 		if !visible {
+			entry.target.stop_scroll();
 			focus(&entry.view, &entry.target, false);
 		}
 		entry.frame.setHidden(!visible);

@@ -13,6 +13,12 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Fixed
+
+#### macOS
+
+- Scrolling up on a trackpad in a browser block could briefly reveal the tab preview, shifting the toolbar and making the page flash
+
 ## 1.1.0
 
 ### Added

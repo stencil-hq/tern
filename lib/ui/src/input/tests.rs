@@ -5310,7 +5310,17 @@ fn three_fingers_swipe_vertically_over_a_scroller_and_swallow_the_discrete_repea
 	for (dy, phase) in [(0.0, Began), (200.0, Changed), (0.0, Canceled)] {
 		send(&mut app, fingers(0.0, dy, phase), Some(item));
 	}
-	assert_eq!(app.log.borrow().last().map(String::as_str), Some("Fingers Down Canceled 0.78"));
+	assert_eq!(app.log.borrow().last().map(String::as_str), Some("Fingers Down Canceled 0.00"));
+
+	// A page consumed the raw gesture and its repeat. The very next
+	// discrete gesture must still reach the document, even in that direction.
+	app.log.clear();
+	send(
+		&mut app,
+		InputEvent::Swipe { x: 1.0, y: 1.0, direction: SwipeDirection::Down },
+		Some(item),
+	);
+	assert_eq!(app.log, ["Fingers Down Ended 1.00"]);
 
 	// Unclaimed: offered once, then ignored.
 	let (mut app, _, item) = swipe_app(false);
@@ -5411,7 +5421,7 @@ fn touches_two_fingers_scrolled_during_are_no_swipe_until_they_lift() {
 	assert_eq!(app.log, [
 		"Fingers Down Began 0.00",
 		"Fingers Down Changed 0.16",
-		"Fingers Down Canceled 0.16",
+		"Fingers Down Canceled 0.00",
 		"wheel",
 		"wheel",
 		"wheel",
@@ -5611,7 +5621,7 @@ fn a_claimed_swipe_whose_end_never_comes_still_ends_at_its_claimant() {
 	assert_eq!(app.log, [
 		"Fingers Left Began 0.00",
 		"Fingers Left Changed 0.16",
-		"Fingers Left Canceled 0.16"
+		"Fingers Left Canceled 0.00"
 	]);
 }
 

@@ -1851,6 +1851,16 @@ mod tests {
 		play(&mut app, &swipe);
 		assert_eq!(app.peek.level, Level::Peek, "three fingers down open the peek");
 
+		// A page can claim the wheel after the preview has already moved
+		// far enough to settle at the first stop on an ordinary lift.
+		let mut app = app_with(true);
+		play(&mut app, &[fingers(0.0, Began), fingers(60.0, Changed)]);
+		assert!(app.peek.pos > 0.0);
+		play(&mut app, &[fingers(0.0, ScrollPhase::Canceled)]);
+		assert_eq!(app.peek.level, Level::Closed);
+		play(&mut app, &swipe);
+		assert_eq!(app.peek.level, Level::Peek);
+
 		// A palm beside two fingers scrolling: the touches' centroid travels
 		// far, yet nothing opens or moves.
 		let mut app = app_with(true);

@@ -206,6 +206,18 @@ impl Target {
 		self.view.load()
 	}
 
+	pub(super) fn wheel(&self, event: &NSEvent) {
+		if let Some(view) = self.view() {
+			view.page_wheel(self.id.0, event);
+		}
+	}
+
+	pub(super) fn stop_scroll(&self) {
+		if let Some(view) = self.view() {
+			view.page_left(self.id.0);
+		}
+	}
+
 	/// The web view's id, as a number for logs.
 	#[cfg(feature = "webview-drive")]
 	pub(super) const fn id(&self) -> u64 {
@@ -339,6 +351,13 @@ define_class!(
 			}
 			// SAFETY: forwarding the same selector to WKWebView.
 			let () = unsafe { msg_send![super(self), draggingExited: info] };
+		}
+
+		#[unsafe(method(scrollWheel:))]
+		fn scroll_wheel(&self, event: &NSEvent) {
+			self.ivars().wheel(event);
+			// SAFETY: forward the original selector and event to WKWebView once.
+			let () = unsafe { msg_send![super(self), scrollWheel: event] };
 		}
 
 		#[unsafe(method(performDragOperation:))]
@@ -1326,6 +1345,7 @@ impl Entry {
 	/// Hands focus back, stops observing and loading, and leaves the view.
 	fn close(&self) {
 		super::webext::closed(self.web.ivars().id);
+		self.web.ivars().stop_scroll();
 		self.web.focus(false);
 		#[cfg(feature = "webview-drive")]
 		if let Some(driver) = self.driver.get() {
@@ -1475,6 +1495,7 @@ impl WebViews {
 	pub fn set_visible(&self, id: WebViewId, visible: bool) {
 		if let Some(entry) = self.entry(id) {
 			if !visible {
+				entry.web.ivars().stop_scroll();
 				entry.web.focus(false);
 			}
 			entry.frame.setHidden(!visible);
