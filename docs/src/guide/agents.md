@@ -88,7 +88,10 @@ agent in Tern. A model or effort flag goes first, for that chat only. Until
 you pick a model, or once the agent no longer offers it, the agent's own
 default applies (for Antigravity, the model saved by `agy`). Tern never
 changes the agent's settings, and reopening a chat doesn't apply your last
-pick to it.
+pick to it. Antigravity forgets what a chat was on once it closes, so Tern
+sets the chat's model, thinking level and mode, such as Auto, again when it
+reopens it. A new Antigravity chat starts in the default mode unless you pass
+`--mode`.
 
 After one of these agents was updated, the next new chat with it opens with
 a **What's New** card: the release notes since the version you last used,

@@ -13,6 +13,12 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Fixed
+
+#### omp & agent chats
+
+- Reopening, forking or rewinding an Antigravity chat could reset its mode, such as Auto
+
 ## 1.1.0
 
 ### Added

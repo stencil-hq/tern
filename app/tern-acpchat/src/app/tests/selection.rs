@@ -3,7 +3,7 @@
 //! sharing only Tern's state directory.
 
 use super::*;
-use crate::{Start, transcript::Fork};
+use crate::{Start, config::select_of, transcript::Fork};
 
 fn neon(level: &str) -> Value {
 	let mut reply = agy_session();
@@ -400,6 +400,243 @@ fn a_launch_model_antigravity_lacks_leaves_the_saved_choice() {
 	let mut again = chat_in(state.path(), true);
 	reopen(&mut again, "s1", neon("high"));
 	assert_eq!(set(&again, 2), (json!("s1"), json!("xhigh")));
+}
+
+/// Neon's options at `level`, in `mode`.
+fn neon_in(level: &str, mode: &str) -> Value {
+	let mut reply = neon(level);
+	let options = reply["configOptions"].as_array_mut().expect("options");
+	options.push(json!({"id": "mode", "name": "Mode", "category": "mode", "type": "select",
+		"currentValue": mode, "options": [
+			{"value": "default", "name": "Default"},
+			{"value": "auto", "name": "Auto"},
+			{"value": "plan", "name": "Plan"}]}));
+	reply
+}
+
+/// Chat `s1` in `state`, which the user put in `mode`.
+fn put_in(state: &Path, mode: &str) -> Chat {
+	let mut chat = chat_in(state, true);
+	reopen(&mut chat, "s1", neon_in("high", "default"));
+	chat.app.local(&mut chat.ui, "mode", mode);
+	chat.reply(setting, Ok(neon_in("high", mode)));
+	chat
+}
+
+/// The mode the composer shows.
+fn mode(chat: &Chat) -> String {
+	let config = &chat.app.transcript.session.config;
+	let (_, mode) = select_of(config, &acp::SessionConfigOptionCategory::Mode).expect("modes");
+	mode.current_value.0.to_string()
+}
+
+#[test]
+fn a_chat_reopens_in_its_mode_before_the_next_prompt_runs() {
+	let state = tempfile::tempdir().unwrap();
+	drop(put_in(state.path(), "auto"));
+	for load in [true, false] {
+		let mut chat = chat_in(state.path(), load);
+		chat.app.launch.prompt = Some("next".into());
+		reopen(&mut chat, "s1", neon_in("high", "default"));
+		assert_eq!(set(&chat, 2), (json!("s1"), json!("auto")));
+		assert_eq!(texts(&chat.app.prompts.queue), ["next"]);
+		chat.reply(setting, Ok(neon_in("high", "auto")));
+		assert_eq!(chat.prompted(1), ["next"]);
+	}
+
+	// `--mode` wins, and the chat is in that one the next time.
+	let mut chat = chat_in(state.path(), true);
+	chat.app.launch.mode = Some("plan".into());
+	reopen(&mut chat, "s1", neon_in("high", "default"));
+	assert_eq!(set(&chat, 2), (json!("s1"), json!("plan")));
+	drop(chat);
+	assert_eq!(asked(state.path(), neon_in("high", "default")), ["plan"]);
+
+	// The composer says what agy is in, also when it refuses.
+	let mut chat = chat_in(state.path(), true);
+	chat.app.launch.prompt = Some("next".into());
+	reopen(&mut chat, "s1", neon_in("high", "default"));
+	assert_eq!(mode(&chat), "default");
+	chat.reply(setting, Err(RpcError::new(-32603, "refused")));
+	assert_eq!(mode(&chat), "default");
+	assert_eq!(chat.prompted(1), ["next"]);
+	// A rewind of it doesn't ask again.
+	chat.app.new_session_with_prefix(0);
+	let mut opened = neon_in("high", "default");
+	opened["sessionId"] = json!("s9");
+	chat.reply(|p| matches!(p, Pending::New(..)), Ok(opened));
+	assert!(!chat.app.settling());
+}
+
+#[test]
+fn only_the_chat_left_in_a_mode_and_its_copies_get_it_back() {
+	let state = tempfile::tempdir().unwrap();
+	let mut chat = put_in(state.path(), "auto");
+	let opened = |id: &str| {
+		let mut reply = neon_in("high", "default");
+		reply["sessionId"] = json!(id);
+		Ok(reply)
+	};
+	chat.app.new_session();
+	chat.reply(|p| matches!(p, Pending::New(..)), opened("s2"));
+	assert!(!chat.app.settling());
+	assert_eq!(mode(&chat), "default");
+	let mut other = chat_in(state.path(), true);
+	reopen(&mut other, "s3", neon_in("high", "default"));
+	assert!(!other.app.settling());
+
+	let mut fork = chat_in(state.path(), true);
+	fork.app.session.id = None;
+	fork.app.launch.start = Start::Fork("s1".to_owned());
+	fork.app.open_start();
+	fork.reply(|p| matches!(p, Pending::Fork(_)), Ok(json!({"sessionId": "s4"})));
+	fork.reply(|p| matches!(p, Pending::Load(_)), Ok(neon_in("high", "default")));
+	assert_eq!(set(&fork, 3), (json!("s4"), json!("auto")));
+
+	// The new chat that stands in when agy can't cut a copy for a rewind.
+	fork.reply(setting, Ok(neon_in("high", "auto")));
+	fork.app.new_session_with_prefix(0);
+	fork.reply(|p| matches!(p, Pending::New(..)), opened("s5"));
+	assert_eq!(set(&fork, 5), (json!("s5"), json!("auto")));
+
+	// A copy that closes as it opens is in the mode it was started with.
+	let mut fork = chat_in(state.path(), true);
+	fork.app.session.id = None;
+	fork.app.launch.start = Start::Fork("s1".to_owned());
+	fork.app.launch.mode = Some("default".into());
+	fork.app.open_start();
+	fork.reply(|p| matches!(p, Pending::Fork(_)), Ok(json!({"sessionId": "s6"})));
+	drop(fork);
+	let mut fork = chat_in(state.path(), true);
+	reopen(&mut fork, "s6", neon_in("high", "default"));
+	assert!(!fork.app.settling());
+}
+
+/// Answers the oldest setting of `chat` that is still in flight.
+fn settle(chat: &mut Chat, result: Result<Value, RpcError>) {
+	let ids = chat.app.requests.ids(setting);
+	let id = *ids.iter().min().expect("a setting in flight");
+	chat.app.event(&mut chat.ui, Event::Answer { id, result });
+}
+
+/// The settings that chat `s1` asks a new agy for, which opens it on `reply`.
+fn asked(state: &Path, reply: Value) -> Vec<String> {
+	let mut chat = chat_in(state, true);
+	reopen(&mut chat, "s1", reply);
+	let count = 1 + chat.app.requests.ids(setting).len();
+	let value = |sent: &Value| sent["params"]["value"].as_str().map(str::to_owned);
+	chat.wire(count)[1..].iter().filter_map(value).collect()
+}
+
+#[test]
+fn a_mode_the_user_left_does_not_come_back() {
+	// The chat closes before agy answers.
+	let state = tempfile::tempdir().unwrap();
+	let mut chat = put_in(state.path(), "auto");
+	chat.app.local(&mut chat.ui, "mode", "default");
+	drop(chat);
+	assert!(asked(state.path(), neon_in("high", "default")).is_empty());
+
+	// The answer about the level, picked before, still names it. A copy made
+	// now is of a chat in Default, whatever agy says of it.
+	let state = tempfile::tempdir().unwrap();
+	let mut chat = put_in(state.path(), "auto");
+	cycle(&mut chat);
+	chat.app.local(&mut chat.ui, "mode", "default");
+	settle(&mut chat, Ok(neon_in("xhigh", "auto")));
+	assert_eq!(asked(state.path(), neon_in("high", "default")), ["xhigh"]);
+	chat.app.fork_session(acp::SessionId::new("s1"), None);
+	chat.reply(|p| matches!(p, Pending::Fork(_)), Ok(json!({"sessionId": "s2"})));
+	chat.reply(|p| matches!(p, Pending::Load(_)), Ok(neon_in("xhigh", "auto")));
+	chat.wire_until(|sent| {
+		sent
+			.iter()
+			.any(|sent| sent["params"]["sessionId"] == "s2" && sent["params"]["value"] == "default")
+	});
+}
+
+#[test]
+fn a_mode_left_in_another_pane_does_not_come_back() {
+	let state = tempfile::tempdir().unwrap();
+	// Two panes on one chat, each with an agy of its own.
+	let mut first = put_in(state.path(), "auto");
+	let mut second = chat_in(state.path(), true);
+	reopen(&mut second, "s1", neon_in("high", "default"));
+	first.app.local(&mut first.ui, "mode", "default");
+	// The second was just going back to Auto, and says so with its level too.
+	settle(&mut second, Ok(neon_in("high", "auto")));
+	cycle(&mut second);
+	settle(&mut second, Ok(neon_in("xhigh", "auto")));
+	assert_eq!(asked(state.path(), neon_in("high", "default")), ["xhigh"]);
+
+	// Nor does a mode picked there reach a copy of the chat that shows another.
+	second.app.local(&mut second.ui, "mode", "auto");
+	first.app.fork_session(acp::SessionId::new("s1"), None);
+	first.reply(|p| matches!(p, Pending::Fork(_)), Ok(json!({"sessionId": "s2"})));
+	first.reply(|p| matches!(p, Pending::Load(_)), Ok(neon_in("high", "auto")));
+	first.wire_until(|sent| {
+		sent
+			.iter()
+			.any(|sent| sent["params"]["sessionId"] == "s2" && sent["params"]["value"] == "default")
+	});
+}
+
+#[test]
+fn a_restored_mode_leaves_the_saved_model_and_level() {
+	let state = tempfile::tempdir().unwrap();
+	let options = |model: &str, level: &str, mode: &str| {
+		let mut reply = neon_in("high", mode);
+		reply["configOptions"][0] = agy_models(model);
+		reply["configOptions"][1] = agy_levels(level, &["low", "high"]);
+		reply
+	};
+	let mut chat = chat_in(state.path(), true);
+	reopen(&mut chat, "s1", options("gemini-4-neon", "high", "default"));
+	chat.app.apply_model("Gemini Carbon", None, By::User);
+	settle(&mut chat, Ok(options("gemini-4-carbon", "low", "default")));
+	chat.app.local(&mut chat.ui, "mode", "auto");
+	settle(&mut chat, Ok(options("gemini-4-carbon", "low", "auto")));
+
+	let opened = || options("gemini-4-neon", "high", "default");
+	let mut chat = chat_in(state.path(), true);
+	reopen(&mut chat, "s1", opened());
+	// The mode is answered first, and the chat closes there.
+	let mode = *chat
+		.app
+		.requests
+		.ids(setting)
+		.iter()
+		.max()
+		.expect("the mode's request");
+	let answer =
+		Event::Answer { id: mode, result: Ok(options("gemini-4-neon", "high", "auto")) };
+	chat.app.event(&mut chat.ui, answer);
+	drop(chat);
+	assert_eq!(asked(state.path(), opened()), ["gemini-4-carbon", "auto"]);
+}
+
+#[test]
+fn a_chat_that_closes_between_two_restored_settings_keeps_both() {
+	let state = tempfile::tempdir().unwrap();
+	let mut chat = put_in(state.path(), "auto");
+	cycle(&mut chat);
+	chat.reply(setting, Ok(neon_in("xhigh", "auto")));
+	let mut chat = chat_in(state.path(), true);
+	reopen(&mut chat, "s1", neon_in("high", "default"));
+	settle(&mut chat, Ok(neon_in("xhigh", "default")));
+	drop(chat);
+	assert_eq!(asked(state.path(), neon_in("high", "default")), ["xhigh", "auto"]);
+
+	// Nor does the mode of a chat wait for its first model.
+	let state = tempfile::tempdir().unwrap();
+	let mut chat = chat_in(state.path(), true);
+	chat.app.launch.model = Some("Gemini Carbon".into());
+	chat.app.launch.mode = Some("auto".into());
+	let mut opened = neon_in("high", "default");
+	opened["configOptions"][0] = agy_models("gemini-4-neon");
+	reopen(&mut chat, "s1", opened.clone());
+	drop(chat);
+	assert_eq!(asked(state.path(), opened), ["auto"]);
 }
 
 #[test]

@@ -46,19 +46,23 @@ pub(crate) fn default_model(home: &Path) -> Option<String> {
 	(!model.is_empty()).then(|| model.to_owned())
 }
 
-/// `agy` can reopen a chat on its defaults. Remember only its model and
-/// thinking level, never an approval mode or other agent configuration.
+/// `agy` can reopen a chat on its defaults. Remember its model, thinking level
+/// and mode, never other agent configuration.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct Selection {
 	pub(crate) model:  acp::SessionConfigValueId,
 	pub(crate) effort: Option<acp::SessionConfigValueId>,
+	/// The mode a copy starts in; a chat's own is [`Self::saved_mode`].
+	#[serde(skip)]
+	pub(crate) mode:   Option<acp::SessionConfigValueId>,
 }
 
 impl Selection {
+	/// The model and thinking level `config` is on.
 	pub(crate) fn current(config: &[acp::SessionConfigOption]) -> Option<Self> {
 		use acp::SessionConfigOptionCategory::{Model, ThoughtLevel};
 		let value = |category| select_of(config, &category).map(|(_, s)| s.current_value.clone());
-		Some(Self { model: value(Model)?, effort: value(ThoughtLevel) })
+		Some(Self { model: value(Model)?, effort: value(ThoughtLevel), mode: None })
 	}
 
 	/// Encode the opaque session id so it stays one file even on Windows.
@@ -78,13 +82,39 @@ impl Selection {
 		if let Err(error) = registry::write_atomic(&path, &bytes) {
 			tracing::warn!(%error, "cannot save the Antigravity chat's model and thinking level");
 		}
+		if let Some(mode) = &self.mode {
+			Self::save_mode(state, id, mode);
+		}
+	}
+
+	/// The mode has a file of its own: saving a model, also from another pane,
+	/// must not bring back one such as Auto that the user has left.
+	fn mode_path(state: &Path, id: &acp::SessionId) -> PathBuf {
+		Self::path(state, id).with_extension("mode")
+	}
+
+	/// The mode the user last picked for chat `id`.
+	pub(crate) fn saved_mode(
+		state: &Path,
+		id: &acp::SessionId,
+	) -> Option<acp::SessionConfigValueId> {
+		let mode = std::fs::read_to_string(Self::mode_path(state, id)).ok()?;
+		Some(acp::SessionConfigValueId::new(mode))
+	}
+
+	pub(crate) fn save_mode(state: &Path, id: &acp::SessionId, mode: &acp::SessionConfigValueId) {
+		if let Err(error) = registry::write_atomic(&Self::mode_path(state, id), mode.0.as_bytes()) {
+			tracing::warn!(%error, "cannot save the Antigravity chat's mode");
+		}
 	}
 
 	pub(crate) fn remove(state: &Path, id: &acp::SessionId) {
-		if let Err(error) = std::fs::remove_file(Self::path(state, id))
-			&& error.kind() != io::ErrorKind::NotFound
-		{
-			tracing::warn!(%error, "cannot remove the Antigravity chat's saved model");
+		for path in [Self::path(state, id), Self::mode_path(state, id)] {
+			if let Err(error) = std::fs::remove_file(path)
+				&& error.kind() != io::ErrorKind::NotFound
+			{
+				tracing::warn!(%error, "cannot remove what an Antigravity chat was on");
+			}
 		}
 	}
 }

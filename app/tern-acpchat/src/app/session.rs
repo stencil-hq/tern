@@ -391,12 +391,7 @@ impl App {
 	/// once forked. For a rewind it is cut where `cut` says, with the
 	/// transcript entries to keep should the agent refuse.
 	pub(super) fn fork_session(&mut self, id: acp::SessionId, cut: Option<(&Fork, usize)>) {
-		// The open chat can be on another choice than the saved one.
-		let selection = if self.session.id.as_ref() == Some(&id) {
-			self.selection()
-		} else {
-			self.saved_selection(&id)
-		};
+		let selection = self.copied_selection(&id);
 		let request = self.fork_request(id, cut.map(|(fork, _)| fork));
 		let keep = cut.map(|(_, keep)| keep);
 		self.send(Request {
@@ -443,7 +438,9 @@ impl App {
 	/// `session/new` for a rewind of the open chat that keeps its first `keep`
 	/// transcript entries.
 	pub(super) fn new_session_with_prefix(&mut self, keep: usize) {
-		self.new_session_from(keep, self.selection());
+		let open = self.session.id.as_ref();
+		let selection = open.and_then(|id| self.copied_selection(id));
+		self.new_session_from(keep, selection);
 	}
 
 	/// Keep the cut on the request, so a failed switch leaves the old
@@ -852,6 +849,7 @@ impl App {
 		// session or a resume keeps the scrollback, not its agent routes.
 		let reopened = self.session.opening.as_ref() == Some(&id);
 		let selection = self.saved_selection(&id);
+		let mode = self.saved_mode(&id);
 		// A copy opening for the first time has only its parent's choice.
 		let copied = !self.session.started && matches!(self.launch.start, Start::Fork(_));
 		let unsaved = selection.is_none() || copied;
@@ -929,6 +927,9 @@ impl App {
 		{
 			selection.save(&self.launch.state_dir, id);
 		}
+		if let Some(mode) = mode {
+			self.restore_mode(&mode);
+		}
 		if !self.session.started {
 			self.session.started = true;
 			if let Some(mode) = self.launch.mode.clone() {
@@ -978,6 +979,53 @@ impl App {
 			return None;
 		}
 		Selection::current(&self.transcript.session.config)
+	}
+
+	/// What a copy of Antigravity chat `id` starts on. The open chat can be on
+	/// another model and thinking level than the saved ones.
+	fn copied_selection(&self, id: &acp::SessionId) -> Option<Selection> {
+		let saved = self.saved_mode(id);
+		if self.session.id.as_ref() != Some(id) {
+			return Some(Selection { mode: saved, ..self.saved_selection(id)? });
+		}
+		// After a refusal, a late answer or a pick in another pane, the composer
+		// can show another mode than the saved one. Neither may then raise the
+		// copy's.
+		let config = &self.transcript.session.config;
+		let shown = select_of(config, &acp::SessionConfigOptionCategory::Mode)
+			.map(|(_, mode)| mode.current_value.clone());
+		let mode = if saved.is_none() || saved == shown {
+			saved
+		} else {
+			Some(acp::SessionConfigValueId::new("default"))
+		};
+		Some(Selection { mode, ..self.selection()? })
+	}
+
+	/// The mode the user last picked for Antigravity chat `id`, unless `--mode`
+	/// picks the one of the first session.
+	fn saved_mode(&self, id: &acp::SessionId) -> Option<acp::SessionConfigValueId> {
+		if !self.agy() || (!self.session.started && self.launch.mode.is_some()) {
+			return None;
+		}
+		Selection::saved_mode(&self.launch.state_dir, id)
+	}
+
+	/// Asks for `mode`, which agy forgets with its process. It shows once agy
+	/// agrees, and prompts wait for that ([`Self::settling`]).
+	fn restore_mode(&mut self, mode: &acp::SessionConfigValueId) {
+		let config = &self.transcript.session.config;
+		if let Some(session) = self.session.id.clone()
+			&& let Some((option, value, false)) =
+				config_pick(config, &acp::SessionConfigOptionCategory::Mode, &mode.0)
+		{
+			let value = acp::SessionConfigOptionValue::value_id(value);
+			self.request(
+				acp::AGENT_METHOD_NAMES.session_set_config_option,
+				&acp::SetSessionConfigOptionRequest::new(session, option, value),
+				Pending::SetConfig { effort: None, pick: None, picked: None },
+			);
+		}
 	}
 
 	/// The model and thinking level saved for Antigravity chat `id`.
@@ -1297,10 +1345,17 @@ impl App {
 					acp::SessionConfigKind::Select(s),
 					acp::SessionConfigOptionValue::ValueId { value },
 				) => {
-					use acp::SessionConfigOptionCategory::{Model, ThoughtLevel};
+					use acp::SessionConfigOptionCategory::{Mode, Model, ThoughtLevel};
 					let old = std::mem::replace(&mut s.current_value, value.clone());
 					if agy && matches!(option.category, Some(Model | ThoughtLevel)) {
 						previous = Some(old);
+					}
+					// Before agy answers: a chat that closes or is copied now
+					// must not come back in the mode the user just left. Only here,
+					// as agy never changes the mode itself: 1.6.7 stays in Plan
+					// even once a plan is approved.
+					if agy && option.category == Some(Mode) {
+						Selection::save_mode(&self.launch.state_dir, &session, value);
 					}
 				},
 				(
