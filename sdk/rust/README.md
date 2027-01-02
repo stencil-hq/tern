@@ -151,6 +151,15 @@ props and non-list children are errors. Unknown regions are rejected even
 when null. Duplicate sibling identities report the parent path and key
 (for example, `main: duplicate child key "a"`).
 
+In-memory views may nest up to 64 node levels, counting a region root as
+the first level. `Session::render` also checks that a complete initial
+frame fits the host's JSON decoder nesting limit: a chain of plain nodes
+fits up to 62 levels, with fewer if deeply nested props consume the
+remaining JSON depth. An over-limit view returns `Error::InvalidView`
+without changing the last render. JSON input props are checked for
+excessive container nesting before they are cloned; ignored node fields
+are left alone.
+
 ### Handlers
 
 Nodes are generic over the program's message type `M` (`Node<M>`,

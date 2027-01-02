@@ -942,8 +942,8 @@ impl Chat {
 			Ok(()) => Ok(()),
 			// Tern let go of it; `input` opens another.
 			Err(Error::SurfaceClosed(_)) => Ok(()),
-			Err(error @ Error::DuplicateId { .. }) => {
-				tracing::error!(%error, "the demo agent drew two nodes with one key");
+			Err(error @ (Error::DuplicateId { .. } | Error::InvalidView(_))) => {
+				tracing::error!(%error, "the demo agent drew an invalid view");
 				Ok(())
 			},
 			Err(error) => {

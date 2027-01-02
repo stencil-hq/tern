@@ -146,7 +146,7 @@ fn written(pipes: &Rc<RefCell<Pipes>>) -> Vec<(String, Value)> {
 		.map(|m| {
 			let m = &m[..m.find("\x1b\\").expect("ST")];
 			let (verb, body) = m.split_once(';').expect("verb");
-			(verb.to_owned(), serde_json::from_str(body).expect("JSON body"))
+			(verb.to_owned(), serde_json::from_slice(body.as_bytes()).expect("JSON body"))
 		})
 		.collect()
 }
@@ -502,6 +502,107 @@ fn duplicate_ids_reject_the_view_and_send_nothing() {
 	assert!(matches!(session.render(sf, view), Err(Error::DuplicateId { path, key })
 			if path == "main" && key == "a"));
 	assert!(written(&pipes).is_empty());
+}
+
+#[test]
+fn a_view_exceeding_the_depth_limit_sends_no_frame_and_keeps_the_previous_view() {
+	let (mut session, pipes) = connected::<()>(2);
+	let sf = session.open(SurfaceOptions::flow()).expect("open");
+	session.render(sf, text_view("a")).unwrap();
+	written(&pipes);
+	let mut node = tern_sdk::Node::from(ui::text("too deep"));
+	for _ in 0..64 {
+		node = ui::col().child(node).into();
+	}
+	assert!(matches!(session.render(sf, View::new().main(node)), Err(Error::InvalidView(_))));
+	assert!(written(&pipes).is_empty());
+	session.render(sf, text_view("ab")).unwrap();
+	let messages = written(&pipes);
+	let frames = frames(&messages);
+	assert_eq!(frames.len(), 1);
+	assert_eq!(frames[0]["s"], 2);
+	assert_eq!(frames[0]["ops"], json!([["text", "main.t", "append", "b"]]));
+}
+
+fn nested_view(mut node: tern_sdk::Node, levels: usize) -> View {
+	for _ in 1..levels {
+		node = ui::col().child(node).into();
+	}
+	View::new().main(node)
+}
+
+#[test]
+fn the_first_frame_at_the_json_depth_boundary_decodes_and_over_limit_views_are_rejected() {
+	let (mut session, pipes) = connected::<()>(2);
+	let sf = session.open(SurfaceOptions::flow()).unwrap();
+	session
+		.render(sf, nested_view(ui::text("leaf").into(), 62))
+		.unwrap();
+	let messages = written(&pipes);
+	let initial = frames(&messages);
+	assert_eq!(initial.len(), 1);
+	let mut node = &initial[0]["ops"][0][4];
+	for _ in 1..62 {
+		node = &node["c"][0];
+	}
+	assert_eq!(node["p"]["text"], "leaf");
+	for levels in [63, 64] {
+		assert!(matches!(
+			session.render(sf, nested_view(ui::text("rejected").into(), levels)),
+			Err(Error::InvalidView(_))
+		));
+		assert!(written(&pipes).is_empty());
+	}
+	// Props and handler-generated actions also consume JSON containers.
+	let leaf = ui::text("rejected").prop("data", json!([1]));
+	assert!(matches!(session.render(sf, nested_view(leaf.into(), 62)), Err(Error::InvalidView(_))));
+	assert!(matches!(
+		session.render(sf, nested_view(ui::text("rejected").on_click(()).into(), 62)),
+		Err(Error::InvalidView(_))
+	));
+	assert!(written(&pipes).is_empty());
+	session
+		.render(sf, nested_view(ui::text("leaf edited").into(), 62))
+		.unwrap();
+	let messages = written(&pipes);
+	let frames = frames(&messages);
+	assert_eq!(frames.len(), 1);
+	assert_eq!(frames[0]["s"], 2);
+	assert_eq!(
+		frames[0]["ops"],
+		json!([["text", format!("main{}", ".0".repeat(61)), "append", " edited"]])
+	);
+}
+
+#[test]
+fn an_over_limit_render_does_not_replace_a_view_waiting_for_credit() {
+	let (mut session, pipes) = connected::<()>(1);
+	let sf = session.open(SurfaceOptions::flow()).unwrap();
+	session.render(sf, text_view("a")).unwrap();
+	written(&pipes);
+	let leaf = ui::text("pending").prop("data", json!([[1]]));
+	session.render(sf, nested_view(leaf.into(), 61)).unwrap();
+	assert!(matches!(
+		session.render(sf, nested_view(ui::text("rejected").into(), 63)),
+		Err(Error::InvalidView(_))
+	));
+	assert!(written(&pipes).is_empty());
+	pipes
+		.borrow_mut()
+		.input
+		.push_back(event(&json!({"ev": "ack", "sf": "s1", "s": 1})));
+	session.pump(Duration::from_millis(10)).unwrap();
+	let messages = written(&pipes);
+	let frames = frames(&messages);
+	assert_eq!(frames.len(), 1);
+	assert_eq!(frames[0]["s"], 2);
+	let mut node = &frames[0]["ops"][1][4];
+	// main already exists, so the add begins at its first child.
+	for _ in 2..61 {
+		node = &node["c"][0];
+	}
+	assert_eq!(node["p"]["text"], "pending");
+	assert_eq!(node["p"]["data"], json!([[1]]));
 }
 
 #[test]

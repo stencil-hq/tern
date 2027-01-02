@@ -2,7 +2,7 @@
 //! regions, and the macros that give every kind's builder the common props
 //! and handlers.
 
-use std::{fmt, sync::Arc};
+use std::{fmt, mem, sync::Arc};
 
 use serde::Serialize;
 use serde_json::{Map, Value};
@@ -11,6 +11,30 @@ use crate::{
 	Error,
 	wire::{Action, Change, Comment, Edit, Event},
 };
+
+/// The in-memory TSP tree depth limit, counting a region root as the first
+/// node.
+pub const MAX_VIEW_DEPTH: usize = 64;
+/// Bound JSON containers before cloning props or formatting malformed values.
+const MAX_JSON_DEPTH: usize = 256;
+
+/// Whether a value fits within the remaining JSON container depth.
+pub fn json_within(value: &Value, left: usize) -> bool {
+	match value {
+		Value::Array(items) => left != 0 && items.iter().all(|item| json_within(item, left - 1)),
+		Value::Object(props) => left != 0 && props.values().all(|prop| json_within(prop, left - 1)),
+		_ => true,
+	}
+}
+
+/// Reject deeply nested JSON before recursive Value operations.
+pub fn check_json_depth(value: &Value) -> Result<(), Error> {
+	if json_within(value, MAX_JSON_DEPTH) {
+		Ok(())
+	} else {
+		Err(Error::InvalidView(format!("view JSON exceeds the depth limit ({MAX_JSON_DEPTH})")))
+	}
+}
 
 /// A routed event turned into a program message (or not, when it doesn't
 /// fit the handler).
@@ -56,6 +80,21 @@ pub struct Inner<M> {
 	/// Slot props (`head`, `end`, `foot`) given a node: the child keyed by
 	/// the slot's name, sent as that child's id.
 	pub(crate) slots:    Vec<&'static str>,
+}
+
+// A view can be assembled to arbitrary depth before reconciliation rejects
+// it. Drain the unique descendants iteratively, including on the error path.
+// A shared descendant is left to its remaining owners. Arc::into_inner also
+// handles concurrent drops, with exactly one owner taking the last value.
+impl<M> Drop for Inner<M> {
+	fn drop(&mut self) {
+		let mut pending = mem::take(&mut self.children);
+		while let Some(child) = pending.pop() {
+			if let Some(mut inner) = Arc::into_inner(child.inner) {
+				pending.append(&mut inner.children);
+			}
+		}
+	}
 }
 
 impl<M> Clone for Inner<M> {
@@ -205,9 +244,19 @@ impl<M> Node<M> {
 	///
 	/// # Errors
 	/// [`Error::InvalidView`] when it isn't an object with a string `k`, or
-	/// `p`/`c` have the wrong shape.
+	/// `p`/`c` have the wrong shape, or the tree exceeds 64 levels.
 	pub fn from_json(value: &Value) -> Result<Self, Error> {
+		Self::from_json_at(value, 1)
+	}
+
+	fn from_json_at(value: &Value, depth: usize) -> Result<Self, Error> {
+		if depth > MAX_VIEW_DEPTH {
+			return Err(Error::InvalidView(format!(
+				"node exceeds the depth limit ({MAX_VIEW_DEPTH})"
+			)));
+		}
 		let Some(obj) = value.as_object() else {
+			check_json_depth(value)?;
 			return Err(Error::InvalidView(format!("a node must be an object, got {value}")));
 		};
 		let Some(kind) = obj.get("k").and_then(Value::as_str) else {
@@ -215,15 +264,25 @@ impl<M> Node<M> {
 		};
 		let props = match obj.get("p") {
 			None | Some(Value::Null) => Map::new(),
-			Some(Value::Object(p)) => p.clone(),
+			Some(value @ Value::Object(p)) => {
+				check_json_depth(value)?;
+				p.clone()
+			},
 			Some(other) => {
+				check_json_depth(other)?;
 				return Err(Error::InvalidView(format!("`p` must be an object, got {other}")));
 			},
 		};
 		let children = match obj.get("c") {
 			None | Some(Value::Null) => Vec::new(),
-			Some(Value::Array(c)) => c.iter().map(Self::from_json).collect::<Result<_, _>>()?,
-			Some(other) => return Err(Error::InvalidView(format!("`c` must be a list, got {other}"))),
+			Some(Value::Array(c)) => c
+				.iter()
+				.map(|child| Self::from_json_at(child, depth + 1))
+				.collect::<Result<_, _>>()?,
+			Some(other) => {
+				check_json_depth(other)?;
+				return Err(Error::InvalidView(format!("`c` must be a list, got {other}")));
+			},
 		};
 		Ok(Self::from_inner(Inner {
 			kind: kind.to_owned(),
@@ -371,7 +430,8 @@ impl<M> View<M> {
 	/// the empty view; a region given as a list is wrapped in a `col`).
 	///
 	/// # Errors
-	/// [`Error::InvalidView`] for an unknown region or a malformed node.
+	/// [`Error::InvalidView`] for an unknown region, a malformed node or
+	/// a tree exceeding 64 levels (including an implicit region root).
 	pub fn from_json(value: &Value) -> Result<Self, Error> {
 		let mut view = Self::new();
 		match value {
@@ -383,10 +443,10 @@ impl<M> View<M> {
 						Value::Array(list) => Node::from(
 							list
 								.iter()
-								.map(Node::from_json)
+								.map(|child| Node::from_json_at(child, 2))
 								.collect::<Result<Vec<_>, _>>()?,
 						),
-						other => Node::from_json(other)?,
+						other => Node::from_json_at(other, 1)?,
 					};
 					match name.as_str() {
 						"main" => view.main = Some(node),
@@ -397,6 +457,7 @@ impl<M> View<M> {
 				}
 			},
 			other => {
+				check_json_depth(other)?;
 				return Err(Error::InvalidView(format!(
 					"expected {{main?, dock?, layer?}}, got {other}"
 				)));

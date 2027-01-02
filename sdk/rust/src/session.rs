@@ -816,11 +816,13 @@ impl<M> Session<M> {
 	/// children.
 	///
 	/// # Errors
-	/// [`Error::DuplicateId`] (nothing is sent), a closed surface, or I/O.
+	/// [`Error::DuplicateId`] or [`Error::InvalidView`] for an invalid tree
+	/// or one too deeply nested for a complete frame (nothing is sent), a
+	/// closed surface, or I/O.
 	pub fn render(&mut self, sf: Surface, view: impl Into<View<M>>) -> Result<(), Error> {
 		let credits = self.caps.credits;
 		let state = open(&mut self.surfaces, sf)?;
-		state.pending = Some(state.rendered.render(view.into())?);
+		state.pending = Some(state.rendered.render_wire(view.into())?);
 		if state.blocked(credits) {
 			// Pick up acks already waiting, which may release the frame.
 			return self.pump(Duration::ZERO);

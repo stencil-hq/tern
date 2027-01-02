@@ -339,6 +339,10 @@ versions (`src/changelog.rs`).
 
 - Find in rendered Markdown could leave the match hidden behind the find bar
 
+#### Plugins & SDK
+
+- Rust SDK apps could crash when building or releasing deeply nested views; views over the depth limit now report an error
+
 ## 1.0.7
 
 ### Changed

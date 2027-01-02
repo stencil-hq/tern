@@ -74,7 +74,7 @@ pub enum Error {
 		/// The duplicate key (explicit or positional).
 		key:  String,
 	},
-	/// A view or node in wire form is malformed.
+	/// A view or node is malformed or exceeds a depth limit.
 	#[error("{0}")]
 	InvalidView(String),
 	/// A blob over 16 MiB.
