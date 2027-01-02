@@ -1,0 +1,8 @@
+schema = 1
+id = "acp-pills"
+name = "ACP Pills"
+version = "0.1.0"
+description = "Highlights /commands and $skills in the focused ACP chat composer."
+icon = "message"
+window = "window.luau"
+styles = ["pills.css"]
