@@ -4,7 +4,7 @@
 use std::{borrow::Cow, sync::Arc};
 
 use parking_lot::RwLock;
-use stencil_term::ScreenSummary;
+use stencil_term::{ScreenSummary, surface::EpochId};
 
 use super::*;
 
@@ -1376,9 +1376,68 @@ pub struct PaneSignals {
 	/// ([`PaneSignals::report`]) and read it (`cx.session:panes()`), so the
 	/// two always agree.
 	pub status:          AttentionState,
+	/// The draft in its chat composer as plugins last heard it
+	/// ([`PaneSignals::hear_draft`]).
+	draft:               Option<HeardDraft>,
+}
+
+/// A chat composer's draft as plugins last heard it
+/// ([`PluginState::drafts`](super::PluginState::drafts)).
+struct HeardDraft {
+	/// The load of the plugins that heard it.
+	load:    u64,
+	/// The surface holding the composer.
+	surface: stencil_term::SurfaceId,
+	/// Its dock when last read: unchanged, the draft is too.
+	dock:    EpochId,
+	/// The composer's field and its text; `None` until it held some.
+	field:   Option<(String, String)>,
 }
 
 impl PaneSignals {
+	/// Reads the draft in the chat composer of `term`, pane `pane`'s, for the
+	/// plugins of load `load`; the event telling them when it is another.
+	pub(super) fn hear_draft(
+		&mut self,
+		pane: u64,
+		term: &Terminal,
+		load: u64,
+	) -> Option<crate::plugins::Event> {
+		let screen = term.screen();
+		let surface = screen.surfaces().live()?;
+		let doc = surface.doc();
+		let dock = doc.subtree_epoch(doc.get("dock")?);
+		let key = surface.key();
+		let before = self
+			.draft
+			.take_if(|heard| heard.load != load || heard.surface != key || heard.dock != dock);
+		if self.draft.is_some() {
+			return None;
+		}
+		let field = before
+			.filter(|heard| heard.load == load && heard.surface == key)
+			.and_then(|heard| heard.field);
+		let heard = self
+			.draft
+			.insert(HeardDraft { load, surface: key, dock, field });
+		let draft = surface.composer_draft()?;
+		let same = match &heard.field {
+			Some((node, text)) => *node == draft.node_id && *text == draft.text,
+			None => draft.text.is_empty(),
+		};
+		if same {
+			return None;
+		}
+		heard.field = Some((draft.node_id.clone(), draft.text.clone()));
+		Some(crate::plugins::Event::DraftChanged {
+			pane,
+			app: screen.surfaces().app().map(str::to_owned),
+			surface: surface.id().to_owned(),
+			node: draft.node_id,
+			text: draft.text,
+		})
+	}
+
 	/// Takes `state` as what the program of pane `pane` reports now; the
 	/// event telling plugins when that is another state.
 	pub(super) fn report(
@@ -1553,6 +1612,7 @@ impl Pane {
 				records:                 0,
 				line:                    0,
 				status:                  AttentionState::Idle,
+				draft:                   None,
 			},
 			ended: None,
 			body: Body::Program,

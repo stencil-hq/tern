@@ -97,6 +97,7 @@ versions (`src/changelog.rs`).
 - Window plugins can read what each pane's program reports with `cx.session:panes()`, follow it with `status_changed`, and see the program in front with `foreground_program` (macOS and Linux hosts)
 - Plugins can open a tab in a named session, created when missing, with the `session` option of `cx.layout:new_tab` and `cx.layout:tab`; `focus = true` on a pane in a `cx.layout:tab` spec focuses it
 - `cx.agents:list()` and `tern inspect --json` name the session of each open agent chat as `acp_session`, so a plugin or script can reopen the same conversation
+- Window plugins can follow what you type in an agent chat with `draft_changed` and mark text in it; the Draft Tokens example in the SDK marks slash commands and skills
 - Plugin panes can update visible rows while you scroll instead of waiting for you to stop
 - `cx:pick` and `cx:prompt` can open like the command palette (`placement = "window"`)
 - Programs can draw an icon over the first character of an editor decoration or Markdown mark (`leadingIcon`), and plugins can draw a crossed bell with the `bell-off` icon

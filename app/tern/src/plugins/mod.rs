@@ -561,6 +561,19 @@ pub enum Event {
 		/// The state now.
 		state: AttentionState,
 	},
+	/// The draft in a pane's chat composer changed (`draft_changed`).
+	DraftChanged {
+		/// The pane.
+		pane:    u64,
+		/// The name its program says hello with (`omp`, an ACP agent's id).
+		app:     Option<String>,
+		/// The id of the surface holding the composer.
+		surface: String,
+		/// The composer's field in it.
+		node:    String,
+		/// The draft now.
+		text:    String,
+	},
 	/// What a git review shows changed (`review_changed`).
 	ReviewChanged {
 		/// The review's pane.
@@ -662,6 +675,7 @@ impl Event {
 			Self::AgentFinished { .. } => "agent_finished",
 			Self::AgentState { .. } => "agent_state",
 			Self::StatusChanged { .. } => "status_changed",
+			Self::DraftChanged { .. } => "draft_changed",
 			Self::ReviewChanged { .. } => "review_changed",
 			Self::GitChanged { .. } => "git_changed",
 			Self::SettingsChanged => "settings_changed",

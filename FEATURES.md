@@ -255,7 +255,7 @@ Book: [`docs/src/concepts/`](docs/src/concepts/architecture.md), [`docs/src/guid
 - **Two halves.** A host half runs where the panes run (the daemon, on a remote host too); a window half runs on each window's UI thread ([`docs/src/concepts/architecture.md`](docs/src/concepts/architecture.md)).
 - **What plugins add**: block types, command lenses, commands and key binds, open and link routing, chrome and styling, themes, syntaxes, file icon themes, layouts and workspaces, Carly tools, editor hovers and host hooks ([`docs/src/guides/`](docs/src/guides/commands.md)).
 - **Install from GitHub.** `tern plugin install github.com/OWNER/REPO/PATH`; `tern plugin types DIR` writes `tern.d.luau` for luau-lsp.
-- **Examples** in [`sdk/plugins/examples`](sdk/plugins/examples): Terraform plans, a review queue, a JSON explorer, long-running commands, directory variables, project workspaces ([`docs/src/examples/`](docs/src/examples/index.md)).
+- **Examples** in [`sdk/plugins/examples`](sdk/plugins/examples): Terraform plans, a review queue, a JSON explorer, long-running commands, directory variables, project workspaces, command and skill marks in chat drafts ([`docs/src/examples/`](docs/src/examples/index.md)).
 - **SDKs** that speak the Surface Protocol and agree byte for byte on the wire ([`docs/src/protocol/sdks.md`](docs/src/protocol/sdks.md)):
 
 | Language | Package | Source |

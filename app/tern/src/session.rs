@@ -589,6 +589,10 @@ pub struct PluginState {
 	/// What happened since the window's plugins last heard, oldest first
 	/// ([`crate::plugins::poll`] drains it after the render).
 	pub events:          Vec<crate::plugins::Event>,
+	/// While a plugin listens to `draft_changed`, which load of the plugins
+	/// does: another is told every draft as it stands
+	/// (`PaneSignals::hear_draft`).
+	pub drafts:          Option<u64>,
 	/// The focused pane the last [`crate::plugins::Event::Focus`] named.
 	focus:               Option<u64>,
 	/// The tabs zoomed as the last [`crate::plugins::Event::ZoomChanged`]s
@@ -880,6 +884,7 @@ impl Session {
 				cap_answers:             Vec::new(),
 				message_answers:         Vec::new(),
 				events:                  Vec::new(),
+				drafts:                  None,
 				focus:                   None,
 				zoomed:                  Vec::new(),
 				version:                 0,

@@ -1107,7 +1107,8 @@ export type SelectionSource = {
 	more: number?,
 }
 
---- Which text a range's byte offsets count: an `md` node's Markdown source, or the text a node draws.
+--- Which text a range's byte offsets count: an `md` node's Markdown source (or the text an `editor` or `input`
+--- holds), or the text a node draws.
 export type RangeOf = "source" | "drawn"
 
 --- Bytes `from` (0-based) to `to` (exclusive) of node `node`'s text: `text:sub(from + 1, to)`.
@@ -2418,6 +2419,20 @@ export type StatusChangedEvent = {
 	outcome: ("done" | "error")?,
 }
 
+--- Window only: `draft_changed` payload: the text in a chat's composer (omp's, a `tern acp` chat's) changed, or
+--- this plugin loaded over a draft. It never changes the draft; mark it with `cx.session:annotate`.
+export type DraftChangedEvent = {
+	--- The chat's pane id.
+	pane: number,
+	--- The name the chat's program gives itself: `omp`, or a `tern acp` chat's agent id (`claude-code`).
+	app: string?,
+	--- The surface and the composer's field in it, as `NoteSpec.surface` and `NoteRange.node` take them.
+	surface: string,
+	node: string,
+	--- The whole draft now, `""` once sent or cleared; a `"source"` range counts its bytes.
+	text: string,
+}
+
 --- Window only: `review_changed` payload: a review of a local repository opened, or shows another source, side or
 --- file, or other files marked reviewed. `cx.git:review(ev.pane)` reads what it shows now.
 export type ReviewChangedEvent = {
@@ -3594,7 +3609,7 @@ declare tern: {
 	--- `pane_alert_changed` (PaneAlertChangedEvent),
 	--- `tab_created`, `tab_closed` (TabEvent), `command_started`, `command_finished`, `cwd`,
 	--- `title`, `agent_finished`, `agent_state` (AgentStateEvent), `status_changed` (StatusChangedEvent),
-	--- `review_changed` (ReviewChangedEvent), `git_changed` (GitChangedEvent),
+	--- `draft_changed` (DraftChangedEvent), `review_changed` (ReviewChangedEvent), `git_changed` (GitChangedEvent),
 	--- `settings_changed` (SettingsChangedEvent),
 	--- `float_moved` (FloatMovedEvent), `split_resized` (SplitResizedEvent), `zoom_changed` (ZoomChangedEvent), `session_ended` (SessionEndedEvent), `budget`
 	--- (BudgetEvent), `canvas_action(ev: CanvasAction, cx) -> boolean?` (truthy consumes the owner's click),
@@ -3628,6 +3643,7 @@ declare tern: {
 		& ((name: "agent_finished", fn: (ev: AgentFinishedEvent, cx: WindowCx) -> ()) -> ())
 		& ((name: "agent_state", fn: (ev: AgentStateEvent, cx: WindowCx) -> ()) -> ())
 		& ((name: "status_changed", fn: (ev: StatusChangedEvent, cx: WindowCx) -> ()) -> ())
+		& ((name: "draft_changed", fn: (ev: DraftChangedEvent, cx: WindowCx) -> ()) -> ())
 		& ((name: "review_changed", fn: (ev: ReviewChangedEvent, cx: WindowCx) -> ()) -> ())
 		& ((name: "git_changed", fn: (ev: GitChangedEvent, cx: WindowCx) -> ()) -> ())
 		& ((name: "settings_changed", fn: (ev: SettingsChangedEvent, cx: WindowCx) -> ()) -> ())

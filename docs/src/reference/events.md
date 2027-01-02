@@ -312,6 +312,7 @@ ends that happened meanwhile (at most 64 per plugin). The payload:
 | `title` | `(ev, cx)` | `{pane: number, title: string}` |
 | `agent_state` | `(ev, cx)` | `{pane: number, old: string?, new: string}` |
 | `status_changed` | `(ev, cx)` | `{pane: number, state: string, outcome: string?}` |
+| `draft_changed` | `(ev, cx)` | `{pane: number, app: string?, surface: string, node: string, text: string}` |
 | `review_changed` | `(ev, cx)` | `{pane: number}` |
 | `git_changed` | `(ev, cx)` | `{repo: string}` |
 | `settings_changed` | `(ev, cx)` | `{}` |
@@ -475,6 +476,42 @@ A program that exits, or whose pane goes to sleep, while `working` or
 host, a pane fires once if its status is not the one the window last had
 (`idle` for a pane new to it). While a host is disconnected its panes keep the
 status last heard, which may be out of date.
+
+### `draft_changed`
+
+The text in a chat's composer changed: typed, pasted, recalled, completed,
+sent or cleared, in omp, a `tern acp` chat or any program whose dock has a
+prompt composer ([Documents](../protocol/documents.md#chat-capabilities)).
+Moving the caret fires nothing. Keys typed between two polls of the window
+arrive as one event with the latest text. When a plugin loads or reloads,
+each chat that holds a draft fires once with it.
+
+```lua
+tern.on("draft_changed", function(ev, cx)
+	local from, to = ev.text:find("^/%a[%w_:-]*")
+	if not from then
+		cx.session:unannotate(ev.pane, "command")
+		return
+	end
+	cx.session:annotate(ev.pane, {
+		id = "command",
+		surface = ev.surface,
+		ranges = { { node = ev.node, from = from - 1, to = to, of = "source" } },
+	})
+end)
+```
+
+| Field | Meaning |
+| --- | --- |
+| `pane` | The chat's pane |
+| `app` | The name the chat's program gives itself: `omp`, or a `tern acp` chat's agent id (`claude-code`) |
+| `surface` | The id of the surface holding the composer |
+| `node` | The composer's field in it, for a [note](api-window.md#annotations)'s ranges |
+| `text` | The whole draft, `""` once it is sent or cleared |
+
+The handler sees the draft and cannot change it. Drafts hold whatever the
+user types, so keep them out of logs. [Draft
+Tokens](../examples/index.md#the-examples) marks commands and skills with it.
 
 ### `review_changed`
 
