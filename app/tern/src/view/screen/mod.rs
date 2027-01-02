@@ -2460,9 +2460,21 @@ mod tests {
 			let &[track] = tracks.as_slice() else {
 				panic!("expected one slider")
 			};
-			assert_eq!(ui.box_size(track).w, 112.0);
+			let size = ui.box_size(track);
+			assert!(size.w >= 112.0 && size.h >= 44.0, "slider target: {size:?}");
 			let row = ui.closest(track, ".mi-row").expect("row");
-			assert_eq!(ui.box_size(row).h, 32.0);
+			let label = *ui
+				.children(row)
+				.iter()
+				.find(|&&n| ui.node(n).is_text())
+				.expect("label");
+			let value = ui.query_all_in(row, ".sld-v").expect("value")[0];
+			let [row, label, track, value] = [row, label, track, value].map(|n| ui.rect_now(n).raw());
+			assert!(
+				label.right() <= track.x && (label.center().y - track.center().y).abs() <= 1.0,
+				"slider {track:?} must stay beside {label:?}"
+			);
+			assert!(track.right() <= value.x && value.right() <= row.right(), "{value:?} in {row:?}");
 			menus::close(&mut app);
 		}
 	}

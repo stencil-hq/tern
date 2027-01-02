@@ -4,6 +4,7 @@
 use serde_json::Value;
 use stencil_harness::{Session, Viewport};
 use stencil_i18n::{Locale, with_locale};
+use stencil_ui::{Document, NodeId};
 use tern::view::Tern;
 
 const PHONE: Viewport = Viewport { width: 393.0, height: 852.0, scale: 1.0 };
@@ -241,6 +242,70 @@ fn swatches(session: &mut Session<Tern>) -> Vec<(f32, f32)> {
 }
 
 #[test]
+fn a_phone_pane_menus_split_buttons_are_as_reachable_as_its_actions() {
+	let dir = tempfile::tempdir().expect("a directory");
+	let mut session = boot(&dir, PHONE);
+	// A shell's long press opens Terminal Actions instead of the pane menu.
+	run(&mut session, "screen open");
+	run(&mut session, "context pane");
+	run(&mut session, "wait 600");
+	assert_aligned(&mut session, 2); // Scale and Split.
+	let ui = &session.app().ui;
+	let split = ui
+		.query_all("body > .pop > .mi-row[aria-label=Split]")
+		.expect("Split")[0];
+	let action = ui.query_all("body > .pop > .mi").expect("menu actions")[0];
+	assert_eq!(
+		ui.node(split).style().computed.font_size(),
+		ui.node(action).style().computed.font_size(),
+		"Split uses the same type as the actions beside it"
+	);
+	let buttons = ui.query_all_in(split, ".tn-mi-btn").expect("buttons");
+	let &[right, down] = buttons.as_slice() else {
+		panic!("expected Split right and Split down");
+	};
+	let row = ui.rect_now(split).raw();
+	let mut left = row.x;
+	for button in [right, down] {
+		let r = ui.rect_now(button).raw();
+		assert!(r.w >= 44.0 && r.h >= 44.0 && r.h >= ui.rect_now(action).raw().h, "{r:?}");
+		assert!(
+			r.x >= left && r.right() <= row.right() && r.y >= row.y && r.bottom() <= row.bottom(),
+			"Split target {r:?} overlaps or leaves {row:?}"
+		);
+		for y in [r.y + 1.0, r.bottom() - 1.0] {
+			assert!(
+				ui.hit_test(r.center().x, y)
+					.is_some_and(|hit| ui.inclusive_ancestors(hit).any(|n| n == button)),
+				"Split target {r:?} does not take a press at {y}"
+			);
+		}
+		left = r.right();
+	}
+}
+
+/// A taller target is fine; moving the slider below its label is not.
+fn assert_inline_slider(ui: &Document, track: NodeId, min_width: f32) {
+	let row = ui.closest(track, ".mi-row").expect("row");
+	let label = *ui
+		.children(row)
+		.iter()
+		.find(|&&n| ui.node(n).is_text())
+		.expect("label");
+	let value = ui.query_all_in(row, ".sld-v").expect("value")[0];
+	let name = ui.text_content(label);
+	let [row, label, track, value] = [row, label, track, value].map(|n| ui.rect_now(n).raw());
+	assert!(
+		label.right() <= track.x && (label.center().y - track.center().y).abs() <= 1.0,
+		"{name}: {track:?} must stay beside {label:?}"
+	);
+	assert!(
+		track.w >= min_width && track.right() <= value.x && value.right() <= row.right(),
+		"{name}: {track:?} and {value:?} must fit in {row:?}"
+	);
+}
+
+#[test]
 fn a_phone_tabs_menu_keeps_its_controls_in_line_with_its_other_rows() {
 	let dir = tempfile::tempdir().expect("a directory");
 	let mut session = boot(&dir, PHONE);
@@ -268,25 +333,14 @@ fn a_phone_tabs_menu_keeps_its_controls_in_line_with_its_other_rows() {
 		{
 			let edge = ui.rect_now(row).raw();
 			let name = ui.text_content(row);
+			assert!(edge.h >= 44.0, "{name} is too short to tap: {edge:?}");
 			for part in ui
-				.query_all(".tn-tc-sw, .sld-track, .sld-v")
+				.query_all_in(row, ".tn-tc-sw, .sld-track, .sld-v")
 				.expect("selector")
 			{
-				if !std::iter::successors(ui.parent(part), |&n| ui.parent(n)).any(|n| n == row) {
-					continue;
+				if ui.has_class(part, "sld-track") {
+					assert_inline_slider(ui, part, if width <= 340.0 { 96.0 } else { 112.0 });
 				}
-				let slider = ui.has_class(part, "sld-track");
-				if slider {
-					let label = ui
-						.children(row)
-						.iter()
-						.copied()
-						.find(|&n| ui.node(n).is_text())
-						.expect("label");
-					let label = ui.rect_now(label).raw();
-					assert!(label.right() <= ui.rect_now(part).raw().x, "{name}: {label:?}");
-				}
-				assert!(!slider || edge.h < 40.0, "{name}'s slider left its label's line");
 				let part = ui.rect_now(part).raw();
 				assert!(
 					part.right() <= edge.right() && part.y >= edge.y && part.bottom() <= edge.bottom(),
@@ -381,10 +435,10 @@ fn screen_quality_keeps_both_labels_beside_full_tracks() {
 				};
 				assert_eq!(ui.rect_now(a).raw().x, ui.rect_now(b).raw().x);
 				for track in [a, b] {
-					let row = ui.closest(track, ".mi-row").expect("row");
-					let size = ui.box_size(track);
-					assert_eq!((size.w, size.h), (112.0, 20.0), "{width}, submenu: {submenu}");
-					assert!(ui.box_size(row).h <= 32.0, "{width}: {} wrapped", ui.text_content(row));
+					assert_inline_slider(ui, track, 112.0);
+					if viewport == PHONE {
+						assert!(ui.box_size(track).h >= 44.0, "{width}: slider too short to tap");
+					}
 				}
 				if submenu {
 					run(&mut session, "key Escape");

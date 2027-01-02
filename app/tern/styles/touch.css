@@ -107,27 +107,36 @@ html:is(.tn-phone, .tn-touch, .win-tablet) {
 		/* menus and popovers: iOS context menu rows. They keep the interface
 	   zoom (--tn-zoom) like the panes around them; only the phone shell,
 	   which draws at 1, resets it (below). */
+		/* Kit fits flat menus. Menus with submenus keep the same 8px
+		   viewport margins; each level paints in its own layer and can
+		   scroll independently without clipping the next one. */
+		body > .has-subs,
+		body > .has-subs .mi-subpop {
+			max-height: calc(100vh - 16px);
+			overflow-y: auto;
+		}
 		body > .pop {
-			.mi {
-				min-height: 44px;
-				gap: 12px;
+			.mi,
+			.mi-row:not(.bare) {
+				min-height: var(--tp-row);
+				gap: 6px 12px;
 				padding-inline: 16px;
 				font-size: var(--tp-text);
 				line-height: var(--tp-text-lh);
 				letter-spacing: -0.02em;
-				.ico {
-					width: 20px;
-					height: 20px;
-				}
 			}
-			/* a control row's icon and label keep the items' columns */
-			.mi-row:not(.bare) {
-				gap: 6px 12px;
-				padding-inline-start: 16px;
-				> .mi-lead .ico {
-					width: 20px;
-					height: 20px;
-				}
+			.mi .ico,
+			.mi-row:not(.bare) > .mi-lead > .ico,
+			.mi-row:not(.bare) .tn-mi-btn > .ico {
+				width: 20px;
+				height: 20px;
+			}
+			.mi-row:not(.bare) .tn-mi-btn {
+				width: var(--tp-ctl);
+				height: var(--tp-ctl);
+			}
+			.mi-row:not(.bare) .sld {
+				--sld-h: var(--tp-ctl);
 			}
 			.mi-detail {
 				font-size: 13px;

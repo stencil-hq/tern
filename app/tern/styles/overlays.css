@@ -1878,15 +1878,25 @@ html.tn-touch:not(.tn-phone) .tn-rename.tn-session-start-folder {
 			height: auto;
 			min-height: 32px;
 		}
-		/* The tab's limits leave room for the check and icon columns. In
-		   screen quality, close up the two gaps rather than shorten the tracks. */
-		@media (max-width: 340px) {
-			.tn-limit-slider {
-				--sld-w: 96px;
-			}
+		/* Keep a slider beside its label at full reach. Compact the caption
+		   and trailing inset first; paired quality sliders also share the
+		   widest value, so close up their two gaps. */
+		.mi-row:not(.bare):has(> .sub > .sld) {
+			padding-inline-end: 6px;
+		}
+		@media (max-width: 375px) {
 			.mi-row:not(.bare):has(> .sub > .sld.sc-quality-slider) {
 				padding-inline: 8px 0;
 				gap: 4px;
+			}
+		}
+		@media (max-width: 340px) {
+			.mi-row:not(.bare):has(> .sub > .sld) {
+				font-size: var(--tp-meta);
+			}
+			/* The tab's limits leave room for the check and icon columns. */
+			.tn-limit-slider {
+				--sld-w: 96px;
 			}
 		}
 		.tn-mi-btn {

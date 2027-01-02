@@ -1550,6 +1550,7 @@ pub fn tab_menu(app: &mut Tern, invoker: Option<NodeId>, tab: Option<u64>, x: f3
 	#[cfg(native)]
 	push_plugin_items(&mut items, app.plugins.tab_items(&app.session, id, &picked));
 	let menu = open(app, x, y, invoker, items);
+	app.ui.add_class(menu.root, "tn-tab-menu");
 	at_pointer(app, menu, invoker);
 	draft(app, menu, id);
 }

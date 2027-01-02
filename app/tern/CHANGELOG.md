@@ -13,6 +13,12 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Fixed
+
+#### iOS & Android
+
+- Split and other menu rows with buttons had smaller text and touch targets than the actions beside them
+
 ## 1.1.0
 
 ### Added

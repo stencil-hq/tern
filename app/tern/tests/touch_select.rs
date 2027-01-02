@@ -1977,6 +1977,48 @@ fn assert_finger_sized(session: &mut Session<Tern>, selectors: &[&str], when: &s
 }
 
 #[test]
+fn a_landscape_tab_menu_scrolls_to_close_without_clipping_its_submenus() {
+	let dir = tempfile::tempdir().unwrap();
+	let mut session = touch_layout(&dir, "size 932 430 3", false);
+	for line in
+		["tabs horizontal", "tab new", "ready", "confirm-close never", "context tab", "wait 400"]
+	{
+		run(&mut session, line);
+	}
+
+	// Drag from a visible action, not a slider that takes its own gestures.
+	let ui = &session.app().ui;
+	let at = ui
+		.query_all("body > .pop > .mi")
+		.unwrap()
+		.into_iter()
+		.rev()
+		.map(|row| ui.rect_now(row).raw())
+		.find(|r| r.bottom() <= ui.viewport.h)
+		.expect("a visible action")
+		.center();
+	run(&mut session, &format!("touch down 1 {} {}", at.x, at.y));
+	run(&mut session, &format!("touch move 1 {} 40 steps 8", at.x));
+	run(&mut session, &format!("touch up 1 {} 40", at.x));
+	run(&mut session, "wait 900");
+
+	let close = "body > .pop > .mi:last-child";
+	let ui = &session.app().ui;
+	let row = ui.rect_now(ui.query_all(close).unwrap()[0]).raw();
+	assert!(row.y >= 0.0 && row.bottom() <= ui.viewport.h, "Close tab off screen: {row:?}");
+	let triggers = ui.query_all("body > .pop > .mi.has-sub").unwrap();
+	for (i, name) in ["Move", "Session"].into_iter().enumerate() {
+		let at = session.app().ui.rect_now(triggers[i]).raw().center();
+		tap_at(&mut session, at.x, at.y);
+		assert_finger_sized(&mut session, &[".mi-subpop:not([hidden]) > .mi"], name);
+	}
+	assert_tappable(&mut session, ".mi-subpop .tn-tc-sw[data-tc=blue]");
+	assert_finger_sized(&mut session, &[close], "Close tab");
+	tap(&mut session, close);
+	assert_eq!(session.app().session.tabs.len(), 1);
+}
+
+#[test]
 fn the_file_bars_controls_are_finger_sized_on_a_narrow_phone() {
 	let dir = tempfile::tempdir().unwrap();
 	let fixtures = checkout::crate_dir().join("goldens/fixtures");
