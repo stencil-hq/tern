@@ -13,6 +13,12 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Fixed
+
+#### macOS
+
+- Dragging files from Files showed one extra item in the drag badge and could be rejected by Finder.
+
 ## 1.1.0
 
 ### Added
