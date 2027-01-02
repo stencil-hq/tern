@@ -3457,12 +3457,14 @@ declare tern: {
 
 	--- File access on this context's machine; relative paths resolve against the plugin dir.
 	fs: {
-		--- Reads raw bytes (no UTF-8 check). With max_bytes, requires a regular
+		--- Reads raw bytes off-thread (no UTF-8 check). With max_bytes, requires a regular
 		--- non-symlink file and rejects oversize input before allocating/reading it.
 		--- Raced growth is bounded too; nonregular targets never block on open.
-		--- Without max_bytes a FIFO or a stalled mount blocks until data comes, the window
-		--- half's UI thread included; no budget interrupts it.
-		read: (path: string, max_bytes: number?) -> string,
+		--- Without max_bytes the read of a FIFO settles only once its writer closes it.
+		read: (path: string, max_bytes: number?) -> Awaitable<string>,
+		--- Host only: `read` that returns the bytes and raises on failure, for handlers that must answer
+		--- at once (`spawn`, `reopen`, a block's `init`). Blocks the plugin's worker; no budget interrupts it.
+		read_sync: (path: string, max_bytes: number?) -> string,
 		--- Writes `text` off-thread, truncating any existing file. Wait for settlement before dependent I/O.
 		write: (path: string, text: string) -> Awaitable<nil>,
 		--- Entry names of a directory, sorted.

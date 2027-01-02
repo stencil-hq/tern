@@ -103,10 +103,11 @@ and names the tab when the spec has `name`.
 Malformed files are common while someone edits them, so `workspace.load`
 validates as it converts and raises messages that name the field:
 `tabs[1].panes[2].cwd: must be a string`. It raises with level `0`, which
-leaves out Lua's file and line prefix, and the window half catches the
-error with `pcall` and shows it in a toast. Nothing is built until the
-whole file has converted, so a mistake in the third tab doesn't leave two
-tabs behind.
+leaves out Lua's file and line prefix, catches the error with `pcall` and
+passes it to its callback, and the window half shows it in a toast. The
+file is read off the window's thread, so a slow disk delays the tabs, not
+the window. Nothing is built until the whole file has converted, so a
+mistake in the third tab doesn't leave two tabs behind.
 
 ### Finding the root
 

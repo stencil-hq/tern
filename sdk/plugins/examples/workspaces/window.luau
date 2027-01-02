@@ -90,26 +90,27 @@ local function build(cx: WindowCx, w: workspace.Workspace)
 	end
 end
 
--- Reads the workspace at `root`, toasting the problem when it doesn't load.
-local function read(cx: WindowCx, root: string): workspace.Workspace?
-	local ok, result = pcall(workspace.load, root)
-	if not ok then
-		cx:toast("error", "Workspace not opened", tostring(result))
-		return nil
+-- Reads the workspace at `root` and hands it to `use` with a fresh `cx`,
+-- toasting the problem when it doesn't load. Does nothing but toast when the
+-- workspace is open, also when it opened during the read.
+local function read(cx: WindowCx, root: string, use: (WindowCx, workspace.Workspace) -> ())
+	local function already(now: WindowCx): boolean
+		local current = opened[root]
+		if current then
+			now:toast("info", current.name .. " is already open", tilde(root))
+		end
+		return current ~= nil
 	end
-	return result
-end
-
-local function open_at(cx: WindowCx, root: string)
-	local current = opened[root]
-	if current then
-		cx:toast("info", current.name .. " is already open", tilde(root))
+	if already(cx) then
 		return
 	end
-	local w = read(cx, root)
-	if w then
-		build(cx, w)
-	end
+	workspace.load(root, function(now, w, problem)
+		if w == nil then
+			now:toast("error", "Workspace not opened", problem)
+		elseif not already(now) then
+			use(now, w)
+		end
+	end)
 end
 
 tern.command({
@@ -123,7 +124,7 @@ tern.command({
 			cx:toast("error", "No workspace here", "No .tern/workspace.json above " .. tilde(cwd or "this pane"))
 			return
 		end
-		open_at(cx, root)
+		read(cx, root, build)
 	end,
 })
 
@@ -160,26 +161,24 @@ tern.on("window_start", function(cx: WindowCx)
 	end
 	local root = workspace.resolve("/", target)
 	root = string.gsub(root, "/%.tern/workspace%.json$", "")
-	local w = read(cx, root)
-	if w == nil then
-		return
-	end
-	local names: { [string]: boolean } = {}
-	for _, name in w.names do
-		names[name] = true
-	end
-	local restored: Opened = { name = w.name, root = root, tabs = {} }
-	for _, tab in cx.session:tabs() do
-		if tab.name and names[tab.name] and tab.cwd and inside(tab.cwd, root) then
-			restored.tabs[tab.id] = true
+	read(cx, root, function(now, w)
+		local names: { [string]: boolean } = {}
+		for _, name in w.names do
+			names[name] = true
 		end
-	end
-	if next(restored.tabs) then
-		opened[root] = restored
-		tern.chrome.refresh()
-	else
-		build(cx, w)
-	end
+		local restored: Opened = { name = w.name, root = root, tabs = {} }
+		for _, tab in now.session:tabs() do
+			if tab.name and names[tab.name] and tab.cwd and inside(tab.cwd, root) then
+				restored.tabs[tab.id] = true
+			end
+		end
+		if next(restored.tabs) then
+			opened[root] = restored
+			tern.chrome.refresh()
+		else
+			build(now, w)
+		end
+	end)
 end)
 
 tern.on("tab_closed", function(ev: TabEvent, _cx: WindowCx)

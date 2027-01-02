@@ -157,8 +157,9 @@ The daemon waits for the filter, so it is synchronous and short:
   starts with the spec as it was, and the log says `plugin spawn filter took
   over 50 ms; skipped`.
 - **No waiting on processes or requests.** `tern.process.run` and
-  `tern.fetch` call back later, after the pane has started. Use `tern.fs`,
-  `tern.kv` and string work, and cache anything slow in advance.
+  `tern.fetch` call back later, after the pane has started, as `tern.fs.read`
+  does. Use `tern.fs.read_sync`, `tern.kv` and string work, and cache
+  anything slow in advance.
 - **Failures.** A handler that raises, or returns something other than a
   table or `nil`, leaves the spec as it was and is toasted to every window,
   since no pane exists yet to aim at.

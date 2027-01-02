@@ -40,7 +40,7 @@ Lua time leaves out native calls (Tern's API, `tern.fs`, `tern.kv`, starting
 a process, compiling a module, long builtins) and waits for the CPU. Budgets
 are checked at Luau's interrupt (function calls, returns and loop
 iterations): a native call finishes before the check, and one that never
-returns (an unbounded `tern.fs.read` of a FIFO) hangs its thread. See
+returns (an unbounded `tern.fs.read_sync` of a FIFO) hangs its thread. See
 [Runtime, Budgets, and JIT](../concepts/runtime.md#budgets).
 
 ## Host workers

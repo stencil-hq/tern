@@ -27,19 +27,24 @@ Most `tern.fs` calls, and `tern.kv` in the host half, are synchronous: the call 
 when the disk does. (The window half's `tern.kv` [doesn't wait for a slow
 disk](#storage-ternkv).) That time is native, so it doesn't count against the calling handler's Lua
 budget, only against its wall limit of ten budgets; in the window half it is
-still the UI thread's, and the window draws nothing meanwhile. Reading a
-small config file is fine; walking a tree, reading a large file or touching
-a network file system belongs in a process, or in the host half. Never block
-the UI thread: `tern.fs.read` without `max_bytes` on a FIFO, or on a file
-whose mount stopped answering, waits until data comes, and no budget can
-interrupt it, so the window hangs; pass `max_bytes` for anything that may
-not be a regular file.
+still the UI thread's, and the window draws nothing meanwhile. Walking a tree
+or touching a network file system belongs in a process, or in the host half:
+no budget can interrupt `list`, `exists` or `mkdir` on a mount that stopped
+answering, so the window hangs.
+
+`tern.fs.read`, `write` and `remove` return at once and do their work on
+another thread. A host handler that must answer before it returns (a `spawn`
+or `reopen` filter, a block's `init`) uses `tern.fs.read_sync`, which blocks
+the plugin's worker; the window half doesn't have it. Pass `max_bytes` to
+either read for anything that may not be a regular file: without it, a FIFO
+is read until its writer closes it.
 
 ## Files: `tern.fs`
 
 | Function | Does |
 | --- | --- |
-| `tern.fs.read(path) -> string` | The file's bytes as a Lua string. |
+| `tern.fs.read(path, max_bytes?) -> Awaitable<string>` | Reads the file's bytes off-thread, as a Lua string. |
+| `tern.fs.read_sync(path, max_bytes?) -> string` | Host half only: the same, blocking the plugin's worker. |
 | `tern.fs.write(path, text) -> Awaitable<nil>` | Writes `text` off-thread, replacing the file (not atomically). |
 | `tern.fs.list(path) -> {string}` | Entry names of a directory, sorted. |
 | `tern.fs.exists(path) -> boolean` | Whether the path exists. Never raises. |
@@ -48,12 +53,12 @@ not be a regular file.
 
 Relative paths resolve against the plugin's directory (`tern.plugin.dir`), so
 `tern.fs.read("templates/row.txt")` reads a file shipped with the plugin.
-Absolute paths go anywhere the user can. Failures raise with the verb and
-path: `tern.fs.read /etc/nope: No such file or directory (os error 2)`.
-Wrap synchronous calls that may fail in `pcall`. For `tern.fs.write` and
-`tern.fs.remove`, handle the error in `:next(function(_, err, cx) … end)`, and
-do any work that depends on them there. In Carly's Lua, use `await`, as in
-`await(tern.fs.write(path, text))`.
+Absolute paths go anywhere the user can. Errors name the verb and path:
+`tern.fs.read /etc/nope: No such file or directory (os error 2)`.
+Synchronous calls raise them; wrap one that may fail in `pcall`. For
+`tern.fs.read`, `write` and `remove`, take the result or the error in
+`:next(function(result, err, cx) … end)`, and do any work that depends on
+them there. In Carly's Lua, use `await`, as in `await(tern.fs.read(path))`.
 
 Don't write into the plugin directory. Tern watches it and reloads the
 plugin on every change there, and `tern plugin install --force` replaces it.

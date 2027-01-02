@@ -1034,10 +1034,10 @@ fn fetch_results_surface_through_ready() {
 	assert_eq!(summary, "404|gone|a, b|nil|false|0|true|true|0|false|true");
 }
 
-fn remove_result(vm: &Vm, path: &str) -> Result<Value, String> {
+fn fs_result(vm: &Vm, operation: &str, args: impl mlua::IntoLuaMulti) -> Result<Value, String> {
 	let fs: Table = vm.api().get("fs").unwrap();
-	let remove: Function = fs.get("remove").unwrap();
-	let value: AnyUserData = remove.call(path).unwrap();
+	let function: Function = fs.get(operation).unwrap();
+	let value: AnyUserData = function.call(args).unwrap();
 	let id = value.borrow::<Awaitable>().unwrap().id;
 	let deadline = Instant::now() + Duration::from_secs(5);
 	loop {
@@ -1045,25 +1045,21 @@ fn remove_result(vm: &Vm, path: &str) -> Result<Value, String> {
 		if let Some(result) = vm.outcome(id) {
 			return result;
 		}
-		assert!(Instant::now() < deadline, "file removal never settled");
+		assert!(Instant::now() < deadline, "fs.{operation} never settled");
 		thread::sleep(Duration::from_millis(5));
 	}
 }
 
+fn read_result(vm: &Vm, args: impl mlua::IntoLuaMulti) -> Result<String, String> {
+	fs_result(vm, "read", args).map(|value| value.to_string().unwrap())
+}
+
+fn remove_result(vm: &Vm, path: &str) -> Result<Value, String> {
+	fs_result(vm, "remove", path)
+}
+
 fn write_result(vm: &Vm, path: &str, bytes: &str) -> Result<(), String> {
-	let fs: Table = vm.api().get("fs").unwrap();
-	let write: Function = fs.get("write").unwrap();
-	let value: AnyUserData = write.call((path, bytes)).unwrap();
-	let id = value.borrow::<Awaitable>().unwrap().id;
-	let deadline = Instant::now() + Duration::from_secs(5);
-	loop {
-		let _ = vm.ready();
-		if let Some(result) = vm.outcome(id) {
-			return result.map(|value| assert!(value.is_nil()));
-		}
-		assert!(Instant::now() < deadline, "file write never settled");
-		thread::sleep(Duration::from_millis(5));
-	}
+	fs_result(vm, "write", (path, bytes)).map(|value| assert!(value.is_nil()))
 }
 
 #[test]
@@ -1085,14 +1081,19 @@ fn kv_and_fs() {
 	write_result(&f.vm, "out/deep/a.txt", "longer contents").unwrap();
 	write_result(&f.vm, "out/deep/a.txt", "hello").unwrap();
 	assert!(write_result(&f.vm, "out/missing/a.txt", "bad").is_err());
+	assert_eq!(read_result(&f.vm, "out/deep/a.txt").unwrap(), "hello");
+	assert_eq!(read_result(&f.vm, ("out/deep/a.txt", 5)).unwrap(), "hello");
+	assert!(read_result(&f.vm, ("out/deep/a.txt", 4)).is_err());
+	let missing = read_result(&f.vm, "nope.txt").unwrap_err();
+	assert!(missing.starts_with("tern.fs.read ") && missing.contains("nope.txt"), "{missing}");
 	run(
 		&f,
 		r#"
-		assert(tern.fs.read("out/deep/a.txt") == "hello")
+		assert(tern.fs.read_sync("out/deep/a.txt") == "hello")
 		assert(tern.fs.exists("out/deep/a.txt"))
 		assert(tern.fs.list("out")[1] == "deep")
 		assert(tern.json.encode(tern.fs.list("out/deep")) == '["a.txt"]')
-		assert(not pcall(tern.fs.read, "nope.txt"))
+		assert(not pcall(tern.fs.read_sync, "nope.txt"))
 		"#,
 	)
 	.unwrap();
@@ -1109,21 +1110,23 @@ fn carly_profile_captures_prints_and_executes_external_source() {
 	let f = fixture_profile(&[("snippet.luau", "return 42")], Profile::Carly);
 	let outside = f.tmp.path().join("outside.luau");
 	fs::write(&outside, "return 9").unwrap();
-	let path = serde_json::to_string(&outside.to_string_lossy()).unwrap();
-	let code = format!(
-		r#"
+	f.vm
+		.lua()
+		.globals()
+		.set("external", read_result(&f.vm, outside.to_string_lossy().into_owned()).unwrap())
+		.unwrap();
+	let code = r#"
 		assert(type(loadstring) == "function")
 		assert(tern.command == nil and tern.bind == nil and tern.override == nil)
 		assert(tern.route == nil and tern.chrome == nil and tern.css == nil and tern.on == nil)
 		print("hello", 42, true, nil)
 		assert(require("snippet") == 42)
-		assert(loadstring(tern.fs.read({path}))() == 9)
+		assert(loadstring(external)() == 9)
 		persistent = (persistent or 0) + 1
 		return persistent
-	"#
-	);
+	"#;
 	let slice = || Slice { soft: BUDGET, hard: BUDGET };
-	let thread = f.vm.load("lua#1", &code).unwrap();
+	let thread = f.vm.load("lua#1", code).unwrap();
 	let resumed = f.vm.resume(&thread, MultiValue::new(), slice());
 	assert!(matches!(&resumed, Step::Done(_)), "{resumed:?}");
 	assert_eq!(f.vm.take_prints(), "hello\t42\ttrue\tnil\n");

@@ -1153,12 +1153,19 @@ fn help(topic: Option<&str>) -> String {
 				let mut out = docs.join("\n");
 				out.push('\n');
 				out.push_str(line);
-				while lines
-					.peek()
-					.is_some_and(|line| line.starts_with("\t\t") || *line == "\t},")
+				// A nested member starts at its first doc line.
+				let (mut host, mut documented) = (false, false);
+				while let Some(line) = lines.next_if(|line| line.starts_with("\t\t") || *line == "\t},")
 				{
-					out.push('\n');
-					out.push_str(lines.next().expect("peeked line"));
+					let doc = line.starts_with("\t\t---");
+					if line == "\t}," || doc && !documented {
+						host = line.contains("Host only");
+					}
+					documented = doc;
+					if !host {
+						out.push('\n');
+						out.push_str(line);
+					}
 				}
 				return out;
 			}
@@ -1506,6 +1513,8 @@ mod tests {
 		assert!(!help(Some("cx.session")).contains("function split"));
 		assert!(help(Some("tern.fs")).contains("read:"));
 		assert!(!help(Some("tern.fs")).contains("Host only"));
+		assert!(!help(Some("tern.fs")).contains("read_sync"));
+		assert!(help(Some("tern.fs")).contains("remove:"));
 		assert!(help(Some("tern.route")).contains("not installed"));
 		assert!(help(Some("tern.secrets")).contains("not installed"));
 		assert!(!help(None).contains("tern.secrets"));

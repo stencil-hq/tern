@@ -84,7 +84,8 @@ end
 -- can't be read (gone since `exists`, a directory, no permission) or is too
 -- large.
 local function load(path: string): Parsed?
-	local ok, text = pcall(tern.fs.read, path, MAX_BYTES)
+	-- Synchronous: a `spawn` filter answers before the shell starts.
+	local ok, text = pcall(tern.fs.read_sync, path, MAX_BYTES)
 	if not ok then
 		return nil
 	end

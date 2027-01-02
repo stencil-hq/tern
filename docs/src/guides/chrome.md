@@ -655,19 +655,28 @@ end)
 
 ### A segment from the focused directory
 
-The segment depends only on `pane.cwd`, which is part of the input, so the
-cache is exactly right: the file is read once per directory.
+A formatter can't wait for the disk, so the first one to see a directory
+starts the read and shows nothing. `refresh` redraws the segment once the
+file arrives; each directory is read once.
 
 ```lua
-local function first_word(path: string): string?
-	if not tern.fs.exists(path) then
-		return nil
+-- By directory; "" while its file is being read or when it has none.
+local versions: { [string]: string } = {}
+
+local function node_version(cwd: string): string
+	local known = versions[cwd]
+	if known then
+		return known
 	end
-	local ok, text = pcall(tern.fs.read, path)
-	if not ok then
-		return nil
-	end
-	return string.match(text, "^%s*(%S+)")
+	versions[cwd] = ""
+	tern.fs.read(cwd .. "/.nvmrc", 1024):next(function(text)
+		local version = if text then string.match(text, "^%s*(%S+)") else nil
+		if version then
+			versions[cwd] = version
+			tern.chrome.refresh()
+		end
+	end)
+	return ""
 end
 
 tern.chrome.status(function(pane)
@@ -675,8 +684,8 @@ tern.chrome.status(function(pane)
 	if cwd == nil or cwd == "" then
 		return nil
 	end
-	local version = first_word(cwd .. "/.nvmrc")
-	if version == nil then
+	local version = node_version(cwd)
+	if version == "" then
 		return nil
 	end
 	return { { text = "node " .. version, tone = "muted" } }

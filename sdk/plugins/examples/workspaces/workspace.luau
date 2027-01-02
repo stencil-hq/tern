@@ -147,14 +147,9 @@ node = function(entry: any, cwd: string, where: string): TabSpec
 	return { cwd = here, launch = { command = command, block = block, args = args } }
 end
 
--- The workspace at `root`; raises a readable message when the file is
--- missing or malformed.
-function workspace.load(root: string): Workspace
-	local path = root .. "/" .. FILE
-	local ok, text = pcall(tern.fs.read, path)
-	if not ok then
-		fail(path, "can't be read")
-	end
+-- The workspace `text`, the file at `path`, describes for `root`; raises a
+-- readable message when it is malformed.
+local function parse(root: string, path: string, text: string): Workspace
 	local decoded, data = pcall(tern.json.decode, text)
 	if not decoded then
 		fail(path, "isn't valid JSON (" .. tostring(data) .. ")")
@@ -188,6 +183,28 @@ function workspace.load(root: string): Workspace
 		table.insert(tabs, spec)
 	end
 	return { name = name, root = root, tabs = tabs, names = names }
+end
+
+-- Reads the workspace at `root` without blocking the window, then calls
+-- `done` with it, or with a readable message when the file is missing or
+-- malformed.
+function workspace.load(root: string, done: (cx: WindowCx, found: Workspace?, problem: string?) -> ())
+	local path = root .. "/" .. FILE
+	tern.fs.read(path):next(function(text, _, cx)
+		if cx == nil then
+			return
+		end
+		if text == nil then
+			done(cx, nil, path .. ": can't be read")
+			return
+		end
+		local ok, result = pcall(parse, root, path, text)
+		if ok then
+			done(cx, result)
+		else
+			done(cx, nil, tostring(result))
+		end
+	end)
 end
 
 return workspace
