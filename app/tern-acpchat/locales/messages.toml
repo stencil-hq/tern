@@ -10618,6 +10618,9 @@ vi = "Suy nghĩ: {effort} · nhấp để chuyển vòng  Shift+Tab"
 zh-Hans = "思考强度：{effort} · 点击循环切换  Shift+Tab"
 zh-Hant = "思考強度：{effort} · 點選迴圈切換  Shift+Tab"
 
+[view_dock.skips_permissions]
+en = "Skips permissions"
+
 [view_dock.mode_title]
 en = "Mode: {mode} · click to switch"
 ar = "الوضع: {mode} · انقر للتبديل"

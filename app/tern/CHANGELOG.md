@@ -13,6 +13,12 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Fixed
+
+#### omp & agent chats
+
+- An Antigravity chat started with `--dangerously-skip-permissions` showed Default, as if it asked for approval: it now says Skips permissions
+
 ## 1.1.0
 
 ### Added

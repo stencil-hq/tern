@@ -1,5 +1,7 @@
 //! Rendering the whole view: the transcript, the dock and the overlays.
 
+use std::borrow::Cow;
+
 use stencil_acp::{acp, ext::legacy};
 use tern_sdk::{View, ui};
 
@@ -41,6 +43,31 @@ impl App {
 	pub(super) fn active_effort(&self) -> Option<&acp::SessionConfigSelectOption> {
 		select_of(&self.transcript.session.config, &acp::SessionConfigOptionCategory::ThoughtLevel)
 			.and_then(|(_, s)| current(s))
+	}
+
+	/// The name of the session's mode, when it has a choice of them. Started
+	/// with `--dangerously-skip-permissions`, Antigravity skips its approvals in
+	/// all of them but still reports the one picked: the chat says what happens.
+	/// Only Plan stays what it is.
+	pub(super) fn shown_mode(&self) -> Option<Cow<'_, str>> {
+		let (id, name) = match &self.session.modes {
+			Some(modes) if modes.available_modes.len() > 1 => {
+				let current = self.transcript.session.mode.as_deref()?;
+				let mode = modes.available_modes.iter().find(|m| *m.id.0 == *current)?;
+				(&*mode.id.0, mode.name.as_str())
+			},
+			_ => {
+				let config = &self.transcript.session.config;
+				let (_, modes) = select_of(config, &acp::SessionConfigOptionCategory::Mode)
+					.filter(|(_, modes)| choices(modes).len() > 1)?;
+				(&*modes.current_value.0, current_name(modes)?)
+			},
+		};
+		let unasked = |arg: &String| arg == "--dangerously-skip-permissions";
+		if id != "plan" && self.agy() && self.launch.forward.args.iter().any(unasked) {
+			return Some(stencil_i18n::tr!("view_dock.skips_permissions"));
+		}
+		Some(name.into())
 	}
 
 	/// Uploads what the open subagent looked at. The loop comes back for the
@@ -113,27 +140,9 @@ impl App {
 				.age
 				.get_or_insert_with(|| i64::try_from(turn.started.elapsed().as_millis()).unwrap_or(0))
 		});
-		let config = &self.transcript.session.config;
 		let model = self.active_model().unwrap_or(&self.launch.agent.name);
 		let effort = self.active_effort();
-		let mode = match self
-			.session
-			.modes
-			.as_ref()
-			.filter(|m| m.available_modes.len() > 1)
-		{
-			Some(modes) => {
-				let current = self.transcript.session.mode.as_deref();
-				modes
-					.available_modes
-					.iter()
-					.find(|m| Some(&*m.id.0) == current)
-					.map(|m| m.name.as_str())
-			},
-			None => select_of(config, &acp::SessionConfigOptionCategory::Mode)
-				.filter(|(_, s)| choices(s).len() > 1)
-				.and_then(|(_, s)| current_name(s)),
-		};
+		let mode = self.shown_mode();
 		let label = self.transcript.working().map_or_else(
 			|| {
 				if self.prompts.turn.as_ref().is_some_and(|turn| turn.stopping) {
@@ -142,7 +151,7 @@ impl App {
 					stencil_i18n::tr!("app_render.working")
 				}
 			},
-			std::borrow::Cow::Borrowed,
+			Cow::Borrowed,
 		);
 		let usage = self.transcript.session.usage.as_ref();
 		let readonly =
@@ -175,7 +184,7 @@ impl App {
 				now,
 				model,
 				effort,
-				mode,
+				mode: mode.as_deref(),
 				context: usage.map(|u| (u.used, u.size)),
 				cost: self.transcript.session.cost.as_ref(),
 				ghost: &ghost,

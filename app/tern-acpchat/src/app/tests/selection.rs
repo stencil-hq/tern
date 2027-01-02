@@ -402,6 +402,29 @@ fn a_launch_model_antigravity_lacks_leaves_the_saved_choice() {
 	assert_eq!(set(&again, 2), (json!("s1"), json!("xhigh")));
 }
 
+/// Antigravity reports the mode that asks even when nothing will.
+#[test]
+fn a_chat_that_asks_for_nothing_says_so_in_place_of_its_mode() {
+	let state = tempfile::tempdir().unwrap();
+	for (mode, asks, unasked) in [
+		("default", "Default", "Skips permissions"),
+		("auto", "Auto", "Skips permissions"),
+		("plan", "Plan", "Plan"),
+	] {
+		let mut opened = neon("high");
+		let options = opened["configOptions"].as_array_mut().expect("options");
+		options.push(json!({"id": "mode", "name": "Mode", "category": "mode", "type": "select",
+			"currentValue": mode, "options": [
+				{"value": "default", "name": "Default"}, {"value": "auto", "name": "Auto"},
+				{"value": "plan", "name": "Plan"}]}));
+		let mut chat = chat_in(state.path(), true);
+		reopen(&mut chat, "s1", opened);
+		assert_eq!(chat.app.shown_mode().as_deref(), Some(asks));
+		chat.app.launch.forward.args = vec!["--dangerously-skip-permissions".to_owned()];
+		assert_eq!(chat.app.shown_mode().as_deref(), Some(unasked));
+	}
+}
+
 #[test]
 fn a_chat_with_no_saved_level_reopens_on_the_configured_one() {
 	let state = tempfile::tempdir().unwrap();
