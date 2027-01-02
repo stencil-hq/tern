@@ -332,6 +332,12 @@
 	:scope.sf-main[data-app='hermes'] > [data-role^='omp.assistant'] > .sf-md::after {
 		content: 'hermes';
 	}
+	:scope.sf-main[data-app='agy'] > [data-role^='omp.assistant'] > .sf-md::after {
+		content: 'agy';
+	}
+	:scope.sf-main[data-app='vibe'] > [data-role^='omp.assistant'] > .sf-md::after {
+		content: 'vibe';
+	}
 	:scope.sf-main > [data-role='omp.assistant.rewound'] > .sf-md::before {
 		color: var(--t3);
 		background: var(--fill-3);

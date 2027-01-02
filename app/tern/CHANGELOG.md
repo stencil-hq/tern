@@ -13,6 +13,12 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Fixed
+
+#### omp & agent chats
+
+- In the Spine chat style, Antigravity and Mistral Vibe signed their answers as "agent"
+
 ## 1.1.0
 
 ### Added

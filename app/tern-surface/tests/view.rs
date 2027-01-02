@@ -16363,6 +16363,31 @@ fn code_heads_are_icons_in_reader_and_spine_and_words_in_console() {
 	}
 }
 
+/// The name over an answer is the chat style's, by the id of the program.
+#[test]
+fn spine_signs_answers_with_the_agents_name() {
+	for (app, name) in [("agy", "agy"), ("vibe", "vibe"), ("frobnicate", "agent")] {
+		let mut pane = Pane::new();
+		pane.chat = Chat::Spine;
+		pane
+			.screen
+			.feed(&apc("q", &json!({"q": "hello", "v": [1], "app": app})));
+		pane.main(&[json!({"id": "a", "k": "col", "p": {"role": "omp.assistant"}, "c": [
+			{"id": "m", "k": "md", "p": {"text": "Done."}},
+		]})]);
+		pane.sync();
+		let ui = &pane.app.ui;
+		let signed = ui
+			.children(pane.el("m").expect("the answer"))
+			.iter()
+			.copied()
+			.find(|&n| ui.node(n).pseudo == Some(css::PseudoElement::After))
+			.and_then(|after| ui.children(after).first())
+			.map(|&text| ui.text_content(text));
+		assert_eq!(signed.as_deref(), Some(name));
+	}
+}
+
 #[test]
 fn a_run_streams_its_output_under_the_code_and_says_how_it_ended() {
 	let mut pane = Pane::new();
