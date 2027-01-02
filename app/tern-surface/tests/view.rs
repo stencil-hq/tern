@@ -7246,6 +7246,31 @@ fn a_caret_after_a_wrapping_composition_draws_at_its_end() {
 }
 
 #[test]
+fn composer_text_follows_local_typing_and_program_replacement() {
+	let mut pane = Pane::new();
+	let line = json!({"id": "ed", "k": "editor", "p": {"text": "café ", "cursor": 5}});
+	pane.frame(json!([composer_dock(&line), ["focus", "ed"]]));
+	pane.sync();
+	let read = |pane: &Pane| {
+		pane.view.with_composer_text(&pane.app.ui, |node, text| {
+			assert_eq!(node, "ed");
+			text.to_owned()
+		})
+	};
+	assert_eq!(read(&pane).as_deref(), Some("café "));
+	pane.view.sent(&mut pane.app.ui, EditSent::Text("/help"));
+	assert_eq!(read(&pane).as_deref(), Some("café /help"));
+	for text in ["café /help", "$tidy", ""] {
+		pane.frame(json!([["set", "ed", {"text": text, "cursor": text.encode_utf16().count()}]]));
+		pane.sync();
+		assert_eq!(read(&pane).as_deref(), Some(text));
+	}
+	pane.frame(json!([["set", "ed", {"readonly": true}]]));
+	pane.sync();
+	assert_eq!(read(&pane), None);
+}
+
+#[test]
 fn a_composer_icon_replaces_one_scalar_without_moving_the_selection_or_copy() {
 	let mut pane = Pane::new();
 	pane.markdown = true;

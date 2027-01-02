@@ -237,9 +237,10 @@ pub(crate) use window::carly::install_tasks as install_carly_tasks;
 pub use window::run_builtin;
 #[cfg(native)]
 pub use window::{
-	Window, editor_hover, files_button, focused_block, git_entry, load, locale_changed,
-	notification_action, override_command, palette_commands, poll, reload, reload_one,
-	reviews_rendered, route_link, route_open, run_action, set_wake, settings_rendered, window_start,
+	Window, editor_hover, editor_rendered, files_button, focused_block, git_entry, load,
+	locale_changed, notification_action, override_command, palette_commands, poll, reload,
+	reload_one, reviews_rendered, route_link, route_open, run_action, set_wake, settings_rendered,
+	window_start,
 };
 #[cfg(all(test, native))]
 pub(crate) use window::{load_entry, plugin_strings, watches_reviews};
@@ -536,6 +537,9 @@ pub enum Event {
 		/// The title.
 		title: String,
 	},
+	/// The focused pane's editable dock composer changed (`editor_changed`).
+	/// The window holds only its latest state, not queued draft history.
+	EditorChanged,
 	/// An agent's turn ended, or the agent did (`agent_finished`).
 	AgentFinished {
 		/// The agent's pane.
@@ -660,6 +664,7 @@ impl Event {
 			Self::Cwd { .. } => "cwd",
 			Self::Title { .. } => "title",
 			Self::AgentFinished { .. } => "agent_finished",
+			Self::EditorChanged => "editor_changed",
 			Self::AgentState { .. } => "agent_state",
 			Self::StatusChanged { .. } => "status_changed",
 			Self::ReviewChanged { .. } => "review_changed",

@@ -1,0 +1,18 @@
+/* The dock paints its own annotations above the editor, independently of history. */
+.sf-dock[data-surface='omp.session'][data-app] > .sf-notes
+	> .sf-note-mark[data-look='highlight']:not(.muted):is([data-tone='info'], [data-tone='success']) {
+	pointer-events: none;
+	/* Leave a gap between wrapped lines without narrowing the mark. */
+	transform: scaleY(0.9);
+	border-radius: var(--r-chip);
+	mix-blend-mode: multiply;
+	[data-theme='dark'] & {
+		mix-blend-mode: screen;
+	}
+	&[data-tone='info'] {
+		box-shadow: 0 0 0 1px var(--accent-border);
+	}
+	&[data-tone='success'] {
+		box-shadow: 0 0 0 1px var(--ok-border);
+	}
+}

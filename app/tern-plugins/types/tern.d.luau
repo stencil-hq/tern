@@ -2397,6 +2397,17 @@ export type AgentFinishedEvent = {
 	result: "done" | "failed" | "exited" | "closed",
 }
 
+--- Window only: `editor_changed` reports the focused pane's editable dock composer
+--- on load, focus changes, local edits and program replacements. Changes may
+--- coalesce; caret moves alone don't fire. All fields are nil when the composer
+--- goes away or is no longer editable. Secret fields are never included.
+export type EditorChangedEvent = {
+	pane: number?,
+	surface: string?,
+	node: string?,
+	text: string?,
+}
+
 --- Window only: `agent_state` payload: an agent's state, as `cx.agents:list()` gives it, changed.
 export type AgentStateEvent = {
 	--- Pane id.
@@ -3593,7 +3604,7 @@ declare tern: {
 	--- for `focus`, `pane_created`, `pane_closed` (PaneLifecycleEvent), `pane_exited` (PaneExitedEvent),
 	--- `pane_alert_changed` (PaneAlertChangedEvent),
 	--- `tab_created`, `tab_closed` (TabEvent), `command_started`, `command_finished`, `cwd`,
-	--- `title`, `agent_finished`, `agent_state` (AgentStateEvent), `status_changed` (StatusChangedEvent),
+	--- `title`, `agent_finished`, `editor_changed` (EditorChangedEvent), `agent_state` (AgentStateEvent), `status_changed` (StatusChangedEvent),
 	--- `review_changed` (ReviewChangedEvent), `git_changed` (GitChangedEvent),
 	--- `settings_changed` (SettingsChangedEvent),
 	--- `float_moved` (FloatMovedEvent), `split_resized` (SplitResizedEvent), `zoom_changed` (ZoomChangedEvent), `session_ended` (SessionEndedEvent), `budget`
@@ -3626,6 +3637,7 @@ declare tern: {
 		& ((name: "title", fn: (ev: TitleEvent, cx: WindowCx) -> ()) -> ())
 		& ((name: "title", fn: (ev: TitleEvent, cx: EffectCx) -> ()) -> ())
 		& ((name: "agent_finished", fn: (ev: AgentFinishedEvent, cx: WindowCx) -> ()) -> ())
+		& ((name: "editor_changed", fn: (ev: EditorChangedEvent, cx: WindowCx) -> ()) -> ())
 		& ((name: "agent_state", fn: (ev: AgentStateEvent, cx: WindowCx) -> ()) -> ())
 		& ((name: "status_changed", fn: (ev: StatusChangedEvent, cx: WindowCx) -> ()) -> ())
 		& ((name: "review_changed", fn: (ev: ReviewChangedEvent, cx: WindowCx) -> ()) -> ())

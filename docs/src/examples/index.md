@@ -1,6 +1,6 @@
 # Example Plugins
 
-Eight complete plugins ship in [the SDK](../index.md#the-sdk) under
+Example plugins ship in [the SDK](../index.md#the-sdk) under
 [`plugins/examples/`](https://github.com/stencil-hq/tern/tree/main/sdk/plugins/examples).
 Each one solves a real problem end to end and is written against the
 current API, so it doubles as a reference for how the pieces fit together.
@@ -19,6 +19,7 @@ source.
 | [Project Workspaces](workspaces.md) (`workspaces`) | Opens the tabs and splits a project describes in `.tern/workspace.json` | Window | `cx.layout:tab` layouts, `window_start`, a `new_tab` override, a status segment, manifest CSS |
 | [Canvas Dashboard](../reference/api-window.md#canvas-cx) (`canvas-demo`) | Keeps a persistent dashboard with a Refresh action | Window | `cx.canvas` ownership, replica reads, keyed patches and owner-only `canvas_action` handlers |
 | [Word Hover](../reference/events.md#editor_hover) (`word-hover`) | Shows in the file editor's hover card where else the file uses the word under the pointer | Window | The `editor_hover` event, `ev:read()` of unsaved text, `ev:reply` Markdown, plural messages |
+| [ACP Pills](../reference/api-window.md#annotations) (`acp-pills`) | Highlights slash commands and skill names in the focused ACP chat draft without changing the text | Window | Reading an editor node with `cx.session:surface`, annotating byte ranges and clearing stale marks |
 
 ## Which example to read
 

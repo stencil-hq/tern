@@ -18,13 +18,12 @@
 //! [`crate::View::fit`] while any are set measures their ranges' line
 //! boxes anew when their node moved or laid out again (a wrap, a resize, a
 //! streamed append, a block laid out lazily once in reach), and draws them
-//! in an overlay over `main` (`div.sf-deco.sf-notes` at `main`'s origin,
-//! as the find's match is drawn): a `span.sf-note-mark` over each line box,
-//! `data-look` its look (a highlight or an underline), `data-tone` its tone
-//! and `.muted` its quiet variant, and its badge, a flat chip
-//! (`button.sf-note-badge`) in the margin right of the node when there is
-//! room there, else after the range's last line. The marks take no
-//! pointer, so selecting and copying the text are as without them; a plain
+//! in overlays at the origins of `main` and `dock` (`div.sf-deco.sf-notes`): a
+//! `span.sf-note-mark` over each line box, `data-look` its look (a highlight or
+//! an underline), `data-tone` its tone and `.muted` its quiet variant, and its
+//! badge, a flat chip (`button.sf-note-badge`) in the margin right of the node
+//! when there is room there, else after the range's last line. The marks take
+//! no pointer, so selecting and copying the text are as without them; a plain
 //! click on a marked range (one that selected nothing) or its badge, and
 //! the pointer coming onto or leaving them, queue [`Output::Note`] for the
 //! host to hand the note's owner.
@@ -200,17 +199,20 @@ impl NoteAct {
 pub(crate) struct Notes {
 	/// The notes, as set.
 	list:      Vec<Note>,
-	/// Each note's line boxes in `main` (window px from its origin), and
-	/// its badge's place there.
-	drawn:     Vec<Drawn>,
+	/// Transcript and dock paint independently, each in its own coordinates.
+	overlays:  [Overlay; 2],
 	/// What the boxes and badges were measured from; `None`: measure them again.
 	stamp:     Option<Measurement>,
-	/// The overlay, once made.
-	layer:     Option<NodeId>,
 	/// The note under the pointer.
 	hovered:   Option<usize>,
-	/// `main` hears the pointer for them.
+	/// Both regions hear the pointer for them.
 	listening: bool,
+}
+
+#[derive(Default)]
+struct Overlay {
+	layer: Option<NodeId>,
+	drawn: Vec<Drawn>,
 }
 
 /// A note's last measurements and the overlay nodes that paint them.
@@ -225,8 +227,8 @@ struct Drawn {
 /// The room for badges can change even when the marked nodes stay put.
 #[derive(PartialEq)]
 struct Measurement {
-	width:  f32,
-	zoom:   f32,
+	width:  [f32; 2],
+	zoom:   [f32; 2],
 	/// One stamp per range, `None` if its node isn't drawn.
 	ranges: Vec<Option<Stamp>>,
 }
@@ -234,6 +236,7 @@ struct Measurement {
 /// A drawn range's node element and its place and layout, when measured.
 #[derive(Clone, Copy, PartialEq)]
 struct Stamp {
+	region: usize,
 	el:     NodeId,
 	layout: u64,
 	text:   u64,
@@ -254,10 +257,12 @@ pub(crate) fn set(ui: &mut Document, st: &mut State, notes: Vec<Note>) -> bool {
 	}
 	let n = &mut st.chrome.notes;
 	n.list = notes;
-	n.drawn.clear();
 	n.stamp = None;
-	if let Some(layer) = n.layer.take() {
-		ui.remove(layer);
+	for overlay in &mut n.overlays {
+		overlay.drawn.clear();
+		if let Some(layer) = overlay.layer.take() {
+			ui.remove(layer);
+		}
 	}
 	st.dirty = true;
 	true
@@ -270,81 +275,100 @@ pub(crate) fn fit(cx: &mut Cx<'_>) -> bool {
 	if cx.st.chrome.notes.list.is_empty() {
 		return false;
 	}
-	let main = cx.st.regions[0];
+	let [main, dock, _] = cx.st.regions;
+	let roots = [main, dock];
 	if !cx.st.chrome.notes.listening {
 		cx.st.chrome.notes.listening = true;
-		cx.on(main, EventKind::Click, clicked);
-		cx.on(main, EventKind::PointerMove, moved);
-		cx.on(main, EventKind::PointerLeave, |st, _, _| hover(st, None));
+		for root in roots {
+			cx.on(root, EventKind::Click, clicked);
+			cx.on(root, EventKind::PointerMove, moved);
+			cx.on(root, EventKind::PointerLeave, |st, _, _| hover(st, None));
+		}
 	}
-	let region = cx.ui.rect(main).raw();
-	let origin = region.origin();
-	let zoom = cx.ui.current_zoom(main).max(f32::EPSILON);
+	let regions = roots.map(|root| cx.ui.rect(root).raw());
+	let zoom = roots.map(|root| cx.ui.current_zoom(root).max(f32::EPSILON));
 	let surface = cx.surface.id();
-	let mut stamp = Measurement { width: region.w, zoom, ranges: Vec::new() };
+	let mut stamp = Measurement { width: regions.map(|r| r.w), zoom, ranges: Vec::new() };
 	for note in &cx.st.chrome.notes.list {
 		let shown = note.surface.as_deref().is_none_or(|s| s == surface);
 		for range in &note.ranges {
 			let el = shown.then(|| drawn_el(cx.ui, cx.st, &range.node)).flatten();
-			stamp.ranges.push(el.map(|el| Stamp {
-				el,
-				layout: cx.ui.layout_revision(el),
-				text: cx.ui.text_revision(el),
-				rect: cx.ui.rect(el).raw() - origin,
+			stamp.ranges.push(el.map(|el| {
+				let region = usize::from(cx.ui.inclusive_ancestors(el).any(|a| a == dock));
+				Stamp {
+					region,
+					el,
+					layout: cx.ui.layout_revision(el),
+					text: cx.ui.text_revision(el),
+					rect: cx.ui.rect(el).raw() - regions[region].origin(),
+				}
 			}));
 		}
 	}
 	if cx.st.chrome.notes.stamp.as_ref() == Some(&stamp) {
 		return false;
 	}
-	let main_w = region.w;
 	let notes = &mut cx.st.chrome.notes;
-	notes.drawn.resize_with(notes.list.len(), Drawn::default);
-	let mut badges = Vec::<gfx::Rect>::new();
-	let mut at = 0;
-	for (note, drawn) in notes.list.iter().zip(&mut notes.drawn) {
-		let boxes = &mut drawn.boxes;
-		boxes.clear();
-		let mut node_right = 0.0_f32;
-		for range in &note.ranges {
-			let drawn_at = stamp.ranges[at];
-			at += 1;
-			let Some(s) = drawn_at else {
-				continue;
-			};
-			let Some(m) = cx.st.nodes.get(&range.node) else {
-				continue;
-			};
-			let lines = boxes_of(cx.ui, m, range);
-			if !lines.is_empty() {
-				node_right = node_right.max(s.rect.right());
-			}
-			boxes.extend(lines.into_iter().map(|b| b - origin));
-		}
-		drawn.badge = note.badge.as_deref().and_then(|label| {
-			let (first, last) = (boxes.first()?, boxes.last()?);
-			// A flat chip of 11 px text: about 6.5 px a character, padded.
-			let width = (label.chars().count() as f32 * 6.5 + 12.0) * zoom;
-			let margin = node_right + BADGE_GAP;
-			let (x, y) = if margin + width <= main_w {
-				(margin, first.y)
-			} else {
-				let x = (last.right() + BADGE_GAP).min((main_w - width).max(0.0));
-				(x, last.y)
-			};
-			let mut rect = gfx::Rect::new(x, y, width, BADGE_HEIGHT * zoom);
-			for other in &badges {
-				if rect.intersects(other) {
-					rect.y = other.bottom() + BADGE_STACK_GAP * zoom;
+	for (index, overlay) in notes.overlays.iter_mut().enumerate() {
+		let origin = regions[index].origin();
+		let width_available = regions[index].w;
+		let zoom = zoom[index];
+		overlay.drawn.resize_with(notes.list.len(), Drawn::default);
+		let mut badges = Vec::<gfx::Rect>::new();
+		let mut at = 0;
+		for (note, drawn) in notes.list.iter().zip(&mut overlay.drawn) {
+			let mut badge_region = None;
+			let boxes = &mut drawn.boxes;
+			boxes.clear();
+			let mut node_right = 0.0_f32;
+			for range in &note.ranges {
+				let drawn_at = stamp.ranges[at];
+				at += 1;
+				let Some(s) = drawn_at else {
+					continue;
+				};
+				badge_region.get_or_insert(s.region);
+				if s.region != index {
+					continue;
 				}
+				let Some(m) = cx.st.nodes.get(&range.node) else {
+					continue;
+				};
+				let lines = boxes_of(cx.ui, m, range);
+				if !lines.is_empty() {
+					node_right = node_right.max(s.rect.right());
+				}
+				boxes.extend(lines.into_iter().map(|b| b - origin));
 			}
-			let slot = badges.partition_point(|other| other.y <= rect.y);
-			badges.insert(slot, rect);
-			Some(rect.origin())
-		});
+			drawn.badge = note
+				.badge
+				.as_deref()
+				.filter(|_| badge_region == Some(index))
+				.and_then(|label| {
+					let (first, last) = (boxes.first()?, boxes.last()?);
+					// A flat chip of 11 px text: about 6.5 px a character, padded.
+					let width = (label.chars().count() as f32 * 6.5 + 12.0) * zoom;
+					let margin = node_right + BADGE_GAP;
+					let (x, y) = if margin + width <= width_available {
+						(margin, first.y)
+					} else {
+						let x = (last.right() + BADGE_GAP).min((width_available - width).max(0.0));
+						(x, last.y)
+					};
+					let mut rect = gfx::Rect::new(x, y, width, BADGE_HEIGHT * zoom);
+					for other in &badges {
+						if rect.intersects(other) {
+							rect.y = other.bottom() + BADGE_STACK_GAP * zoom;
+						}
+					}
+					let slot = badges.partition_point(|other| other.y <= rect.y);
+					badges.insert(slot, rect);
+					Some(rect.origin())
+				});
+		}
+		draw(cx.ui, roots[index], overlay, &notes.list, notes.hovered, zoom);
 	}
 	notes.stamp = Some(stamp);
-	draw(cx.ui, main, notes, zoom);
 	true
 }
 
@@ -391,23 +415,37 @@ fn drawn_span(ui: &Document, el: NodeId, from: usize, to: usize) -> Option<(Text
 
 /// Each note owns its marks followed by its badge. Keep the buttons
 /// attached across reflows so they retain keyboard focus and pointer state.
-fn draw(ui: &mut Document, main: NodeId, notes: &mut Notes, zoom: f32) {
-	let layer = *notes.layer.get_or_insert_with(|| {
+fn draw(
+	ui: &mut Document,
+	root: NodeId,
+	overlay: &mut Overlay,
+	list: &[Note],
+	hovered: Option<usize>,
+	zoom: f32,
+) {
+	if overlay.drawn.iter().all(|d| d.boxes.is_empty()) {
+		if let Some(layer) = overlay.layer.take() {
+			ui.remove(layer);
+			overlay.drawn.clear();
+		}
+		return;
+	}
+	let layer = *overlay.layer.get_or_insert_with(|| {
 		let el = ui.create(Tag::Div);
 		ui.add_class(el, "sf-deco");
 		ui.add_class(el, "sf-notes");
 		el
 	});
-	if ui.parent(layer) != Some(main) {
-		ui.append(main, layer);
+	if ui.parent(layer) != Some(root) {
+		ui.append(root, layer);
 	}
 	// Window px into the region's px.
 	let px = |v: f32| Length::Px(v / zoom);
 	// The first mark of the next visible note anchors newly wrapped lines.
 	let mut next = None;
-	for (i, (note, drawn)) in notes.list.iter().zip(&mut notes.drawn).enumerate().rev() {
+	for (i, (note, drawn)) in list.iter().zip(&mut overlay.drawn).enumerate().rev() {
 		let tone = note.tone.as_deref().unwrap_or("accent");
-		let hovered = notes.hovered == Some(i);
+		let hovered = hovered == Some(i);
 		if drawn.marks.len() > drawn.boxes.len() {
 			for mark in drawn.marks.drain(drawn.boxes.len()..) {
 				ui.remove(mark);
@@ -464,7 +502,7 @@ fn draw(ui: &mut Document, main: NodeId, notes: &mut Notes, zoom: f32) {
 	}
 }
 
-/// The note at viewport point (`x`, `y`) of `main`: the one whose badge is
+/// The note at viewport point (`x`, `y`) of a region: the one whose badge is
 /// `target` or holds it, else the last one set with a box there.
 fn note_at(ui: &Document, st: &State, target: NodeId, x: f32, y: f32) -> Option<usize> {
 	let notes = &st.chrome.notes;
@@ -476,15 +514,16 @@ fn note_at(ui: &Document, st: &State, target: NodeId, x: f32, y: f32) -> Option<
 	{
 		return Some(i);
 	}
-	let origin = ui.rect_now(st.regions[0]).raw().origin();
+	let index = usize::from(ui.inclusive_ancestors(target).any(|a| a == st.regions[1]));
+	let origin = ui.rect_now(st.regions[index]).raw().origin();
 	let p = gfx::Vec2::new(x, y) - origin;
-	notes
+	notes.overlays[index]
 		.drawn
 		.iter()
 		.rposition(|d| d.boxes.iter().any(|b| b.contains(p)))
 }
 
-/// A click in `main`: on a note's badge, or a plain one on its range.
+/// A click in a region: on a note's badge, or a plain one on its range.
 fn clicked(st: &mut State, ui: &mut Document, ev: &mut Event) {
 	let on_badge = ui.closest(ev.target, ".sf-note-badge").is_some();
 	if !on_badge && crate::view::click_selected(ui) {
@@ -502,14 +541,16 @@ fn clicked(st: &mut State, ui: &mut Document, ev: &mut Event) {
 	st.dirty = true;
 }
 
-/// The pointer moving over `main`: onto a note, off one.
+/// The pointer moving over a region: onto a note, off one.
 fn moved(st: &mut State, ui: &mut Document, ev: &mut Event) {
 	let at = note_at(ui, st, ev.target, ev.x, ev.y);
 	hover(st, at);
 	// The hovered note's marks and badge stand out.
-	for (i, drawn) in st.chrome.notes.drawn.iter().enumerate() {
-		for child in drawn.marks.iter().copied().chain(drawn.button) {
-			ui.toggle_class(child, "on", at == Some(i));
+	for overlay in &st.chrome.notes.overlays {
+		for (i, drawn) in overlay.drawn.iter().enumerate() {
+			for child in drawn.marks.iter().copied().chain(drawn.button) {
+				ui.toggle_class(child, "on", at == Some(i));
+			}
 		}
 	}
 }

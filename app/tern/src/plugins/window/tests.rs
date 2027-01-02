@@ -547,6 +547,43 @@ fn heard(plugin: &WindowPlugin) -> Vec<String> {
 }
 
 #[test]
+fn editor_events_deliver_the_latest_draft_and_clear_once_on_focus_loss() {
+	let dir = tempfile::tempdir().unwrap();
+	let probe = start(
+		dir.path(),
+		"probe",
+		r#"
+		local tern = require("tern")
+		heard = {}
+		tern.on("editor_changed", function(ev)
+			if ev.pane then
+				table.insert(heard, `{ev.pane}:{ev.surface}:{ev.node}:{ev.text}`)
+			else
+				assert(next(ev) == nil)
+				table.insert(heard, "gone")
+			end
+		end)
+	"#,
+	);
+	let mut app = event_app(vec![probe]);
+	app.plugins.editor = Some(Composer {
+		pane:    7,
+		surface: "acp".into(),
+		node:    "input".into(),
+		text:    "/old".into(),
+	});
+	app.session.plugin.events.push(Event::EditorChanged);
+	app.plugins.editor.as_mut().unwrap().text = "東京 /help".into();
+	poll(&mut app);
+	assert_eq!(heard(&app.plugins.registry.plugins[0]), ["7:acp:input:東京 /help"]);
+	// The focused shell has no composer. A second render is not another change.
+	editor_rendered(&mut app);
+	editor_rendered(&mut app);
+	poll(&mut app);
+	assert_eq!(heard(&app.plugins.registry.plugins[0]), ["7:acp:input:東京 /help", "gone"]);
+}
+
+#[test]
 fn git_annotation_clicks_deliver_the_path_only_to_the_note_owner() {
 	let dir = tempfile::tempdir().unwrap();
 	let entry = r#"
