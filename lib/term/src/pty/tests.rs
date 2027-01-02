@@ -2929,14 +2929,20 @@ fn shell_integration_resume_file_emits_command_lifecycle() {
 		let hook_seen = fixture.join("hook_status.txt");
 		if has_theme_hook {
 			let rc = format!(
-				"_theme_precmd() {{ local s=$?; printf '%s\\n' \"$s\" >> '{}'; \
+				"_theme_precmd() {{ local s=$?; PS1='THEME> '; printf '%s\\n' \"$s\" >> '{}'; \
 				 }}\nprecmd_functions+=(_theme_precmd)\n",
 				hook_seen.display()
 			);
 			std::fs::write(fixture.join(".zshrc"), rc).expect("write .zshrc");
 		}
 		let resume_file = fixture.join("resume.args");
-		let argv = vec!["/bin/sh".to_owned(), "-c".to_owned(), "exit 143".to_owned()];
+		// Cross a zsh sched tick so a nested sched +0 misses this prompt.
+		let command = if has_theme_hook {
+			"sleep 1; exit 143"
+		} else {
+			"exit 143"
+		};
+		let argv = vec!["/bin/sh".to_owned(), "-c".to_owned(), command.to_owned()];
 		let encoded = crate::resume::encode_resume_file(&argv).expect("encode");
 		std::fs::write(&resume_file, encoded).expect("write resume file");
 
@@ -3000,6 +3006,12 @@ fn shell_integration_resume_file_emits_command_lifecycle() {
 				contents.lines().any(|l| l == "143"),
 				"{name}: expected trailing precmd hook to see exit status 143, got {contents:?}"
 			);
+			let marked = wait_until(&mut term, Duration::from_secs(5), |term| {
+				rows_starting_with(term, "THEME>")
+					.first()
+					.is_some_and(|&row| term.screen().prompt_mark(row) == Prompt::Start)
+			});
+			assert!(marked, "{name}: missing prompt mark after resume: {}", screen_text(&term));
 		}
 		let _ = std::fs::remove_dir_all(&fixture);
 	}

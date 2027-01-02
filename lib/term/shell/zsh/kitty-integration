@@ -331,6 +331,7 @@ _ksi_set_status() { 'builtin' 'return' $1 }
 # When `$1` is given (scheduled via `sched +0`), re-runs `precmd` hooks after
 # it exits so the prompt sees its exit status and current state.
 _ksi_resume() {
+	'builtin' 'local' percent=${options[prompt_percent]}
 	'builtin' 'emulate' -L zsh -o no_warn_create_global -o no_aliases
 	'builtin' 'local' f=${_ksi_resume_file-} line resolved cmdline fn
 	'builtin' 'local' -i orig=${1:-0} rcode=0
@@ -370,6 +371,7 @@ _ksi_resume() {
 		rcode=$orig
 	fi
 	if (( ${+1} )); then
+		'builtin' 'local' _ksi_replaying_precmd=1
 		for fn in "${precmd_functions[@]}"; do
 			_ksi_set_status $rcode
 			"$fn"
@@ -378,6 +380,9 @@ _ksi_resume() {
 			_ksi_set_status $rcode
 			precmd
 		fi
+		# Already inside sched: after a long command a nested sched +0 runs
+		# too late for this prompt. Mark the theme's final PS1 here instead.
+		_ksi_mark_prompt $percent
 		_ksi_set_status $rcode
 	else
 		_ksi_report_cwd
@@ -459,6 +464,7 @@ _ksi_precmd() {
 	_ksi_report_cwd
 	[[ -n ${_ksi_resume_file-} ]] || _ksi_set_title "$PWD"
 	_ksi_set_cursor $'\e[5 q'
+	(( ${+_ksi_replaying_precmd} )) && 'builtin' 'return' $code
 	_ksi_mark_prompt $percent
 	if [[ -n ${_ksi_resume_file-} ]] && ! 'builtin' 'zle'; then
 		if (( $+builtins[sched] )); then
