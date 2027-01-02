@@ -17,9 +17,9 @@ use objc2::{
 	runtime::{AnyObject, ProtocolObject},
 };
 use objc2_app_kit::{
-	NSDragOperation, NSDraggingItem, NSEvent, NSEventType, NSImage, NSPasteboard, NSPasteboardType,
-	NSPasteboardTypeFileURL, NSPasteboardTypeString, NSPasteboardTypeURL, NSPasteboardWriting,
-	NSView, NSWorkspace,
+	NSDragOperation, NSDraggingItem, NSEvent, NSEventType, NSImage, NSPasteboard, NSPasteboardItem,
+	NSPasteboardType, NSPasteboardTypeFileURL, NSPasteboardTypeString, NSPasteboardTypeURL,
+	NSPasteboardWriting, NSView, NSWorkspace,
 };
 use objc2_foundation::{NSArray, NSPoint, NSRect, NSSize, NSString, NSURL};
 use stencil_color::Rgba8;
@@ -245,7 +245,7 @@ pub struct Source {
 /// with `beginDraggingSessionWithItems:event:source:` once the callback
 /// returns.
 pub struct Outgoing {
-	/// One item per file, URL and the text.
+	/// One item per file or URL, or one for a text-only drag.
 	pub items:  Retained<NSArray<NSDraggingItem>>,
 	/// The mouse-down or mouse-dragged event it starts from.
 	pub event:  Retained<NSEvent>,
@@ -306,8 +306,8 @@ impl Outgoing {
 	}
 }
 
-/// Pasteboard writers for `data`: a file URL per file, a URL per web URL,
-/// then the text (blobs are web-only and ignored).
+/// Pasteboard writers for `data`. Text is an alternate representation of
+/// the first file or URL, not an extra item counted by AppKit.
 fn writers(data: &DragData) -> Vec<Retained<ProtocolObject<dyn NSPasteboardWriting>>> {
 	let files = data
 		.files
@@ -317,14 +317,37 @@ fn writers(data: &DragData) -> Vec<Retained<ProtocolObject<dyn NSPasteboardWriti
 		.urls
 		.iter()
 		.filter_map(|url| NSURL::URLWithString(&NSString::from_str(url)));
-	let mut writers: Vec<_> = files
-		.chain(urls)
-		.map(ProtocolObject::from_retained)
-		.collect();
-	if let Some(text) = &data.text {
-		writers.push(ProtocolObject::from_retained(NSString::from_str(text)));
-	}
-	writers
+	let mut locations = files.chain(urls);
+	let Some(first) = locations.next() else {
+		return data
+			.text
+			.as_deref()
+			.into_iter()
+			.map(|text| ProtocolObject::from_retained(NSString::from_str(text)))
+			.collect();
+	};
+	let first = if let Some(text) = &data.text
+		&& let Some(location) = first.absoluteString()
+	{
+		let item = NSPasteboardItem::new();
+		// SAFETY: immutable AppKit pasteboard-type constants.
+		let (kind, string) = unsafe {
+			let kind = if first.isFileURL() {
+				NSPasteboardTypeFileURL
+			} else {
+				NSPasteboardTypeURL
+			};
+			(kind, NSPasteboardTypeString)
+		};
+		item.setString_forType(&location, kind);
+		item.setString_forType(&NSString::from_str(text), string);
+		ProtocolObject::from_retained(item)
+	} else {
+		ProtocolObject::from_retained(first)
+	};
+	std::iter::once(first)
+		.chain(locations.map(ProtocolObject::from_retained))
+		.collect()
 }
 
 /// Side of the default drag image, in points.
@@ -375,7 +398,40 @@ fn placeholder() -> Image {
 
 #[cfg(test)]
 mod tests {
+	use std::path::PathBuf;
+
+	use objc2::rc::autoreleasepool;
+
 	use super::*;
+
+	#[test]
+	fn drag_text_does_not_add_a_pasteboard_item_to_files_or_links() {
+		autoreleasepool(|_| {
+			let board = NSPasteboard::pasteboardWithUniqueName();
+			for (files, urls, text) in [
+				(&["/tmp/test file.js"][..], &[][..], "'/tmp/test file.js'"),
+				(
+					&["/tmp/test file.js", "/tmp/other.md"][..],
+					&[][..],
+					"'/tmp/test file.js' /tmp/other.md",
+				),
+				(&[][..], &["https://example.com/?q=test#result"][..], "Search results"),
+				(&[][..], &[][..], "Plain text"),
+			] {
+				let data = DragData {
+					files: files.iter().map(PathBuf::from).collect(),
+					urls: urls.iter().map(|url| (*url).to_owned()).collect(),
+					text: Some(text.to_owned()),
+					..DragData::default()
+				};
+				board.clearContents();
+				assert!(board.writeObjects(&NSArray::from_retained_slice(&writers(&data))));
+				let items = board.pasteboardItems().expect("drag items on pasteboard");
+				assert_eq!(items.len(), (files.len() + urls.len()).max(1), "{data:?}");
+				assert_eq!(read(&board), data);
+			}
+		});
+	}
 
 	#[test]
 	fn generic_counts_as_move_both_ways() {
