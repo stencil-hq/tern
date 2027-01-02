@@ -5,6 +5,9 @@
 //! one running (`cx.agents:ask`), each delivered once the program is ready
 //! for it.
 
+#[cfg(desktop)]
+pub(crate) mod requests;
+
 use std::path::PathBuf;
 
 use serde_json::{Value as Json, json};
@@ -198,16 +201,19 @@ fn queue(app: &mut Tern, id: u64, prompt: String, carly: bool) {
 
 /// A window-owned prompt and the chat allowed to receive it, if identified.
 pub(crate) struct QueuedPrompt {
-	text:   String,
-	chat:   Option<ChatTarget>,
-	launch: Option<(u64, u64)>,
+	text:    String,
+	chat:    Option<ChatTarget>,
+	launch:  Option<(u64, u64)>,
+	/// The token of the request it is ([`requests`]), which learns of its
+	/// delivery in place of the pane.
+	request: Option<String>,
 }
 
 impl QueuedPrompt {
 	/// Holds the first prompt of a newly launched agent until it identifies
 	/// itself.
 	pub(crate) const fn new(text: String) -> Self {
-		Self { text, chat: None, launch: None }
+		Self { text, chat: None, launch: None, request: None }
 	}
 
 	fn delivery(&mut self, pane: &Pane) -> Result<Option<Delivery>, DeliveryError> {
@@ -220,7 +226,7 @@ impl QueuedPrompt {
 			}
 			self.chat = ChatTarget::capture(pane);
 		}
-		ready(pane, &self.text, self.chat.as_mut())
+		deliverable(pane, &self.text, self.request.as_deref(), self.chat.as_mut())
 	}
 
 	/// Text displayed for an agent whose first prompt is still queued.
@@ -228,9 +234,13 @@ impl QueuedPrompt {
 		&self.text
 	}
 
-	/// Delivery error when the pane replaces the recipient of a queued prompt.
-	pub(crate) fn recipient_gone(self) -> String {
-		DeliveryError::ChatGone.message()
+	/// The pane's delivery error when it replaces the recipient of a queued
+	/// prompt.
+	pub(crate) fn recipient_gone(self) -> Option<String> {
+		self
+			.request
+			.is_none()
+			.then(|| DeliveryError::ChatGone.message())
 	}
 }
 
@@ -525,6 +535,34 @@ fn ready(
 	Ok(typed.then_some(Delivery::Pty))
 }
 
+/// [`ready`] for `prompt`, which is `request`'s if given: that one waits for
+/// the running turn to end, and only a chat takes it.
+fn deliverable(
+	pane: &Pane,
+	prompt: &str,
+	request: Option<&str>,
+	target: Option<&mut ChatTarget>,
+) -> Result<Option<Delivery>, DeliveryError> {
+	let Some(token) = request else {
+		return ready(pane, prompt, target);
+	};
+	if pane.working() {
+		return Ok(None);
+	}
+	match ready(pane, prompt, target)? {
+		Some(Delivery::Native(mut event)) => {
+			#[cfg(desktop)]
+			{
+				event["ev"] = tern_acpchat::request::EVENT.into();
+			}
+			event["token"] = token.into();
+			Ok(Some(Delivery::Native(event)))
+		},
+		Some(Delivery::Pty) => Err(DeliveryError::ChatGone),
+		None => Ok(None),
+	}
+}
+
 /// Delivers window-owned prompts once, independently of their launching VM.
 pub fn poll(session: &mut Session) -> bool {
 	let mut changed = false;
@@ -548,14 +586,20 @@ pub fn poll(session: &mut Session) -> bool {
 		};
 		match prompt.delivery(pane) {
 			Ok(Some(delivery)) => {
+				#[cfg(desktop)]
+				if let (Some(token), Some(to)) = (&prompt.request, requests::recipient(pane)) {
+					session.requests.sent(token, to);
+				}
 				type_prompt(pane, &prompt.text, delivery);
 				changed = true;
 			},
 			Err(error) => {
-				if matches!(error, DeliveryError::Unsupported(_)) {
-					pane.agent.prompt = Some(prompt);
+				if prompt.request.is_none() {
+					if matches!(error, DeliveryError::Unsupported(_)) {
+						pane.agent.prompt = Some(prompt);
+					}
+					pane.agent.error = Some(error.message());
 				}
-				pane.agent.error = Some(error.message());
 				pane.agent.pending = false;
 				pane.agent.carly_turn = false;
 				changed = true;
@@ -563,10 +607,16 @@ pub fn poll(session: &mut Session) -> bool {
 			Ok(None) => pane.agent.prompt = Some(prompt),
 		}
 	}
+	#[cfg(desktop)]
+	{
+		changed |= requests::poll(session);
+	}
 	changed
 }
 
-enum Admission {
+/// Whether a prompt was taken.
+#[derive(Clone, Copy)]
+pub(crate) enum Admission {
 	Accepted,
 	Queued,
 	Busy,
@@ -575,8 +625,18 @@ enum Admission {
 }
 
 impl Admission {
+	/// Its name in `cx.agents:try_ask`'s answer.
+	pub(crate) const fn status(self) -> &'static str {
+		match self {
+			Self::Accepted => "accepted",
+			Self::Queued => "queued",
+			Self::Busy => "busy",
+			Self::Exited | Self::Gone => "exited",
+		}
+	}
+
 	/// The original submit/ask contract treats declined admission as an error.
-	fn into_result(self) -> Result<(), String> {
+	pub(crate) fn into_result(self) -> Result<(), String> {
 		match self {
 			Self::Accepted | Self::Queued => Ok(()),
 			Self::Busy => Err(
@@ -591,8 +651,15 @@ impl Admission {
 	}
 }
 
-/// The one admission path for an existing conversation.
-fn admit(app: &mut Tern, id: Option<u64>, prompt: &str, carly: bool) -> Result<Admission, String> {
+/// The one admission path for an existing conversation; `request` is the token
+/// of the request it is ([`requests`]), if one.
+fn admit(
+	app: &mut Tern,
+	id: Option<u64>,
+	prompt: &str,
+	carly: bool,
+	request: Option<&str>,
+) -> Result<Admission, String> {
 	if prompt.trim().is_empty() {
 		return Err(
 			stencil_i18n::tr!("cli.plugins_ops_agents.agent_prompt_must_not_be_blank").into_owned(),
@@ -617,21 +684,23 @@ fn admit(app: &mut Tern, id: Option<u64>, prompt: &str, carly: bool) -> Result<A
 	if pane.agent.prompt.is_some() || pane.agent.pending {
 		return Ok(Admission::Busy);
 	}
-	let admission =
-		if let Some(delivery) = ready(pane, prompt, None).map_err(DeliveryError::message)? {
-			type_prompt(pane, prompt, delivery);
-			Admission::Accepted
-		} else {
-			let mut queued = QueuedPrompt::new(prompt.to_owned());
-			queued.chat = ChatTarget::capture(pane);
-			if queued.chat.is_none() && pane.agent.command.is_none() {
-				queued.launch = Some((pane.terminal_instance(), pane.commands.generation));
-			}
-			pane.agent.prompt = Some(queued);
-			pane.agent.pending = true;
-			app.session.wake_pane(id);
-			Admission::Queued
-		};
+	let admission = if let Some(delivery) =
+		deliverable(pane, prompt, request, None).map_err(DeliveryError::message)?
+	{
+		type_prompt(pane, prompt, delivery);
+		Admission::Accepted
+	} else {
+		let mut queued = QueuedPrompt::new(prompt.to_owned());
+		queued.chat = ChatTarget::capture(pane);
+		queued.request = request.map(str::to_owned);
+		if queued.chat.is_none() && pane.agent.command.is_none() {
+			queued.launch = Some((pane.terminal_instance(), pane.commands.generation));
+		}
+		pane.agent.prompt = Some(queued);
+		pane.agent.pending = true;
+		app.session.wake_pane(id);
+		Admission::Queued
+	};
 	if carly && let Some(pane) = app.session.pane_mut(id) {
 		pane.agent.carly_turn = true;
 	}
@@ -646,7 +715,7 @@ fn admit(app: &mut Tern, id: Option<u64>, prompt: &str, carly: bool) -> Result<A
 /// A blank prompt, an agent gone, exited or failing, or one with a prompt
 /// pending.
 pub fn submit(app: &mut Tern, id: u64, prompt: &str) -> Result<(), String> {
-	admit(app, Some(id), prompt, false)?.into_result()
+	admit(app, Some(id), prompt, false, None)?.into_result()
 }
 
 /// Prompts agent `id` ([`submit`]); `carly` marks Carly's turn
@@ -656,7 +725,7 @@ pub fn submit(app: &mut Tern, id: u64, prompt: &str) -> Result<(), String> {
 ///
 /// As [`submit`].
 pub fn ask(app: &mut Tern, id: u64, prompt: &str, carly: bool) -> Result<(), String> {
-	admit(app, Some(id), prompt, carly)?.into_result()
+	admit(app, Some(id), prompt, carly, None)?.into_result()
 }
 
 /// Prompts as [`ask`] does, reporting admission rather than raising for a
@@ -671,12 +740,7 @@ pub fn try_ask(
 	prompt: &str,
 	carly: bool,
 ) -> Result<&'static str, String> {
-	Ok(match admit(app, id, prompt, carly)? {
-		Admission::Accepted => "accepted",
-		Admission::Queued => "queued",
-		Admission::Busy => "busy",
-		Admission::Exited | Admission::Gone => "exited",
-	})
+	Ok(admit(app, id, prompt, carly, None)?.status())
 }
 
 /// Interrupts agent `id`'s current turn and leaves its block open.

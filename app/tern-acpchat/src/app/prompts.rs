@@ -20,6 +20,7 @@ use crate::{
 	composer::Attachment,
 	model::{self, Entry, Tone, User},
 	osc, prompt,
+	request::{self, Outcome, Report},
 	transcript::{Carry, End, now_ms},
 	view::dock::{Delivery, Queued},
 };
@@ -97,7 +98,8 @@ pub(super) struct Gate {
 	/// A refused steer asked for a sign-in, which the queue waits for.
 	pub(super) owed:     bool,
 	/// The submission is a command the agent runs only as a prompt of its
-	/// own, or goes behind one ([`App::held`]).
+	/// own, or goes behind one ([`App::held`]), or the running turn answers a
+	/// window's request ([`App::requested`]).
 	pub(super) held:     bool,
 }
 
@@ -226,6 +228,30 @@ pub(super) fn run_status<'a>(
 	settled.map(|(state, msg)| (*state, None, msg.as_deref()))
 }
 
+impl Turn {
+	/// Tells the window whose request the turn answers, if any, how it ended.
+	pub(super) fn report(self, ui: &mut Ui, outcome: impl FnOnce() -> Outcome) {
+		if let Some(token) = self.request {
+			report(ui, token, outcome());
+		}
+	}
+}
+
+/// Tells the window how its request `token` ended.
+fn report(ui: &mut Ui, token: String, outcome: Outcome) {
+	ui.raw(&osc::user_var(request::REPORT, &Report { token, outcome }.encode()));
+}
+
+/// How a request whose turn ended `end` with the text `reply` ended.
+fn outcome_of(end: &End, reply: Option<String>) -> Outcome {
+	match end {
+		End::Failed { message, .. } => Outcome::Failed { error: message.clone() },
+		End::Interrupted | End::Preempted(_) => Outcome::Cancelled,
+		End::Response(_) if settled_of(end).0 == osc::State::Idle => Outcome::Cancelled,
+		End::Response(_) => Outcome::Completed { reply, truncated: false },
+	}
+}
+
 impl Status {
 	/// Removes the program status (the session was replaced, the agent
 	/// exited, the chat closes); nothing is reported until the next turn.
@@ -315,7 +341,8 @@ impl App {
 			delivery,
 			held: delivery == Delivery::Interrupt && self.held(text),
 		};
-		let gate = Gate { held: prompt.held, ..self.gate() };
+		let gate = self.gate();
+		let gate = Gate { held: gate.held || prompt.held, ..gate };
 		match gate.lane(delivery) {
 			Lane::Steer => self.steer(prompt),
 			Lane::Interrupt => {
@@ -325,6 +352,36 @@ impl App {
 			Lane::Queue => enqueue(&mut self.prompts.queue, prompt),
 			Lane::Prompt => self.prompt(ui, prompt),
 		}
+	}
+
+	/// Runs a window's request as a turn of its own, leaving the draft alone.
+	/// One that can't start now (the user prompted first) is reported
+	/// undelivered rather than queued, where the user could edit it.
+	pub(super) fn take_request(&mut self, ui: &mut Ui, asked: request::Prompt) {
+		let free =
+			self.gate().drains() && self.prompts.queue.is_empty() && self.screen.child.is_none();
+		if free {
+			self.prompt(ui, Queued {
+				text:        asked.text.trim().to_owned(),
+				attachments: Vec::new(),
+				delivery:    Delivery::FollowUp,
+				held:        false,
+			});
+			self.screen.dirty = true;
+		}
+		match &mut self.prompts.turn {
+			Some(turn) if free => turn.request = Some(asked.token),
+			_ => report(ui, asked.token, Outcome::Undelivered),
+		}
+	}
+
+	/// Whether the running turn answers a window's request.
+	pub(super) fn requested(&self) -> bool {
+		self
+			.prompts
+			.turn
+			.as_ref()
+			.is_some_and(|turn| turn.request.is_some())
 	}
 
 	/// Runs `text` when it is a local slash command; false when it goes to
@@ -358,8 +415,9 @@ impl App {
 				.as_ref()
 				.is_some_and(|init| ext::steering(init) || ext::prompt_steering(init)),
 			owed:     self.sign_in.owed,
-			// About a submission: [`App::submit`] fills it in.
-			held:     false,
+			// A steer would mix into the answer a window waits for. What a
+			// submission adds, [`App::submit`] fills in.
+			held:     self.requested(),
 		}
 	}
 
@@ -561,6 +619,7 @@ impl App {
 			stopping:  false,
 			preempted: false,
 			agent:     false,
+			request:   None,
 		});
 		ui.raw(osc::BUSY);
 	}
@@ -568,8 +627,12 @@ impl App {
 	/// The turn ended: the transcript closes it, then the queue drains,
 	/// unless a refused steer asked for a sign-in: that is asked for first.
 	pub(super) fn end_turn(&mut self, ui: &mut Ui, end: End) {
-		let preempted = self.prompts.turn.take().is_some_and(|t| t.preempted);
+		let turn = self.prompts.turn.take();
+		let preempted = turn.as_ref().is_some_and(|t| t.preempted);
 		let end = if preempted { preempted_end(end) } else { end };
+		if let Some(turn) = turn {
+			turn.report(ui, || outcome_of(&end, self.transcript.live_text()));
+		}
 		let answered = matches!(end, End::Response(_));
 		self.status.settled = Some(settled_of(&end));
 		self.transcript.end_turn(end, now_ms());

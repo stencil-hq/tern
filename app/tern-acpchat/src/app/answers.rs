@@ -21,6 +21,7 @@ use crate::{
 	overlay::Feed,
 	overlays::{auth, picker},
 	picks::Picks,
+	request::Outcome,
 	sessions::Index,
 	transcript::End,
 };
@@ -132,7 +133,8 @@ impl App {
 							// A cancelled turn's answer may arrive after session/new.
 							// It cannot end a turn in the replacement session.
 							self.forget(|p| matches!(p, Pending::Prompt(_) | Pending::Steer));
-							if self.prompts.turn.take().is_some() {
+							if let Some(turn) = self.prompts.turn.take() {
+								turn.report(ui, || Outcome::Cancelled);
 								ui.raw(osc::IDLE);
 							}
 							self.prompts.steering = None;
@@ -428,8 +430,9 @@ impl App {
 				self.transcript.notice(Tone::Error, err.message);
 			},
 			// The turn's own prompt, refused before the agent answered: taken
-			// back, to go again once signed in.
-			Pending::Prompt(Some(text)) if auth => {
+			// back, to go again once signed in. A window's request fails
+			// instead, below: its answer would come long after.
+			Pending::Prompt(Some(text)) if auth && !self.requested() => {
 				self.transcript.retract();
 				self.prompts.turn = None;
 				self.status.settled = Some((osc::State::Idle, None));

@@ -2233,11 +2233,11 @@ prints the same rows, `tern agents transcript AGENT` an agent's messages, and
   omitted command and placement use settings. `how` is `"split"`, `"tab"` or
   `"replace_if_alone"`. The window submits the prompt once input is ready, even
   after the launching VM resets.
-- `ask(agent, text)`: dispatches one prompt when ready or queues it for that
+- `ask(agent, text, {request_id?})`: dispatches one prompt when ready or queues it for that
   chat. If the recipient chat closes or is replaced before delivery, the
   prompt is discarded and `wait` rejects. Returns no value; raises if the
   prompt cannot be admitted.
-- `try_ask(agent, text) -> {status: string}`: same dispatch and queue behavior,
+- `try_ask(agent, text, {request_id?}) -> {status: string}`: same dispatch and queue behavior,
   with a locale-independent admission status:
   - `"accepted"`: Tern dispatched the prompt. This does not mean the agent
     acknowledged it or started a turn.
@@ -2252,6 +2252,8 @@ prints the same rows, `tern agents transcript AGENT` an agent's messages, and
 - Desktop `wait(agent, {timeout?}) -> Awaitable<string?>`: waits until idle, returning
   the last assistant text. Timeout is milliseconds (default 30000). Gone/exited
   agents and timeout reject. Queued/submitted input is not prematurely idle.
+- Desktop `wait(agent, {request_id, timeout?}) -> Awaitable<AgentOutcome>`: waits for
+  how that one prompt ended ([request ids](#request-ids)).
 - `transcript(agent, {last?})`: chronological `{role, text, tools}` from the omp
   TSP chat. Roles are `"user"`/`"assistant"`; thinking/chrome are excluded, tool
   call metadata/output is retained. Default last=50, max=1000; zero is empty.
@@ -2269,6 +2271,47 @@ local pane = cx.agents:start({prompt = "Explain the failing tests", cwd = "/work
 local answer = await(cx.agents:wait(pane, {timeout = 120000}))
 return {answer = answer, messages = cx.agents:transcript(pane, {last = 4})}
 ```
+
+#### Request ids
+
+Give a prompt a `request_id` to follow it apart from whatever else happens in
+the chat, and to retry without sending it twice:
+
+```lua
+local opts = {request_id = "req-123"}
+cx.agents:ask(pane, "Explain the failing tests", opts)
+cx.agents:wait(pane, opts):next(function(result, err, cx)
+	if err then return end -- timed out: wait again
+	if result.status == "completed" then print(result.reply) end
+end)
+```
+
+It works on desktop, in `tern acp` chats that are already open; anything else
+raises. The id is a string of at most 256 bytes, known to one window and one
+plugin (or Carly) until the window closes.
+
+- `ask` and `try_ask` with an id already used send nothing when the pane and the
+  text are the same: `try_ask` gives the first submission's status again. With
+  another pane or text they raise. A `"busy"` or `"exited"` prompt was not taken,
+  so its id stays free.
+- The prompt waits for the running turn to end, then gets a turn of its own and
+  leaves the composer's draft alone. What you send meanwhile waits for the
+  answer rather than steering it, or stops the turn in chats that cannot steer.
+- Slash commands and prompts over the transport's 32 MiB raise before anything
+  is queued.
+
+`wait` resolves with a `status`:
+
+| `status` | Meaning |
+| --- | --- |
+| `"completed"` | The turn ended. `reply` is what the agent wrote in it, `nil` without text; `truncated` is `true` when only its first 128 KiB fit |
+| `"failed"` | The agent refused or stopped with `error`, or the chat closed during the turn |
+| `"cancelled"` | You stopped the turn or started another session |
+| `"undelivered"` | The agent never got the prompt: the chat closed first, or took one of yours at the same moment. Send it again with a new id |
+
+A timeout rejects the wait and leaves the prompt running, so you can wait again.
+An outcome stays readable after the pane closes. A window keeps its last 128;
+waiting for an older one raises, and its id still sends nothing.
 
 ### Git cx
 

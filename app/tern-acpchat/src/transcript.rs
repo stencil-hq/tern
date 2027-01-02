@@ -1469,6 +1469,14 @@ impl Transcript {
 		true
 	}
 
+	/// The text of the running turn so far.
+	pub fn live_text(&self) -> Option<String> {
+		match self.get(self.live?)? {
+			Entry::Turn(turn) => turn_text(turn),
+			_ => None,
+		}
+	}
+
 	/// The text of the newest turn that has any (`/copy`).
 	pub fn last_assistant_text(&self) -> Option<String> {
 		self.items.iter().rev().find_map(|item| match &item.entry {

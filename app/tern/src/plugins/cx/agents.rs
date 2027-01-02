@@ -18,6 +18,8 @@ use stencil_term::{
 use tern_plugins::api::json as wire;
 
 use super::{Caller, Shared, app_id, borrow, lua_id, resolve_spec};
+#[cfg(desktop)]
+use crate::plugins::ops::agents::requests;
 use crate::{
 	plugins::ops::agents::{
 		self as ops, AgentScope, agents, chat, content, exited, pane_info, text,
@@ -321,6 +323,15 @@ fn not_agent() -> mlua::Error {
 	mlua::Error::runtime(stencil_i18n::tr!("cli.plugins_cx_agents.pane_runs_no_agent").into_owned())
 }
 
+/// Refuses `id` when it names a pane that runs no agent; a gone one passes.
+fn not_other(app: &Tern, id: Option<u64>) -> mlua::Result<()> {
+	let pane = id.and_then(|id| app.session.pane(id));
+	if pane.is_some_and(|pane| !pane.is_agent()) {
+		return Err(not_agent());
+	}
+	Ok(())
+}
+
 fn resolve(app: &Tern, spec: Value) -> mlua::Result<u64> {
 	let id = resolve_id(app, spec)?.ok_or_else(|| {
 		mlua::Error::runtime(stencil_i18n::tr!("cli.plugins_cx_agents.agent_not_found").into_owned())
@@ -329,6 +340,90 @@ fn resolve(app: &Tern, spec: Value) -> mlua::Result<u64> {
 		return Err(not_agent());
 	}
 	Ok(id)
+}
+
+/// The `request_id` among `opts`.
+fn request_id(opts: Option<&Table>) -> mlua::Result<Option<String>> {
+	Ok(opts
+		.map(|opts| opts.get::<Option<String>>("request_id"))
+		.transpose()?
+		.flatten())
+}
+
+/// The pane `spec` names for a request, which may have closed since.
+#[cfg(desktop)]
+fn request_pane(app: &Tern, spec: Value) -> mlua::Result<u64> {
+	resolve_id(app, spec)?.ok_or_else(|| {
+		mlua::Error::runtime(stencil_i18n::tr!("cli.plugins_cx_agents.agent_not_found").into_owned())
+	})
+}
+
+/// Prompts the agent `spec` names once for `caller`'s request `request`.
+#[cfg(desktop)]
+fn ask_request(
+	app: &mut Tern,
+	caller: &Caller,
+	request: String,
+	spec: Value,
+	text: &str,
+) -> mlua::Result<ops::Admission> {
+	let key = requests::Key::new(caller, request).map_err(mlua::Error::runtime)?;
+	let id = request_pane(app, spec)?;
+	not_other(app, Some(id))?;
+	requests::ask(app, key, id, text, caller.is_carly()).map_err(mlua::Error::runtime)
+}
+
+/// Waits for how `caller`'s request `request` to the agent `spec` names ended.
+#[cfg(desktop)]
+fn wait_request(
+	lua: &mlua::Lua,
+	app: &mut Tern,
+	caller: &Caller,
+	request: String,
+	spec: Value,
+	timeout: u64,
+) -> mlua::Result<AnyUserData> {
+	let key = requests::Key::new(caller, request).map_err(mlua::Error::runtime)?;
+	let id = request_pane(app, spec)?;
+	app.session
+		.requests
+		.outcome(&key, id)
+		.map_err(mlua::Error::runtime)?;
+	crate::plugins::pending::hold(lua, app, "agent_wait", Some(deadline(timeout)?), move |app, _| {
+		app.session
+			.requests
+			.outcome(&key, id)
+			.map(|outcome| outcome.map(|outcome| json!(outcome)))
+			.transpose()
+	})
+}
+
+#[cfg(not(desktop))]
+fn desktop_only() -> mlua::Error {
+	mlua::Error::runtime("request_id needs Tern on a desktop")
+}
+
+#[cfg(not(desktop))]
+fn ask_request(
+	_: &mut Tern,
+	_: &Caller,
+	_: String,
+	_: Value,
+	_: &str,
+) -> mlua::Result<ops::Admission> {
+	Err(desktop_only())
+}
+
+#[cfg(not(desktop))]
+fn wait_request(
+	_: &mlua::Lua,
+	_: &mut Tern,
+	_: &Caller,
+	_: String,
+	_: Value,
+	_: u64,
+) -> mlua::Result<AnyUserData> {
+	Err(desktop_only())
 }
 
 impl UserData for AgentsCx<'_> {
@@ -387,34 +482,41 @@ impl UserData for AgentsCx<'_> {
 			let id = resolve(&app, spec)?;
 			wire::from_json(lua, &json!(recent(app.session.pane(id).expect("resolved agent"), last)))
 		});
-		methods.add_method("ask", |_, cx, (spec, text): (Value, String)| {
+		methods.add_method("ask", |_, cx, (spec, text, opts): (Value, String, Option<Table>)| {
 			let mut app = borrow(&cx.app)?;
+			if let Some(request) = request_id(opts.as_ref())? {
+				return ask_request(&mut app, &cx.caller, request, spec, &text)?
+					.into_result()
+					.map_err(mlua::Error::runtime);
+			}
 			let id = resolve(&app, spec)?;
 			ops::ask(&mut app, id, &text, cx.caller.is_carly()).map_err(mlua::Error::runtime)
 		});
-		methods.add_method("try_ask", |lua, cx, (spec, text): (Value, Value)| {
-			let Value::String(text) = text else {
-				return Err(mlua::Error::FromLuaConversionError {
-					from:    text.type_name(),
-					to:      "string".into(),
-					message: None,
-				});
-			};
-			let text = text.to_str()?;
-			let mut app = borrow(&cx.app)?;
-			let id = resolve_id(&app, spec)?;
-			if id
-				.and_then(|id| app.session.pane(id))
-				.is_some_and(|pane| !pane.is_agent())
-			{
-				return Err(not_agent());
-			}
-			let status = ops::try_ask(&mut app, id, &text, cx.caller.is_carly())
-				.map_err(mlua::Error::runtime)?;
-			let result = lua.create_table_with_capacity(0, 1)?;
-			result.set("status", status)?;
-			Ok(result)
-		});
+		methods.add_method(
+			"try_ask",
+			|lua, cx, (spec, text, opts): (Value, Value, Option<Table>)| {
+				let Value::String(text) = text else {
+					return Err(mlua::Error::FromLuaConversionError {
+						from:    text.type_name(),
+						to:      "string".into(),
+						message: None,
+					});
+				};
+				let text = text.to_str()?;
+				let mut app = borrow(&cx.app)?;
+				let status = if let Some(request) = request_id(opts.as_ref())? {
+					ask_request(&mut app, &cx.caller, request, spec, &text)?.status()
+				} else {
+					let id = resolve_id(&app, spec)?;
+					not_other(&app, id)?;
+					ops::try_ask(&mut app, id, &text, cx.caller.is_carly())
+						.map_err(mlua::Error::runtime)?
+				};
+				let result = lua.create_table_with_capacity(0, 1)?;
+				result.set("status", status)?;
+				Ok(result)
+			},
+		);
 		methods.add_method("interrupt", |_, cx, spec: Value| {
 			let mut app = borrow(&cx.app)?;
 			let id = resolve(&app, spec)?;
@@ -457,14 +559,29 @@ fn start_method<'a, M: UserDataMethods<AgentsCx<'a>>>(methods: &mut M) {
 fn wait_method<'a, M: UserDataMethods<AgentsCx<'a>>>(methods: &mut M) {
 	methods.add_method("wait", |lua, cx, (spec, opts): (Value, Option<Table>)| {
 		let timeout = opts
+			.as_ref()
 			.map(|opts| opts.get::<Option<u64>>("timeout"))
 			.transpose()?
 			.flatten()
 			.unwrap_or(30_000);
 		let mut app = borrow(&cx.app)?;
+		if let Some(request) = request_id(opts.as_ref())? {
+			return wait_request(lua, &mut app, &cx.caller, request, spec, timeout);
+		}
 		let id = resolve(&app, spec)?;
 		wait_idle(lua, &mut app, id, timeout)
 	});
+}
+
+/// The instant `timeout` milliseconds from now.
+fn deadline(timeout: u64) -> mlua::Result<Instant> {
+	Instant::now()
+		.checked_add(Duration::from_millis(timeout))
+		.ok_or_else(|| {
+			mlua::Error::runtime(
+				stencil_i18n::tr!("cli.plugins_cx_agents.timeout_is_too_large").into_owned(),
+			)
+		})
 }
 
 fn wait_idle(
@@ -473,13 +590,7 @@ fn wait_idle(
 	id: u64,
 	timeout: u64,
 ) -> mlua::Result<mlua::AnyUserData> {
-	let deadline = Instant::now()
-		.checked_add(Duration::from_millis(timeout))
-		.ok_or_else(|| {
-			mlua::Error::runtime(
-				stencil_i18n::tr!("cli.plugins_cx_agents.timeout_is_too_large").into_owned(),
-			)
-		})?;
+	let deadline = deadline(timeout)?;
 	let baseline = app
 		.session
 		.pane(id)
@@ -1365,6 +1476,236 @@ pub(crate) mod tests {
 				assert_eq!(*input.lock(), event("new prompt"));
 			}
 		}
+	}
+
+	/// An open `tern acp` chat that takes requests, and what it was sent.
+	#[cfg(desktop)]
+	fn requests_chat(app: &mut Tern) -> (u64, std::sync::Arc<parking_lot::Mutex<Vec<u8>>>) {
+		let id = app
+			.session
+			.new_agent(PathBuf::from("/tmp"), String::from("neutral-agent"), None);
+		let input = neutral_composer(&mut app.session, id, json!({"composerPart": "composer"}));
+		user_var(app, id, "tern_acp_session", "agy:s1");
+		user_var(app, id, tern_acpchat::request::CAPABILITY, "1");
+		(id, input)
+	}
+
+	#[cfg(desktop)]
+	fn user_var(app: &mut Tern, id: u64, name: &str, value: &str) {
+		use stencil_encoding::base64::{Engine as _, STANDARD};
+		let value = STANDARD.encode(value);
+		feed(&mut app.session, id, format!("\x1b]1337;SetUserVar={name}={value}\x07").as_bytes());
+	}
+
+	/// The tokens and texts of the requests in `input`.
+	#[cfg(desktop)]
+	fn requested(input: &parking_lot::Mutex<Vec<u8>>) -> Vec<(String, String)> {
+		let bytes = input.lock();
+		let sent = std::str::from_utf8(&bytes).expect("events");
+		sent
+			.split_terminator("\x1b\\")
+			.map(|event| {
+				let body = event.strip_prefix("\x1b_tsp;e;").expect("an event");
+				let body: Json = serde_json::from_str(body).expect("JSON");
+				assert_eq!(body["ev"], tern_acpchat::request::EVENT);
+				let prop = |name| body[name].as_str().expect("a string").to_owned();
+				(prop("token"), prop("text"))
+			})
+			.collect()
+	}
+
+	/// The awaitable the script left in global `name`, once it settled.
+	#[cfg(desktop)]
+	fn settled(vm: &Vm, name: &str) -> Option<Result<Json, String>> {
+		let wait: AnyUserData = vm.lua().globals().get(name).expect("an awaitable");
+		let id = wait.borrow::<Awaitable>().expect("awaitable").id;
+		let result = vm.outcome(id)?;
+		Some(result.map(|value| serde_json::to_value(&value).expect("plain data")))
+	}
+
+	#[cfg(desktop)]
+	#[test]
+	fn agents_request_is_sent_once_and_its_outcome_outlives_the_pane() {
+		use tern_acpchat::request::REPORT;
+		let (_dir, vm) = agent_vm();
+		let mut app = Tern::new(Session::new(Settings::default(), PathBuf::from("/tmp"), true));
+		let (pane, input) = requests_chat(&mut app);
+		let (other, _) = requests_chat(&mut app);
+		vm.lua().globals().set("pane", lua_id(pane)).expect("pane");
+		vm.lua()
+			.globals()
+			.set("other", lua_id(other))
+			.expect("other");
+		let plugin = Caller::Plugin("test".into());
+		let run = |app: &mut Tern, code: &str| agent_lua(vm.lua(), app, &plugin, code);
+
+		run(
+			&mut app,
+			"opts = {request_id = 'one'}
+			assert(cx.agents:try_ask(pane, 'hello', opts).status == 'accepted')
+			assert(cx.agents:try_ask(pane, 'hello', opts).status == 'accepted')
+			assert(select('#', cx.agents:ask(pane, 'hello', opts)) == 0)
+			assert(not pcall(function() cx.agents:ask(pane, 'other text', opts) end))
+			assert(not pcall(function() cx.agents:try_ask(other, 'hello', opts) end))
+			assert(not pcall(function() cx.agents:wait(other, opts) end))
+			assert(not pcall(function() cx.agents:wait(pane, {request_id = 'two'}) end))
+			late = cx.agents:wait(pane, {request_id = 'one', timeout = 0})
+			waiting = cx.agents:wait(pane, opts)",
+		);
+		let sent = requested(&input);
+		assert_eq!(sent.len(), 1, "{sent:?}");
+		assert_eq!(sent[0].1, "hello");
+		assert!(matches!(settled(&vm, "late"), Some(Err(_))), "the wait timed out");
+
+		// Another plugin's ids are its own.
+		agent_lua(
+			vm.lua(),
+			&mut app,
+			&Caller::Plugin("else".into()),
+			"
+			assert(not pcall(function() cx.agents:wait(pane, opts) end))",
+		);
+
+		// Another window's request ends in the same chat, then this one's,
+		// with one more report before the window looks.
+		let report = |token: &str, reply: &str| {
+			json!({"token": token, "status": "completed", "reply": reply}).to_string()
+		};
+		user_var(&mut app, pane, REPORT, &report("another", "not ours"));
+		app.session.poll();
+		crate::plugins::pending::poll(&mut app);
+		assert_eq!(settled(&vm, "waiting"), None);
+		user_var(&mut app, pane, REPORT, &report(&sent[0].0, "ours"));
+		user_var(&mut app, pane, REPORT, &report("another", "not ours"));
+		app.session.poll();
+		crate::plugins::pending::poll(&mut app);
+		let ours = json!({"status": "completed", "reply": "ours"});
+		assert_eq!(settled(&vm, "waiting"), Some(Ok(ours.clone())));
+
+		app.session.close_pane(pane);
+		app.session.poll();
+		run(
+			&mut app,
+			"again = cx.agents:wait(pane, opts)
+			assert(cx.agents:try_ask(pane, 'hello', opts).status == 'accepted')",
+		);
+		assert_eq!(settled(&vm, "again"), Some(Ok(ours)));
+		assert_eq!(requested(&input).len(), 1);
+	}
+
+	#[cfg(desktop)]
+	#[test]
+	fn agents_request_waits_for_the_running_turn_and_learns_of_a_lost_chat() {
+		let (_dir, vm) = agent_vm();
+		let mut app = Tern::new(Session::new(Settings::default(), PathBuf::from("/tmp"), true));
+		let (pane, input) = requests_chat(&mut app);
+		vm.lua().globals().set("pane", lua_id(pane)).expect("pane");
+		let plugin = Caller::Plugin("test".into());
+		let run = |app: &mut Tern, code: &str| agent_lua(vm.lua(), app, &plugin, code);
+
+		feed(&mut app.session, pane, b"\x1b]7501;state=working\x07");
+		app.session.poll();
+		run(
+			&mut app,
+			"assert(cx.agents:try_ask(pane, 'first', {request_id = 'first'}).status == 'queued')
+			assert(cx.agents:try_ask(pane, 'second', {request_id = 'second'}).status == 'busy')
+			first = cx.agents:wait(pane, {request_id = 'first'})",
+		);
+		app.session.poll();
+		assert_eq!(requested(&input), []);
+		feed(&mut app.session, pane, b"\x1b]7501;state=done\x07");
+		app.session.poll();
+		let sent = requested(&input);
+		assert_eq!(sent.len(), 1);
+
+		// Refused, as the user prompted at the same moment: the pane is free.
+		let refused = json!({"token": sent[0].0, "status": "undelivered"}).to_string();
+		user_var(&mut app, pane, tern_acpchat::request::REPORT, &refused);
+		app.session.poll();
+		crate::plugins::pending::poll(&mut app);
+		assert_eq!(settled(&vm, "first"), Some(Ok(json!({"status": "undelivered"}))));
+		assert_eq!(state(app.session.pane(pane).expect("agent")), "idle");
+
+		// A busy pane took nothing: the id is free. The chat closes under it.
+		run(
+			&mut app,
+			"assert(cx.agents:try_ask(pane, 'second', {request_id = 'second'}).status == 'accepted')
+			second = cx.agents:wait(pane, {request_id = 'second'})",
+		);
+		feed(&mut app.session, pane, b"\x1b_tsp;x;{\"id\":\"s:1\"}\x1b\\");
+		app.session.poll();
+		crate::plugins::pending::poll(&mut app);
+		let lost = settled(&vm, "second").expect("ended").expect("an outcome");
+		assert_eq!(lost["status"], "failed");
+	}
+
+	#[cfg(desktop)]
+	#[test]
+	fn agents_request_dropped_from_the_queue_is_undelivered_and_leaves_no_pane_error() {
+		let (_dir, vm) = agent_vm();
+		let mut app = Tern::new(Session::new(Settings::default(), PathBuf::from("/tmp"), true));
+		let (pane, input) = requests_chat(&mut app);
+		vm.lua().globals().set("pane", lua_id(pane)).expect("pane");
+		feed(&mut app.session, pane, b"\x1b]7501;state=working\x07");
+		app.session.poll();
+		agent_lua(
+			vm.lua(),
+			&mut app,
+			&Caller::Plugin("test".into()),
+			"
+			cx.agents:ask(pane, 'hello', {request_id = 'one'})
+			one = cx.agents:wait(pane, {request_id = 'one'})",
+		);
+		feed(&mut app.session, pane, b"\x1b_tsp;x;{\"id\":\"s:1\"}\x1b\\\x1b]7501;state=idle\x07");
+		app.session.poll();
+		crate::plugins::pending::poll(&mut app);
+		assert_eq!(settled(&vm, "one"), Some(Ok(json!({"status": "undelivered"}))));
+		assert!(input.lock().is_empty());
+		assert_eq!(app.session.pane(pane).expect("pane").agent.error, None);
+	}
+
+	#[cfg(desktop)]
+	#[test]
+	fn agents_request_refuses_what_it_cannot_follow_before_queueing() {
+		let (_dir, vm) = agent_vm();
+		let mut app = Tern::new(Session::new(Settings::default(), PathBuf::from("/tmp"), true));
+		let (pane, input) = requests_chat(&mut app);
+		let omp = app
+			.session
+			.new_agent(PathBuf::from("/tmp"), String::from("omp"), None);
+		let typed = fixture(&mut app.session, omp);
+		vm.lua().globals().set("pane", lua_id(pane)).expect("pane");
+		vm.lua().globals().set("omp", lua_id(omp)).expect("omp");
+		agent_lua(
+			vm.lua(),
+			&mut app,
+			&Caller::Plugin("test".into()),
+			r"
+			local function refused(agent, text, id)
+				local opts = {request_id = id}
+				assert(not pcall(function() cx.agents:ask(agent, text, opts) end))
+				assert(not pcall(function() cx.agents:try_ask(agent, text, opts) end))
+			end
+			refused(omp, 'hello', 'one')
+			refused(pane, '  ', 'one')
+			refused(pane, '/new', 'one')
+			refused(pane, 'hello', ' ')
+			refused(pane, 'hello', string.rep('x', 257))
+			-- Six bytes each in JSON: 33.6 MB of it.
+			refused(pane, string.rep('\1', 5600000), 'one')",
+		);
+		assert!(input.lock().is_empty() && typed.lock().is_empty());
+		let agent = &app.session.pane(pane).expect("pane").agent;
+		assert!(agent.prompt.is_none() && !agent.pending);
+		// None of them took the id.
+		agent_lua(
+			vm.lua(),
+			&mut app,
+			&Caller::Plugin("test".into()),
+			"
+			cx.agents:ask(pane, 'hello', {request_id = 'one'})",
+		);
+		assert_eq!(requested(&input).len(), 1);
 	}
 
 	#[test]

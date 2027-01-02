@@ -473,6 +473,12 @@ impl Session {
 					ShellEvent::Other(Event::MediaNamed(named)) => {
 						self.out.named_media.push((pane.id, named));
 					},
+					#[cfg(desktop)]
+					ShellEvent::Other(Event::UserVar { name, value: Some(value) })
+						if name == tern_acpchat::request::REPORT =>
+					{
+						self.requests.report(&value, &mut pane.agent);
+					},
 					ShellEvent::CloseNotification(_)
 					| ShellEvent::SurfaceChanged(_)
 					| ShellEvent::Other(_) => {},

@@ -29,6 +29,7 @@ use crate::{
 		plan::PlanSheet,
 	},
 	paste::PasteStep,
+	request,
 	transcript::now_ms,
 	view::{
 		self,
@@ -447,8 +448,18 @@ impl App {
 
 	/// A Tern event no handler took.
 	fn tern_event(&mut self, ui: &mut Ui, event: &wire::Event) {
-		let wire::Event::Focus(focus) = event else {
-			return;
+		let focus = match event {
+			wire::Event::Focus(focus) => focus,
+			wire::Event::Unknown(raw)
+				if raw.get("ev").and_then(Value::as_str) == Some(request::EVENT) =>
+			{
+				match serde_json::from_value(Value::Object(raw.clone())) {
+					Ok(prompt) => self.take_request(ui, prompt),
+					Err(err) => tracing::warn!(%err, "a window's request didn't parse"),
+				}
+				return;
+			},
+			_ => return,
 		};
 		if focus.id != INPUT_ID {
 			return;

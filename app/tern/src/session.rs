@@ -170,6 +170,9 @@ pub struct Session {
 	pub nav:               Nav,
 	/// Every pane of every tab.
 	pub panes:             Vec<Pane>,
+	/// The prompts plugins follow by an id of their own, and how they ended.
+	#[cfg(desktop)]
+	pub(crate) requests:   crate::plugins::ops::agents::requests::Requests,
 	/// Last measured tab area in logical pixels, for automatic placement;
 	/// square until the view first lays out.
 	pub(crate) stage_size: stencil_math::Size,
@@ -820,6 +823,8 @@ impl Session {
 			},
 			lenses: lenses.clone(),
 			prompts: prompt::Prompts::default(),
+			#[cfg(desktop)]
+			requests: crate::plugins::ops::agents::requests::Requests::default(),
 			version: 0,
 			ephemeral,
 			#[cfg(any(target_os = "macos", target_os = "linux", windows))]
@@ -5169,8 +5174,8 @@ pub use arrangement::{
 };
 pub use outbox::{Clip, Completing, Outbox, Toast};
 use pane::SurfaceFacts;
+pub(crate) use pane::{AgentTurn, ColdSearch, WakeInput, WakeQueue};
 pub use pane::{Alert, Body, Finished, HibernatedMeta, Pane, PaneNotes, RAN, Ran, Running};
-pub(crate) use pane::{ColdSearch, WakeInput, WakeQueue};
 pub use poll::Polled;
 pub use tab::{Space, Tab, TabColor};
 pub(crate) mod attach;
