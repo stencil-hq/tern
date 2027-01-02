@@ -754,11 +754,11 @@ impl App {
 	}
 
 	/// `session/close` of `session`, replaced by another or a side question's
-	/// fork, when the agent supports it.
-	pub(super) fn close_session(&mut self, session: acp::SessionId) {
+	/// fork, when the agent supports it; `what` the answer is for.
+	pub(super) fn close_session(&mut self, session: acp::SessionId, what: Pending) {
 		if self.agent.can_close() {
 			let request = acp::CloseSessionRequest::new(session);
-			self.request(acp::AGENT_METHOD_NAMES.session_close, &request, Pending::Close);
+			self.request(acp::AGENT_METHOD_NAMES.session_close, &request, what);
 		}
 	}
 
@@ -876,7 +876,7 @@ impl App {
 		if let Some(old) = self.session.id.take_if(|old| *old != id) {
 			self.prompts.claude = super::ClaudeCycle::default();
 			self.stop_asides();
-			self.close_session(old);
+			self.close_session(old, Pending::Close);
 			self.status.clear(ui);
 		}
 		if let Some((_, place)) = self.session.moving.take_if(|(session, _)| *session == id) {

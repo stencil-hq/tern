@@ -19,7 +19,7 @@ use stencil_thread::{Qos, Wake};
 use tokio::io::AsyncReadExt as _;
 
 const LIMIT: u64 = 256 * 1024;
-const TIMEOUT: Duration = Duration::from_secs(10);
+pub(super) const TIMEOUT: Duration = Duration::from_secs(10);
 
 #[derive(Default)]
 pub(crate) struct Reader {
@@ -72,15 +72,18 @@ impl Reader {
 /// The earliest version verified to answer `agy usage --json` without
 /// probing the terminal. Older or unrecognized clients are never run.
 pub fn supports(version: &str) -> bool {
-	let mut parts = version.strip_prefix('v').unwrap_or(version).split('.');
-	let mut number = || parts.next()?.parse::<u32>().ok();
-	matches!((number(), number(), number()), (Some(a),Some(b),Some(c)) if (a,b,c) >= (1,6,1))
-		&& parts.next().is_none()
+	super::at_least(version, (1, 6, 1))
 }
 
 async fn run(mut command: Command, timeout: Duration) -> Option<QuotaStatus> {
+	command.args(["usage", "--json"]);
+	parse(&output(command, timeout).await?)
+}
+
+/// What an agy subcommand prints, kept from a terminal and a browser; `None`
+/// unless it succeeds within `timeout`.
+pub(super) async fn output(mut command: Command, timeout: Duration) -> Option<Vec<u8>> {
 	command
-		.args(["usage", "--json"])
 		.stdin(Stdio::null())
 		.stdout(Stdio::piped())
 		.stderr(Stdio::null())
@@ -111,7 +114,7 @@ async fn run(mut command: Command, timeout: Duration) -> Option<QuotaStatus> {
 		child.wait().await.ok()
 	};
 	match tokio::time::timeout(timeout, read).await {
-		Ok(Some(status)) if status.success() => parse(&bytes),
+		Ok(Some(status)) if status.success() => Some(bytes),
 		Ok(Some(_)) => None,
 		_ => {
 			#[cfg(unix)]

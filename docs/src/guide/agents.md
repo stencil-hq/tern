@@ -121,6 +121,9 @@ even while a turn runs. A copy of the session answers in a note where you
 asked, with the chat's model and settings; the chat itself never sees the
 question or the answer. Tool calls that would need your approval are denied.
 Each question starts from the chat as it is, not from earlier side questions.
+With Tern's built-in Antigravity (not a custom agent) and Antigravity 1.6.7 or
+newer, the copy is deleted a moment after the question ends. If you close the
+chat before that, the copy can stay in Antigravity's list.
 When Antigravity can't copy the session (an old version, or a chat that ran
 subagents), Tern says so and sends nothing to the chat.
 

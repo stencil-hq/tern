@@ -118,6 +118,65 @@ fn a_side_question_is_answered_in_its_note_while_the_turn_goes_on() {
 	assert!(!chat.says("late"));
 }
 
+#[cfg(unix)]
+#[test]
+fn only_the_closed_copy_a_side_question_was_asked_in_is_deleted() {
+	use std::os::unix::fs::PermissionsExt as _;
+
+	let home = tempfile::tempdir().expect("a home");
+	let program = home.path().join("agy");
+	std::fs::write(&program, "#!/bin/sh\nprintf '%s\\n' \"$@\" >> \"$0.ran\"\n").expect("an agy");
+	std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700)).expect("chmod");
+	let id = |n: u32| format!("00000000-0000-0000-0000-{n:012}");
+	// Chat 0, whose side question was answered in copy `n`.
+	let answered = |version: &str, n: u32| {
+		let mut init = init();
+		init["agentInfo"]["version"] = json!(version);
+		let mut chat = Chat::with(init);
+		chat.app.session.id = Some(acp::SessionId::new(id(0)));
+		chat.app.home = Some(home.path().to_owned());
+		chat.app.agent.spec = Some(stencil_acp::launch::Spec {
+			program: program.clone(),
+			args:    vec!["acp".to_owned()],
+			env:     Vec::new(),
+		});
+		chat.ask_aside("why?", &id(n));
+		chat.aside_reply(Step::Ask, Ok(json!({"stopReason": "end_turn"})));
+		chat
+	};
+	let closed = || Ok(json!({}));
+
+	// Not before agy closed it, nor if it won't.
+	let _closing = answered("1.6.7", 1);
+	answered("1.6.7", 2).aside_reply(Step::Close, Err(RpcError::new(-32603, "busy")));
+	// Nor by an agy that would delete one in use, or by a custom agent.
+	answered("1.6.6", 3).aside_reply(Step::Close, closed());
+	let mut custom = answered("1.6.7", 4);
+	custom.app.launch.agent.id = "mine".to_owned();
+	custom.aside_reply(Step::Close, closed());
+	// Never the chat itself, also once another one is open.
+	for open in [0, 5] {
+		let mut chat = answered("1.6.7", 0);
+		chat.app.session.id = Some(acp::SessionId::new(id(open)));
+		chat.aside_reply(Step::Close, closed());
+	}
+
+	// This copy's file stays, so it is tried every time. It comes last: by then
+	// any of the others would have run as well.
+	let saved = home.path().join(".gemini/antigravity-cli/conversations");
+	std::fs::create_dir_all(&saved).expect("agy's folder");
+	std::fs::write(saved.join(format!("{}.db", id(6))), "").expect("the copy");
+	answered("1.6.7", 6).aside_reply(Step::Close, closed());
+	let ran = || std::fs::read_to_string(home.path().join("agy.ran")).unwrap_or_default();
+	let tried = format!("conversations\nclean\n--yes\n{}\n", id(6)).repeat(4);
+	let deadline = Instant::now() + Duration::from_secs(30);
+	while ran().len() < tried.len() {
+		assert!(Instant::now() < deadline, "the copy stayed: {:?}", ran());
+		std::thread::sleep(Duration::from_millis(5));
+	}
+	assert_eq!(ran(), tried);
+}
+
 #[test]
 fn a_side_question_the_agent_cant_take_says_so_and_stays_out_of_the_chat() {
 	// An Antigravity from before it forked sessions.
