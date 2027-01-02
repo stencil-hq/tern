@@ -90,6 +90,9 @@ impl View {
 						}
 						if kind == EventKind::PointerDown {
 							kinds::web::pressed(&mut st, doc, &rc, ev.target);
+							if el == dock {
+								acts::edit_queue(&mut st, doc, ev);
+							}
 						}
 						acts::outside(&mut st, doc, kind, ev.target, ev.mods);
 					}
@@ -107,6 +110,8 @@ impl View {
 					ev.stop();
 				} else if el == main {
 					crate::times::tap(&mut st, doc, ev);
+				} else if el == dock {
+					acts::edit_queue(&mut st, doc, ev);
 				}
 			});
 		}

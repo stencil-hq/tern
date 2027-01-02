@@ -13,6 +13,12 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Changed
+
+#### omp & agent chats
+
+- In omp, click anywhere on a queued message to edit the queue
+
 ## 1.1.0
 
 ### Added

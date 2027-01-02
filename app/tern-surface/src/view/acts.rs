@@ -404,10 +404,7 @@ pub(super) fn common_actions(cx: &mut Cx<'_>, node: &Node, m: &mut Mounted) {
 		};
 		// A link opens, and a claimed one (`md`'s `links`) is its own action on
 		// the same node.
-		if st.link_click(ui, ev).is_some()
-			|| click_selected(ui)
-			|| ui.closest(ev.target, "a[data-claimed]").is_some()
-		{
+		if click_reserved(st, ui, ev) {
 			return;
 		}
 		ev.stop();
@@ -573,6 +570,54 @@ pub fn menu_entries(mut items: Vec<MenuItem>, copy: &str) -> Vec<MenuItem> {
 		items.push(MenuItem { icon: rich.then(|| "copy".to_owned()), ..MenuItem::new("copy", copy) });
 	}
 	items
+}
+
+/// A selection or link, including a program-owned markdown link, takes
+/// precedence over a containing row's click action.
+fn click_reserved(st: &State, ui: &stencil_ui::Document, ev: &Event) -> bool {
+	click_selected(ui)
+		|| st.link_click(ui, ev).is_some()
+		|| ui.closest(ev.target, "a[data-claimed]").is_some()
+}
+
+/// Existing omp versions put the queue's only Edit action on the first
+/// line. Forward bare row clicks to it at the dock, after links and any
+/// explicit actions (including newer per-row actions) have had first say.
+pub(super) fn edit_queue(st: &mut State, ui: &mut stencil_ui::Document, ev: &mut Event) {
+	const ITEM: &str = "[data-role='omp.queue.item'][data-id]:not(.sf-hidden):not(.sf-void)";
+	let press = ev.kind == EventKind::PointerDown;
+	if press {
+		if !stencil_ui::Keymap::HOST.ctrl_click_is_secondary()
+			|| ev.button != PointerButton::Primary
+			|| !ev.mods.secondary
+		{
+			return;
+		}
+	} else if ev.mods != Modifiers::default() {
+		return;
+	}
+	let Some(queue) = ui.closest(ev.target, ITEM).and_then(|row| ui.parent(row)) else {
+		return;
+	};
+	// A row exiting in Reader loses its id but keeps its Edit child.
+	let Some(&edit) = ui
+		.children(queue)
+		.iter()
+		.filter(|&&item| ui.matches(item, ITEM))
+		.flat_map(|&item| ui.children(item))
+		.find(|&&el| ui.matches(el, ".sf-queue-edit[data-id]:not(.sf-hidden):not(.sf-void)"))
+	else {
+		return;
+	};
+	if press {
+		// The terminal opens its menu on press. Control may be up by release.
+		ui.deny_click();
+	} else if !click_reserved(st, ui, ev)
+		&& let Some(id) = ui.attr(edit, "data-id").and_then(|v| v.text())
+		&& st.click(ui, &id.into_owned(), ev)
+	{
+		ev.stop();
+	}
 }
 
 /// Whether the click being handled ended a text selection.

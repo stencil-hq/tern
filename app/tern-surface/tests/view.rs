@@ -6267,6 +6267,216 @@ fn the_composer_rim_and_context_label_still_clear_a_mode_chip_after_a_dock_updat
 	);
 }
 
+fn queued_lines() -> Pane {
+	let mut pane = Pane::new();
+	pane.frame(json!([
+		["add", "main", "s1", null, {"id": "main", "k": "col"}],
+		["add", "dock", "s1", null, {"id": "dock", "k": "col", "c": [
+			{"id": "q", "k": "col", "p": {"role": "omp.queue"}, "c": [
+				{"id": "first", "k": "row", "p": {"role": "omp.queue.item"}, "c": [
+					{"id": "send", "k": "icon", "p": {"name": "send"}},
+					{"id": "prompt", "k": "text", "p": {"text": "Update the example", "grow": 1}},
+					{"id": "edit", "k": "row", "p": {"role": "omp.queue.edit", "actions": {"click": "queue.edit"}},
+						"c": [{"id": "label", "k": "text", "p": {"text": "Edit"}}]},
+				]},
+				{"id": "second", "k": "row", "p": {"role": "omp.queue.item"}, "c": [
+					{"id": "attachment", "k": "text", "p": {"grow": 1, "spans": [
+						{"t": "#20", "href": "https://example.com/image"}, {"t": " See attachment"},
+					]}},
+				]},
+			]},
+		]}],
+	]));
+	pane.sync();
+	elapse(&mut pane, 600.0);
+	pane.events();
+	pane
+}
+
+#[test]
+fn clicking_any_queued_line_edits_once_but_selecting_text_does_not() {
+	let mut pane = queued_lines();
+	let rect = |pane: &mut Pane, id| pane.app.ui.rect(pane.el(id).expect("drawn")).raw();
+	let second = rect(&mut pane, "second");
+	for at in [
+		rect(&mut pane, "send").center(),
+		rect(&mut pane, "prompt").origin() + 5.0,
+		rect(&mut pane, "label").center(),
+		rect(&mut pane, "attachment").origin() + 5.0,
+		Vec2::new(second.max().x - 3.0, second.center().y),
+	] {
+		pane.press(at, 1);
+		pane.release(at);
+		pane.sync();
+		let events = pane.events();
+		assert_eq!(events.len(), 1, "at {at:?}: {events:?}");
+		assert_eq!(events[0]["act"], "queue.edit");
+		assert_eq!(events[0]["id"], "edit");
+	}
+	let text = rect(&mut pane, "prompt");
+	let from = Vec2::new(text.x + 2.0, text.center().y);
+	drag_select(&mut pane, from, from + Vec2::new(64.0, 0.0));
+	pane.sync();
+	assert!(!stencil_ui::input::selection_text(&pane.app.ui).is_empty());
+	assert!(pane.events().is_empty());
+}
+
+#[test]
+fn queued_lines_respect_plain_link_opening() {
+	let mut pane = queued_lines();
+	pane.plain = true;
+	pane.sync();
+	let link = pane.app.ui.query_all(".sf-link").unwrap()[0];
+	pane.click(link);
+	pane.sync();
+	assert_eq!(pane.view.take(), [Output::Open {
+		target: "https://example.com/image".into(),
+		mods:   Modifiers::default(),
+	}]);
+	assert!(pane.events().is_empty());
+}
+
+#[test]
+fn queued_lines_do_not_forward_an_unrelated_edit_action() {
+	let mut pane = queued_lines();
+	pane.frame(json!([["set", "edit", {"actions": {"click": "unqueue-last"}}]]));
+	pane.sync();
+	pane.click_id("prompt");
+	pane.click_id("second");
+	assert!(pane.events().is_empty());
+	pane.click_id("label");
+	let events = pane.events();
+	assert_eq!(events.len(), 1);
+	assert_eq!(events[0]["act"], "unqueue-last");
+	let control = Modifiers { secondary: true, ..Modifiers::default() };
+	pane.click_with(pane.el("label").unwrap(), control);
+	pane.sync();
+	let events = pane.events();
+	assert_eq!(events.len(), 1);
+	assert_eq!(events[0]["act"], "unqueue-last");
+	assert_eq!(events[0]["mods"], json!(["ctrl"]));
+}
+
+#[test]
+fn hidden_edit_controls_do_not_offer_actions_on_other_queued_lines() {
+	for hidden in ["first", "edit", "label"] {
+		let mut pane = queued_lines();
+		pane.frame(json!([["set", hidden, {"hidden": true}]]));
+		pane.sync();
+		let row = pane.el("second").unwrap();
+		assert!(
+			!pane
+				.app
+				.ui
+				.node(row)
+				.style()
+				.computed
+				.is(Property::Cursor, Keyword::Pointer)
+		);
+		pane.click_id("second");
+		assert!(pane.events().is_empty(), "hidden {hidden}");
+	}
+}
+
+#[test]
+fn explicit_actions_on_queued_lines_take_precedence_over_the_fallback() {
+	let mut pane = queued_lines();
+	pane.frame(json!([["set", "second", {"actions": {"click": "queue.edit"}}]]));
+	pane.sync();
+	pane.click_id("second");
+	pane.sync();
+	let events = pane.events();
+	assert_eq!(events.len(), 1);
+	assert_eq!(events[0]["id"], "second");
+	assert_eq!(events[0]["act"], "queue.edit");
+}
+
+#[test]
+fn modified_clicks_on_queued_lines_preserve_edit_and_open_links() {
+	let mut pane = queued_lines();
+	let primary = Modifiers { primary: true, ..Modifiers::default() };
+	let control = Modifiers { secondary: true, ..Modifiers::default() };
+	let shift = Modifiers { shift: true, ..Modifiers::default() };
+	let alt = Modifiers { alt: true, ..Modifiers::default() };
+	for (mods, name) in [(shift, "shift"), (alt, "alt"), (primary, "meta")] {
+		pane.click_with(pane.el("label").unwrap(), mods);
+		pane.sync();
+		let events = pane.events();
+		assert_eq!(events.len(), 1, "{mods:?}");
+		assert_eq!(events[0]["act"], "queue.edit");
+		assert_eq!(events[0]["id"], "edit");
+		assert_eq!(events[0]["mods"], json!([name]));
+	}
+	for id in ["prompt", "second"] {
+		for mods in [primary, control, shift, alt] {
+			pane.click_with(pane.el(id).unwrap(), mods);
+			pane.sync();
+			assert!(pane.events().is_empty(), "{id} with {mods:?}");
+		}
+	}
+	let link = pane.el("attachment").unwrap();
+	pane.click_with(link, primary);
+	pane.sync();
+	assert_eq!(pane.view.take(), [Output::Open {
+		target: "https://example.com/image".into(),
+		mods:   primary,
+	}]);
+	if stencil_ui::Keymap::HOST.ctrl_click_is_secondary() {
+		pane.click_with(pane.el("label").unwrap(), control);
+		pane.sync();
+		assert!(pane.events().is_empty(), "a context click on Edit must not edit");
+		pane.plain = true;
+		pane.sync();
+		let r = pane.app.ui.rect(link).raw();
+		let at = Vec2::new(r.x + 4.0, r.center().y);
+		pane.app.ui.handle_input(InputEvent::PointerDown {
+			x:       at.x,
+			y:       at.y,
+			button:  PointerButton::Primary,
+			clicks:  1,
+			pointer: Pointer::default(),
+			mods:    control,
+		});
+		pane.release(at);
+		pane.sync();
+		assert!(pane.view.take().is_empty(), "a context click neither edits nor opens");
+	}
+}
+
+#[test]
+fn queued_lines_use_the_live_edit_while_the_first_line_is_exiting() {
+	let mut pane = queued_lines();
+	let first = pane.el("first").unwrap();
+	let second = pane.el("second").unwrap();
+	let clickable = |pane: &Pane| {
+		pane
+			.app
+			.ui
+			.node(second)
+			.style()
+			.computed
+			.is(Property::Cursor, Keyword::Pointer)
+	};
+	assert!(clickable(&pane));
+	pane.frame(json!([["del", "first"]]));
+	pane.sync();
+	assert!(!clickable(&pane), "the departing Edit no longer offers a click");
+	pane.click_id("second");
+	assert!(pane.events().is_empty());
+
+	pane.frame(json!([["add", "replacement", "second", null, {"id": "replacement", "k": "row",
+		"p": {"role": "omp.queue.edit", "actions": {"click": "queue.edit"}},
+		"c": [{"id": "new-label", "k": "text", "p": {"text": "Edit"}}]}]]));
+	pane.sync();
+	assert!(pane.app.ui.has_class(first, "sf-ghost"));
+	assert!(clickable(&pane));
+	pane.click_id("second");
+	let events = pane.events();
+	assert_eq!(events.len(), 1);
+	assert_eq!(events[0]["id"], "replacement");
+	assert_eq!(events[0]["act"], "queue.edit");
+}
+
 /// A mode chip budding from the composer's rim takes room over the
 /// composer: a row above it in the dock glides up into place instead of
 /// jumping there, and back down once the chip has gone.

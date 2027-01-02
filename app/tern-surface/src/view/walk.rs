@@ -617,6 +617,13 @@ fn common(cx: &mut Cx<'_>, node: &Node, m: &mut Mounted) {
 			role
 		},
 	);
+	// ACP reuses the Edit role for taking back just the last prompt.
+	ui.toggle_class(
+		el,
+		"sf-queue-edit",
+		role == Some("omp.queue.edit")
+			&& p.obj("actions").and_then(|a| a.str("click")) == Some("queue.edit"),
+	);
 	// A fleet part's state, for sheets (`omp-fleet.css`): a receipt's or
 	// addressee's `status`, a thread step's `state`.
 	// Other kinds keep these attributes their own.

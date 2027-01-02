@@ -2174,15 +2174,37 @@
 		height: 20px;
 		padding: 0 8px 0 4px;
 		border-radius: var(--ctl-r-sm);
-		font: 500 12px/1 var(--sans);
 		color: var(--t3);
+		font: 500 12px/1 var(--sans);
 		transition:
 			background-color 0.15s var(--ease),
 			color 0.15s var(--ease),
 			transform 0.3s var(--out);
 	}
+	.sf-col[data-role='omp.queue']:has(
+			> [data-role='omp.queue.item'][data-id]:not(.sf-hidden):not(.sf-void)
+				> .sf-queue-edit[data-id]:not(.sf-hidden):not(.sf-void)
+		)
+		> [data-role='omp.queue.item'][data-id]:not(.sf-hidden):not(.sf-void) {
+		cursor: pointer;
+		transition:
+			background-color 0.15s var(--ease),
+			color 0.15s var(--ease);
+		> .sf-text {
+			user-select: text;
+			-webkit-user-select: text;
+		}
+		&:hover {
+			background: var(--fill-3);
+			color: var(--t1);
+			transition-duration: 0s;
+		}
+		&:active {
+			background: var(--fill-4);
+		}
+	}
+	:where([data-role='omp.queue.item']:hover) .sf-queue-edit,
 	[data-role='omp.queue.edit']:hover {
-		background: var(--fill-3);
 		color: var(--t1);
 		transition:
 			background-color 0s,
@@ -2190,9 +2212,16 @@
 			transform 0.3s var(--out);
 	}
 	[data-role='omp.queue.edit']:active {
-		background: var(--fill-4);
 		transform: scale(0.97);
 		transition: transform 0.1s var(--out);
+	}
+	[data-role='omp.queue.edit']:not(.sf-queue-edit) {
+		&:hover {
+			background: var(--fill-3);
+		}
+		&:active {
+			background: var(--fill-4);
+		}
 	}
 	[data-role='omp.queue.edit'] .kbd {
 		height: 15px;
