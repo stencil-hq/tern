@@ -13,6 +13,10 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Added
+
+- **Shared sessions across windows**: opening a second window attaches to your existing sessions and tabs on this machine, so each window can focus a different tab or split pane of the same session while edits stay in sync
+
 ## 1.1.0
 
 ### Added

@@ -8,51 +8,55 @@ use crate::daemon::{identity::Actor, wire::Showing};
 pub(super) struct Windows {
 	/// The structure the last window of each key sent, by window key. None
 	/// names a pane to show ([`without_reveal`]).
-	pub(super) layouts:    BTreeMap<String, String>,
+	pub(super) layouts:     BTreeMap<String, String>,
 	/// Commands excluded from Agents for this pane's lifetime. Older
 	/// layout writers discard fields they don't know.
-	pub(super) terminals:  HashMap<u64, Option<String>>,
+	pub(super) terminals:   HashMap<u64, Option<String>>,
 	/// The revision of each window key's structure, by window key: what
 	/// `revision` was when it changed last ([`Windows::revise`]), also when
 	/// that left nothing to keep in `layouts`, until no client uses the key
 	/// ([`Daemon::retire_revision`]); a key without one has none (0). A
 	/// script's edit goes in only over the revision it edited
 	/// ([`Request::SwapLayout`]).
-	pub(super) revisions:  HashMap<String, u64>,
+	pub(super) revisions:   HashMap<String, u64>,
 	/// The last revision a structure got.
-	pub(super) revision:   u64,
+	pub(super) revision:    u64,
 	/// The window keys whose last window, one of this machine's
 	/// ([`ClientKind::Window`]), left without closing for good (killed,
 	/// crashed, quit, its connection lost) and that no window of this
 	/// machine showed since, whether or not another machine mirrors them:
 	/// a launch beside another window takes their sessions
 	/// ([`Daemon::dropped_for_launch`]).
-	pub(super) dropped:    stencil_hash::HashSet<String>,
+	pub(super) dropped:     stencil_hash::HashSet<String>,
 	/// The next window's id block.
-	pub(super) next_block: u64,
+	pub(super) next_block:  u64,
 	/// The window focused last (browser ops go to it).
-	pub(super) focused:    Option<u64>,
+	pub(super) focused:     Option<u64>,
 	/// The window whose sizes apply, by window key.
-	pub(super) sizing:     HashMap<String, u64>,
+	pub(super) sizing:      HashMap<String, u64>,
+	/// The window whose size applies to each pane (when two windows share a
+	/// window key and view different panes, each sizes the panes it shows; a
+	/// pane both show takes the focused/most recently sizing window's size).
+	pub(super) pane_sizing: HashMap<u64, u64>,
 	/// The panes no window shows, and the live surface last told it is
 	/// hidden (TSP `visible`, [`Daemon::tell_sight`]).
-	pub(super) unseen:     stencil_hash::HashMap<u64, Option<SurfaceId>>,
+	pub(super) unseen:      stencil_hash::HashMap<u64, Option<SurfaceId>>,
 	/// What each pane's live surface last heard of its checkout (TSP
 	/// `checkout`, [`Daemon::tell_checkout`]): the surface (`None`: none
 	/// was live) and whether the window whose sizes apply shows it.
-	pub(super) checkouts:  stencil_hash::HashMap<u64, (Option<SurfaceId>, bool)>,
+	pub(super) checkouts:   stencil_hash::HashMap<u64, (Option<SurfaceId>, bool)>,
 	/// The revision of every window key's structures together, as windows
 	/// showing every window hold them ([`Daemon::every_layout`]): the last
 	/// one a window key's structure got, or a later one when one went or
 	/// their sessions were reordered.
-	pub(super) every:      u64,
+	pub(super) every:       u64,
 	/// The session order of every window key's structures together, as a
 	/// window showing every window last published it ([`every::merge`]).
-	pub(super) order:      Vec<u64>,
+	pub(super) order:       Vec<u64>,
 	/// What each device's window showing every window last showed itself: its
 	/// next one opens there ([`Daemon::every_layout`]), after a restart of
 	/// this daemon too ([`wire::State::showing`]).
-	pub(super) showing:    stencil_hash::HashMap<Actor, Showing>,
+	pub(super) showing:     stencil_hash::HashMap<Actor, Showing>,
 }
 
 impl Windows {
@@ -136,6 +140,20 @@ impl Windows {
 			.collect();
 		for window in &held {
 			self.sizing.remove(window);
+		}
+		held
+	}
+
+	/// The panes whose sizes client `id` held, which now apply nowhere: it left.
+	pub(super) fn release_pane_sizes(&mut self, id: u64) -> Vec<u64> {
+		let held: Vec<u64> = self
+			.pane_sizing
+			.iter()
+			.filter(|&(_, &holder)| holder == id)
+			.map(|(&pane, _)| pane)
+			.collect();
+		for pane in &held {
+			self.pane_sizing.remove(pane);
 		}
 		held
 	}
@@ -451,21 +469,17 @@ fn restore_legacy_folders(kept: &str, incoming: &str) -> Option<String> {
 	changed.then(|| layout.to_string())
 }
 
-/// The first window's structure `layout` with `"windows"`: the keys of
-/// the other windows whose structures no window shows, for it to open
-/// (`crate::session::attach::Structure::windows`). Without any, or when
-/// it does not read, `layout` as it is.
-pub(super) fn with_windows(layout: &str, windows: &[&str]) -> String {
-	if windows.is_empty() {
-		return layout.to_owned();
-	}
+/// The structure `layout` with `"new_session": true` so a fresh local
+/// window launched beside an already-attached window opens on a newly
+/// generated session while still seeing every active session.
+pub(super) fn with_new_session(layout: &str) -> String {
 	let Ok(mut value) = serde_json::from_str::<serde_json::Value>(layout) else {
 		return layout.to_owned();
 	};
 	let Some(object) = value.as_object_mut() else {
 		return layout.to_owned();
 	};
-	object.insert(String::from("windows"), serde_json::json!(windows));
+	object.insert(String::from("new_session"), serde_json::Value::Bool(true));
 	value.to_string()
 }
 
@@ -524,25 +538,23 @@ pub(super) fn without_panes(layout: &str, gone: &[u64]) -> String {
 
 impl Daemon {
 	/// The structure of window key `window` a window of that key is
-	/// welcomed with; a launch's or a restart's `first` window
-	/// ([`Daemon::opens_kept`]) that is local also gets the other keys whose
-	/// structure no window of this machine shows ([`with_windows`]), the
-	/// first window's among them, for it to open their windows.
+	/// welcomed with. Desktop windows share one session pool under `""` and
+	/// reopen as a single window; when a fresh local window attaches beside
+	/// another local window already showing that key, its welcome marks
+	/// `new_session` so it opens a fresh generated-name session.
 	pub(super) fn welcome_layout(
 		&self,
 		window: &str,
-		first: bool,
+		fresh: bool,
 		kind: ClientKind,
 	) -> Option<String> {
-		let layout = self.windows.layouts.get(window);
-		if !first || kind != ClientKind::Window {
-			return layout.cloned();
-		}
-		let detached: Vec<&str> = self.detached().filter(|&key| key != window).collect();
-		match layout {
-			Some(layout) => Some(with_windows(layout, &detached)),
-			None if detached.is_empty() => None,
-			None => Some(with_windows("{}", &detached)),
+		let beside =
+			fresh && kind == ClientKind::Window && window.is_empty() && self.shown_here(window);
+		match self.windows.layouts.get(window) {
+			Some(layout) if beside => Some(with_new_session(layout)),
+			Some(layout) => Some(layout.clone()),
+			None if beside => Some(String::from(r#"{"new_session":true}"#)),
+			None => None,
 		}
 	}
 
@@ -558,28 +570,6 @@ impl Daemon {
 			.keys()
 			.map(String::as_str)
 			.filter(move |&key| reopens(key) && !self.shown_here(key))
-	}
-
-	/// Whether window client `id`, saying hello for window key `window`
-	/// (`fresh`: afresh), opens the other kept windows
-	/// ([`Daemon::welcome_layout`]): it is the first window of a launch
-	/// (asking afresh for the empty key) or of a restart's replacement
-	/// (taking its first key as it is, whatever key that is: the window
-	/// that restarted may have shown another than the empty one, whose
-	/// sessions the daemon still keeps), so the first of its process
-	/// attached here. One whose process the system did not say counts by
-	/// its key alone, as the empty one's.
-	///
-	/// A window its own process reopens beside its first (a kept window,
-	/// the tray's Reopen Window, `tern reopen`) opens none: its first did.
-	pub(super) fn opens_kept(&self, id: u64, window: &str, fresh: bool) -> bool {
-		let Some(pid) = self.clients.get(&id).and_then(|c| c.conn.pid) else {
-			return window.is_empty();
-		};
-		let beside = self.clients.iter().any(|(&conn, c)| {
-			conn != id && c.conn.ready && c.conn.kind.is_window() && c.conn.pid == Some(pid)
-		});
-		!beside && (window.is_empty() || !fresh)
 	}
 
 	/// The kept window a launch's first window takes instead of the empty
@@ -718,19 +708,13 @@ impl Daemon {
 			.any(|c| c.conn.ready && c.conn.kind == ClientKind::Window && c.key.shows(key))
 	}
 
-	/// The window key a window asking for `asked` attaches as: `asked`,
-	/// unless it opens afresh (`fresh`: a launch, New Window) while another
-	/// window of the daemon's own user shows that key
-	/// ([`Daemon::shown_here`]), or (a numbered key) its structure waits for
-	/// its own window to reopen. Then a launch's first window of this
-	/// machine (the empty key; by `kind` a window, not a script, that the
-	/// network service did not vouch for, `vouched`) takes the sessions a
-	/// window of this machine left running ([`Daemon::dropped_for_launch`]),
-	/// if there are any; any other (New Window among them) gets the lowest
-	/// key from 2 that no window (another machine's included) shows and no
-	/// structure holds: a window of its own. Another machine's window
-	/// (`vouched` for, and a window) may take kept sessions instead
-	/// ([`Daemon::orphan_for`]).
+	/// The window key a window asking for `asked` attaches as.
+	///
+	/// Local windows sharing the default empty key (`""`) stay on `""` so
+	/// every desktop window sees and mirrors the same shared session pool.
+	/// Explicit numbered keys asked afresh still allocate a distinct key
+	/// when busy (for legacy clients/tests), and another machine's window
+	/// (`vouched`) may take kept sessions via [`Daemon::orphan_for`].
 	pub(super) fn claim(
 		&self,
 		asked: String,
@@ -745,16 +729,12 @@ impl Daemon {
 			tracing::info!(asked = %asked, kept = %kept, "remote window takes kept sessions");
 			return kept;
 		}
+		if asked.is_empty() && !vouched && kind.is_window() {
+			return asked;
+		}
 		let held = |key: &str| !key.is_empty() && self.windows.layouts.contains_key(key);
 		if !fresh || !(self.shown_here(&asked) || held(&asked)) {
 			return asked;
-		}
-		// A window, not a script or the tray: a hello cannot claim to be
-		// another machine's.
-		let launch = asked.is_empty() && !vouched && kind.is_window();
-		if launch && let Some(kept) = self.dropped_for_launch() {
-			tracing::info!(kept = %kept, "launch takes a dropped window's sessions");
-			return kept;
 		}
 		// Every taken key is a client's or a structure's, so one of the first
 		// `clients + layouts + 1` numbers is free.
@@ -786,32 +766,6 @@ impl Daemon {
 				window_key(key.as_str()) && !self.shows(key) && !pane_ids(layout).is_empty()
 			})
 			.map(|(key, _)| key.as_str())
-			// Keys count from 2 after the empty one: shorter is lower.
-			.min_by_key(|key| (key.len(), *key))
-			.map(str::to_owned)
-	}
-
-	/// The key whose sessions a launch's first window takes, beside another
-	/// window of this machine showing the first key, rather than a key of
-	/// its own; `None` for none: the lowest key whose window of this machine
-	/// left without closing for good and none of this machine showed since
-	/// ([`Daemon::dropped`]), and whose structure still names panes. That
-	/// window was killed, crashed or replaced by a relaunch: without this
-	/// each relaunch would leave its programs running unseen, and the next
-	/// launch with no window open would reopen them all.
-	pub(super) fn dropped_for_launch(&self) -> Option<String> {
-		self
-			.windows
-			.dropped
-			.iter()
-			.map(String::as_str)
-			.filter(|&key| {
-				self
-					.windows
-					.layouts
-					.get(key)
-					.is_some_and(|layout| !pane_ids(layout).is_empty())
-			})
 			// Keys count from 2 after the empty one: shorter is lower.
 			.min_by_key(|key| (key.len(), *key))
 			.map(str::to_owned)
@@ -1104,22 +1058,102 @@ impl Daemon {
 	}
 
 	/// Client `from`'s sizes apply to window key `window`'s panes from now
-	/// on: each of them takes the size the client last asked for, which went
-	/// unapplied while another window's applied.
+	/// on: panes this client shows (or all panes it sized if it has not yet
+	/// reported `Request::Shown`) take the size it last asked for, leaving
+	/// panes shown exclusively by another window on the same key at that
+	/// window's size. Preserves a no-op when `from` already owns those panes
+	/// at the same dimensions and owns the key, so redundant `Focus`
+	/// notifications on input do not dirty pane state or rescan checkouts.
 	fn take_key_sizes(&mut self, from: u64, window: &str) {
 		let Some(client) = self.clients.get(&from) else {
 			return;
 		};
+		let filter_shown = client.view.said;
 		let sizes: Vec<(u64, (u16, u16, u16, u16))> = client
 			.view
 			.sizes()
-			.filter(|(pane, _)| self.panes.get(pane).is_some_and(|p| p.window == window))
+			.filter(|(pane, _)| {
+				self.panes.get(pane).is_some_and(|p| p.window == window)
+					&& (!filter_shown || client.view.shown.contains(pane))
+			})
 			.collect();
-		self.windows.sizing.insert(window.to_owned(), from);
+		let key_changed = self.windows.sizing.insert(window.to_owned(), from) != Some(from);
+		let mut changed_panes = Vec::new();
 		for (pane, size) in sizes {
-			self.resize_pane(pane, size);
+			let owner_changed = self.windows.pane_sizing.insert(pane, from) != Some(from);
+			let size_changed = !self.pane_has_size(pane, size);
+			if owner_changed || size_changed {
+				if size_changed {
+					self.resize_pane(pane, size);
+				}
+				changed_panes.push(pane);
+			}
 		}
-		self.tell_checkouts(window);
+		if key_changed {
+			self.tell_checkouts(window);
+		} else {
+			for pane in changed_panes {
+				self.tell_checkout(pane);
+			}
+		}
+	}
+
+	/// Whether pane `pane` already has dimensions `(cols, rows, width, height)`.
+	fn pane_has_size(&self, pane: u64, (cols, rows, width, height): (u16, u16, u16, u16)) -> bool {
+		let Some(p) = self.panes.get(&pane) else {
+			return false;
+		};
+		if let Some(h) = p.frozen() {
+			return h.meta.cols == cols && h.meta.rows == rows && h.meta.pixels == (width, height);
+		}
+		let screen = p.term.screen();
+		let (cols, rows) = if p.shadow.is_some() {
+			(screen.cols(), screen.rows())
+		} else {
+			(cols, rows)
+		};
+		screen.cols() == cols && screen.rows() == rows && p.pixels == (width, height)
+	}
+
+	/// Client `from` stopped showing `hidden` panes: any pane among them whose
+	/// sizing `from` owned transfers to a remaining viewer that shows it (if
+	/// one has a cached size), so background windows reclaim sole-viewer sizes
+	/// immediately when the focused window switches away.
+	pub(super) fn release_hidden_pane_sizes(&mut self, from: u64, hidden: &[u64]) {
+		for &pane in hidden {
+			if self.windows.pane_sizing.get(&pane) != Some(&from) {
+				continue;
+			}
+			let Some(window) = self.panes.get(&pane).map(|p| p.window.clone()) else {
+				self.windows.pane_sizing.remove(&pane);
+				continue;
+			};
+			let next = self
+				.clients
+				.iter()
+				.filter_map(|(&conn, c)| {
+					(conn != from
+						&& c.conn.ready
+						&& c.conn.kind.is_window()
+						&& !c.key.closed
+						&& c.key.sees(&window)
+						&& (!c.view.said || c.view.shown.contains(&pane)))
+					.then(|| {
+						let size = c.view.sizes().find(|&(p, _)| p == pane).map(|(_, s)| s)?;
+						Some(((c.conn.kind == ClientKind::Window, conn), (conn, size)))
+					})
+					.flatten()
+				})
+				.max_by_key(|&(rank, _)| rank)
+				.map(|(_, picked)| picked);
+			if let Some((next, size)) = next {
+				self.windows.pane_sizing.insert(pane, next);
+				if !self.pane_has_size(pane, size) {
+					self.resize_pane(pane, size);
+				}
+				self.tell_checkout(pane);
+			}
+		}
 	}
 
 	/// [`Daemon::tell_checkout`] for each pane of window key `window`: a
@@ -1167,7 +1201,11 @@ impl Daemon {
 	/// checkout; `None` while no window holds them, or the holder has no say
 	/// ([`Daemon::tell_checkout`]).
 	fn checkout_of(&self, pane: u64) -> Option<bool> {
-		let holder = self.windows.sizing.get(&self.panes.get(&pane)?.window)?;
+		let holder = self
+			.windows
+			.pane_sizing
+			.get(&pane)
+			.or_else(|| self.windows.sizing.get(&self.panes.get(&pane)?.window))?;
 		let client = self
 			.clients
 			.get(holder)
@@ -1175,10 +1213,11 @@ impl Daemon {
 		client.view.checkout(pane)
 	}
 
-	/// Client `id` left: another window of each key whose sizes it held
-	/// takes them (this machine's own first), so its programs don't keep
-	/// the size of a phone that went away.
+	/// Client `id` left: another window of each key or pane whose sizes it
+	/// held takes them (this machine's own first), so its programs don't
+	/// keep the size of a window or phone that went away.
 	pub(super) fn sizes_left(&mut self, id: u64) {
+		let panes = self.windows.release_pane_sizes(id);
 		for window in self.windows.release_sizes(id) {
 			let next = self
 				.clients
@@ -1196,6 +1235,157 @@ impl Daemon {
 				self.take_key_sizes(next, &window);
 			}
 		}
+		for pane in panes {
+			if self.windows.pane_sizing.contains_key(&pane) {
+				continue;
+			}
+			let Some(window) = self.panes.get(&pane).map(|p| p.window.clone()) else {
+				continue;
+			};
+			let next = self
+				.clients
+				.iter()
+				.filter_map(|(&conn, c)| {
+					(c.conn.ready && c.conn.kind.is_window() && !c.key.closed && c.key.sees(&window))
+						.then(|| {
+							let size = c.view.sizes().find(|&(p, _)| p == pane).map(|(_, s)| s)?;
+							let shown = !c.view.said || c.view.shown.contains(&pane);
+							Some(((shown, c.conn.kind == ClientKind::Window, conn), (conn, size)))
+						})
+						.flatten()
+				})
+				.max_by_key(|&(rank, _)| rank)
+				.map(|(_, picked)| picked);
+			if let Some((next, size)) = next {
+				self.windows.pane_sizing.insert(pane, next);
+				self.resize_pane(pane, size);
+				self.tell_checkout(pane);
+			}
+		}
+	}
+
+	/// Consolidates any legacy numbered window keys (`"2"`, `"3"`, …) into
+	/// the shared `""` pool so a single reopened window sees every session.
+	/// Preserves the primary desktop layout's view state (`window`,
+	/// `window_at`, `window_zoomed`, `shown`) which `every::merge` omits.
+	pub(super) fn consolidate_window_layouts(&mut self) {
+		let keys: Vec<String> = self
+			.windows
+			.layouts
+			.keys()
+			.filter(|key| !key.is_empty() && window_key(key))
+			.cloned()
+			.collect();
+		self.consolidate_detached_numbered(keys, false);
+	}
+
+	/// Consolidates detached numbered window keys (`"2"`, `"3"`, …) whose
+	/// sessions no window currently shows into `""` when a local window
+	/// attaches to `""` (e.g. a UI restart or upgrade against a live daemon
+	/// that still holds legacy numbered layouts). Returns `true` if any
+	/// numbered layouts were merged into `""`.
+	pub(super) fn consolidate_live_numbered(&mut self) -> bool {
+		let keys: Vec<String> = self
+			.windows
+			.layouts
+			.keys()
+			.filter(|key| !key.is_empty() && window_key(key) && !self.shows(key))
+			.cloned()
+			.collect();
+		self.consolidate_detached_numbered(keys, true)
+	}
+
+	fn consolidate_detached_numbered(&mut self, numbered: Vec<String>, live: bool) -> bool {
+		if numbered.is_empty() {
+			return false;
+		}
+		let mut merged_keys = Vec::new();
+		let mut parts: Vec<(String, crate::session::attach::Structure)> = Vec::new();
+		if let Some(json) = self.windows.layouts.get("")
+			&& let Ok(s) = serde_json::from_str::<crate::session::attach::Structure>(json)
+		{
+			parts.push((String::new(), s));
+		}
+		for key in &numbered {
+			if let Some(json) = self.windows.layouts.get(key)
+				&& let Ok(s) = serde_json::from_str::<crate::session::attach::Structure>(json)
+			{
+				merged_keys.push(key.clone());
+				parts.push((key.clone(), s));
+			}
+		}
+		if merged_keys.is_empty() {
+			return false;
+		}
+		parts.sort_by(|(a, _), (b, _)| (a.len(), a).cmp(&(b.len(), b)));
+		// Prefer ""'s desktop view state when present (and non-bare when merging
+		// into a populated numbered key), else the first numbered layout's.
+		let primary = parts
+			.iter()
+			.find(|(key, s)| {
+				key.is_empty() && (!s.panes.is_empty() || s.window.is_some() || s.shown.is_some())
+			})
+			.or_else(|| parts.iter().find(|(key, _)| !key.is_empty()))
+			.or_else(|| parts.first())
+			.map(|(key, s)| {
+				(
+					key.clone(),
+					s.window,
+					s.window_at,
+					s.window_frame_px,
+					s.window_zoomed,
+					s.window_full,
+					s.shown.clone(),
+				)
+			});
+		let front = primary.as_ref().map(|(key, ..)| key.as_str());
+		let mut merged = every::merge(parts, front, &self.windows.order);
+		if let Some((_, window, window_at, window_frame_px, window_zoomed, window_full, shown)) =
+			primary
+		{
+			merged.window = window;
+			merged.window_at = window_at;
+			merged.window_frame_px = window_frame_px;
+			merged.window_zoomed = window_zoomed;
+			merged.window_full = window_full;
+			merged.shown = shown;
+		}
+		let Ok(json) = serde_json::to_string(&merged) else {
+			return false;
+		};
+		for key in &merged_keys {
+			self.windows.layouts.remove(key);
+			self.windows.revisions.remove(key);
+			self.windows.sizing.remove(key);
+			self.windows.dropped.remove(key);
+		}
+		let mut moved = Vec::new();
+		for (&id, pane) in &mut self.panes {
+			if merged_keys.iter().any(|key| key == &pane.window) {
+				pane.window.clear();
+				moved.push(id);
+			}
+		}
+		self.windows.layouts.insert(String::new(), json.clone());
+		if live {
+			let revision = self.windows.revise("");
+			if let Some(frame) = framed(&Reply::Layout { json, revision }) {
+				for client in self.clients.values().filter(|c| {
+					c.conn.ready && c.conn.kind.is_window() && !c.key.every && c.key.window.is_empty()
+				}) {
+					let _ = client.conn.tx.send(frame.clone());
+				}
+			}
+			if !moved.is_empty() {
+				let mut keys = merged_keys;
+				keys.push(String::new());
+				self.relist(&moved, &keys);
+			}
+			self.saves.relaid = true;
+			self.tell_every(None, None);
+			self.tell_notes();
+		}
+		true
 	}
 
 	/// Whether layout writes from `id` can omit folders they do not know.

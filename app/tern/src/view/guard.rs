@@ -123,8 +123,8 @@ pub fn close(app: &mut Tern, target: Target) -> Closing {
 		) {
 		return Closing::Asking;
 	}
-	let quitting = target == Target::Window && !super::windows::close_ends_sessions(app);
-	if let Some(running) = confirmation(app, target, quitting) {
+	let keeps = target == Target::Window && app.session.attached();
+	if let Some(running) = confirmation(app, target, keeps) {
 		super::ask::close(app, vec![target], &running);
 		Closing::Asking
 	} else if perform(app, target) {
@@ -327,9 +327,8 @@ const fn asks(policy: ConfirmClose, running: usize) -> bool {
 	}
 }
 
-/// The locked session `target` belongs to, if it does: for the window, a
-/// locked session of its own when closing it ends its sessions
-/// ([`super::windows::close_ends_sessions`]).
+/// The locked session `target` belongs to, if it does. Closing a desktop
+/// window detaches without ending sessions, so locks never block window close.
 fn locked(app: &Tern, target: Target) -> Option<u64> {
 	let s = &app.session;
 	let space = match target {
@@ -345,9 +344,6 @@ fn locked(app: &Tern, target: Target) -> Option<u64> {
 				.then_some(space.id);
 		},
 		Target::Space(id) => id,
-		Target::Window if super::windows::close_ends_sessions(app) => {
-			return s.spaces.iter().map(|sp| sp.id).find(|&id| s.is_locked(id));
-		},
 		Target::Window => return None,
 	};
 	s.is_locked(space).then_some(space)

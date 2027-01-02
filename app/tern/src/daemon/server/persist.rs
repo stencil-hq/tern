@@ -505,6 +505,7 @@ impl Daemon {
 				(window.clone(), without_panes(&marked, &lost))
 			})
 			.collect();
+		self.consolidate_window_layouts();
 		self.windows.showing = saved.showing;
 		self.windows.revise_all();
 		self.tell_notes();

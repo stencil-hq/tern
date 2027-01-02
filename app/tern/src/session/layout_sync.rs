@@ -155,10 +155,17 @@ pub(super) fn rebase(base: &Structure, mine: &Structure, mut theirs: Structure) 
 			} else {
 				incoming.files_width
 			};
-			// A resize alone is no change to the rest of the tab.
+			// A resize alone is no change to the rest of the tab (and compare
+			// tabs without window-local focus).
 			incoming.files_width = was.files_width;
-			if same(was, incoming) {
-				*incoming = SavedTab { files_width, ..tab.clone() };
+			if same_tab(was, incoming) {
+				let tab_unresized = SavedTab { files_width: was.files_width, ..tab.clone() };
+				let focus = if !same_tab(was, &tab_unresized) {
+					tab.focus
+				} else {
+					incoming.focus
+				};
+				*incoming = SavedTab { files_width, focus, ..tab.clone() };
 				continue;
 			}
 			incoming.files_width = files_width;
@@ -238,6 +245,14 @@ fn same(a: &impl Serialize, b: &impl Serialize) -> bool {
 		(Ok(a), Ok(b)) => a == b,
 		_ => false,
 	}
+}
+
+/// Whether two tabs have identical shared structure (ignoring window-local
+/// split pane focus).
+fn same_tab(a: &SavedTab, b: &SavedTab) -> bool {
+	let a = SavedTab { focus: 0, ..a.clone() };
+	let b = SavedTab { focus: 0, ..b.clone() };
+	same(&a, &b)
 }
 
 /// Tab `tab`'s blocks: its split tree's in reading order, then the

@@ -104,63 +104,6 @@ const RESTORES: usize = 2;
 /// restored one.
 const RESTORE_BUDGET: std::time::Duration = std::time::Duration::from_millis(4);
 
-/// At most this many windows (including the first) open without a user action.
-const MAX_STARTUP_WINDOWS: usize = 8;
-
-/// Only the launch window plans a restore, once, after the daemon assigns its
-/// key.
-#[derive(Default)]
-enum StartupWindows {
-	#[default]
-	Inactive,
-	/// Keys passed by the predecessor, to combine with the first welcome.
-	#[cfg_attr(wasm, expect(dead_code, reason = "only a native launch has a predecessor"))]
-	Awaiting(Vec<String>),
-	Ready(Vec<String>),
-	/// The rest stay in the daemon for explicit reopening.
-	Deferred,
-}
-
-impl StartupWindows {
-	/// Merges both sources, ignoring the window already open. Returns true
-	/// when the launch is too large and only that window should open.
-	fn welcome(&mut self, own: &str, kept: Vec<String>) -> bool {
-		let Self::Awaiting(previous) = self else {
-			return false;
-		};
-		let mut next = Vec::new();
-		for key in std::mem::take(previous).into_iter().chain(kept) {
-			if key == own || next.contains(&key) {
-				continue;
-			}
-			if next.len() == MAX_STARTUP_WINDOWS - 1 {
-				*self = Self::Deferred;
-				return true;
-			}
-			next.push(key);
-		}
-		*self = Self::Ready(next);
-		false
-	}
-
-	fn take(&mut self) -> Vec<String> {
-		match self {
-			Self::Ready(keys) => std::mem::take(keys),
-			_ => Vec::new(),
-		}
-	}
-
-	/// An unattended daemon restart must not end programs in unseen windows.
-	#[cfg(native)]
-	const fn has_others(&self) -> bool {
-		match self {
-			Self::Awaiting(keys) | Self::Ready(keys) => !keys.is_empty(),
-			Self::Deferred => true,
-			Self::Inactive => false,
-		}
-	}
-}
-
 /// The window's size and place: as it is, as it opened, and its floor.
 #[derive(Default)]
 struct WindowGeometry {
@@ -322,10 +265,6 @@ pub(super) struct Attached {
 	presence:                HashMap<HostId, Presence>,
 	/// How often another client changed each tab (tagged id).
 	changed:                 HashMap<u64, u32>,
-	/// The keys of the other windows this machine's daemon keeps sessions
-	/// for that no window shows, for the view to open (the first window,
-	/// as it attaches at launch).
-	reopen:                  StartupWindows,
 	/// Panes (tagged ids) whose whole screens a phone's view uses, in the
 	/// current tab or not ([`Session::keep_whole`]); `None` off a phone.
 	kept_whole:              Option<Vec<u64>>,
@@ -353,6 +292,16 @@ pub(super) struct Attached {
 	/// ([`Session::restore_windows`]), not a launch opening afresh.
 	#[cfg(native)]
 	restore:                 bool,
+	/// This new window starts by creating a fresh generated-name session on
+	/// this machine (after adopting all active sessions from the daemon).
+	#[cfg(native)]
+	open_new_session:        bool,
+	/// Last view-only fields adopted from the daemon (`space`, `active`,
+	/// `recent`, `window`, `window_at`, `window_zoomed`) are excluded when
+	/// checking whether this window has structural edits to publish back, so
+	/// two windows sharing a daemon key never bounce layouts on switching
+	/// sessions/tabs or resizing.
+	shared_published:        HashMap<HostId, String>,
 	/// The address of the remote host whose session the window last showed,
 	/// as remembered for the next launch
 	/// ([`crate::daemon::remote::set_last_shown`]): a
@@ -617,57 +566,61 @@ struct Presence {
 #[serde(default)]
 pub struct Structure {
 	/// Sessions in switcher order.
-	pub(crate) spaces:        Vec<SavedSpace>,
+	pub(crate) spaces:          Vec<SavedSpace>,
 	/// The session shown.
-	pub(crate) space:         u64,
+	pub(crate) space:           u64,
 	/// Tabs of every session, in tab order.
-	pub(crate) tabs:          Vec<SavedTab>,
+	pub(crate) tabs:            Vec<SavedTab>,
 	/// The tab shown (id).
-	pub(crate) active:        Option<u64>,
+	pub(crate) active:          Option<u64>,
 	/// Every pane.
-	pub(crate) panes:         Vec<SavedPane>,
+	pub(crate) panes:           Vec<SavedPane>,
 	/// The tab each session showed last (session id, tab id).
-	pub(crate) recent:        Vec<(u64, u64)>,
+	pub(crate) recent:          Vec<(u64, u64)>,
 	/// Blocks opened over a pane, each with the pane it parked until it
 	/// closes (block, pane: [`Session::open_over`]): whoever closes the
 	/// block (a window, `tern close`) puts that pane back in its slot.
 	#[serde(default, skip_serializing_if = "Vec::is_empty")]
-	pub(crate) covers:        Vec<(u64, u64)>,
+	pub(crate) covers:          Vec<(u64, u64)>,
 	/// The remote session the window showed (local structure only).
 	#[serde(default, skip_serializing_if = "Option::is_none")]
-	shown:                    Option<Shown>,
+	pub(crate) shown:           Option<Shown>,
 	/// A pane every window adopting this structure shows at once (`tern
 	/// focus`); windows never publish it.
 	#[serde(default, skip_serializing_if = "Option::is_none")]
-	pub(crate) reveal:        Option<u64>,
+	pub(crate) reveal:          Option<u64>,
 	/// The window's content size in points (local structure only): the
 	/// next launch opens at it.
 	#[serde(default, skip_serializing_if = "Option::is_none")]
-	pub(crate) window:        Option<(u32, u32)>,
+	pub(crate) window:          Option<(u32, u32)>,
 	/// The window frame's top-left corner in screen points (local structure
 	/// only): the next launch opens there while a display shows it.
 	#[serde(default, skip_serializing_if = "Option::is_none")]
-	pub(crate) window_at:     Option<(i32, i32)>,
+	pub(crate) window_at:       Option<(i32, i32)>,
 	/// The Windows outer frame in virtual-screen pixels (local only).
 	#[serde(skip_serializing_if = "Option::is_none")]
-	window_frame_px:          Option<[i32; 4]>,
+	pub(crate) window_frame_px: Option<[i32; 4]>,
 	/// The window was maximized (zoomed; local structure only): the next
 	/// launch opens it at its normal bounds, then maximizes it.
 	#[serde(default, skip_serializing_if = "std::ops::Not::not")]
-	pub(crate) window_zoomed: bool,
+	pub(crate) window_zoomed:   bool,
 	/// The window was in full screen (local structure only): the next launch
 	/// opens it at its normal bounds, where it leaves full screen to, then
 	/// enters full screen.
 	#[serde(default, skip_serializing_if = "std::ops::Not::not")]
-	pub(crate) window_full:   bool,
+	pub(crate) window_full:     bool,
 	/// Saved window chrome (local only); absent chrome uses settings defaults.
 	#[serde(default, skip_serializing_if = "Option::is_none")]
-	pub(crate) chrome:        Option<crate::settings::WindowChrome>,
+	pub(crate) chrome:          Option<crate::settings::WindowChrome>,
 	/// The keys of the other windows whose sessions the daemon keeps but no
-	/// window shows (the first window's welcome only; windows never
-	/// publish it): the first window opens them.
+	/// window shows (legacy welcome field; windows never publish it).
 	#[serde(default, skip_serializing_if = "Vec::is_empty")]
-	windows:                  Vec<String>,
+	windows:                    Vec<String>,
+	/// Set by the daemon on a fresh local window's welcome when another
+	/// local window already shows the shared pool: start this window on a
+	/// newly generated session. Windows never publish it.
+	#[serde(default, skip_serializing_if = "std::ops::Not::not")]
+	new_session:                bool,
 }
 
 /// A saved [`Space`].
@@ -1113,6 +1066,14 @@ impl Session {
 		self.attach(client, welcome);
 	}
 
+	/// Marks this window as a newly opened window (⌘N or a launch beside an
+	/// existing window): once it adopts the daemon's active sessions, it
+	/// creates and focuses a new session with a generated name.
+	#[cfg(native)]
+	pub(crate) const fn start_with_new_session(&mut self) {
+		self.attached.open_new_session = true;
+	}
+
 	/// Whether this machine's side of the window has settled: past the first
 	/// frame ([`Session::set_wake`]), with no move to Applications, stale
 	/// daemon question or silent daemon pending, so the structure blocks
@@ -1321,7 +1282,7 @@ impl Session {
 		&self,
 	) -> impl FnOnce(bool, bool) -> (bool, bool) + Send + 'static + use<> {
 		let client = self.host(LOCAL).and_then(|h| h.link.client().cloned());
-		let inspect = !self.attached.reopen.has_others() && self.daemon.lists_procs();
+		let inspect = self.daemon.lists_procs();
 		let in_place = self.daemon.upgrades_in_place();
 		#[cfg(target_os = "macos")]
 		let hands_on = self.daemon.hands_on();
@@ -1659,24 +1620,19 @@ impl Session {
 				})
 				.ok()
 		});
-		// The other windows to open again come with the first window's
-		// structure, or alone when it kept none, beside those a restart's
-		// replacement restores ([`Session::restore_windows`]).
-		if host == LOCAL && !rejoin {
-			let kept = saved
+		// Consume welcome-only flags so they are never re-published.
+		#[cfg(native)]
+		let welcomed_new_session = if host == LOCAL && !rejoin {
+			let flag = saved
 				.as_mut()
-				.map_or_else(Vec::new, |s| std::mem::take(&mut s.windows));
-			if self.attached.reopen.welcome(&self.window_key, kept) {
-				self.out.toasts.push(Toast {
-					level: ToastLevel::Info,
-					text:  stencil_i18n::tr!("cli.session_attach.only_one_saved_window_was_opened")
-						.into_owned(),
-					sub:   stencil_i18n::tr!("cli.session_attach.your_other_sessions_are_kept_use_tern")
-						.into_owned(),
-					pane:  None,
-				});
+				.is_some_and(|s| std::mem::take(&mut s.new_session));
+			if let Some(s) = saved.as_mut() {
+				s.windows.clear();
 			}
-		}
+			flag
+		} else {
+			false
+		};
 		// Only a native window reconnects the remote hosts it showed,
 		// one whose sessions were all on a remote host (it kept none
 		// here) included.
@@ -1707,7 +1663,8 @@ impl Session {
 					hosts::RestoreIntent::Fresh => false,
 					hosts::RestoreIntent::Restore => true,
 					hosts::RestoreIntent::Launch => {
-						has_workspace || !asked_key.is_empty() || self.window_key.is_empty()
+						!welcomed_new_session
+							&& (has_workspace || !asked_key.is_empty() || self.window_key.is_empty())
 					},
 					hosts::RestoreIntent::Quick => {
 						if let Some(shown) = &restore.shown {
@@ -1743,7 +1700,16 @@ impl Session {
 			None => Adopt::Join,
 		};
 		if let Some(mut structure) = saved {
-			if host == LOCAL && !rejoin {
+			#[cfg(native)]
+			let new_window_session = host == LOCAL
+				&& !rejoin
+				&& (std::mem::take(&mut self.attached.open_new_session) || welcomed_new_session);
+			#[cfg(not(native))]
+			let new_window_session = false;
+			// On a new window (⌘N / launch beside an existing window), keep the
+			// window's current session local: do not steal geometry or chrome
+			// from the existing window.
+			if host == LOCAL && !rejoin && !new_window_session {
 				self.attached.geometry.opens_at(
 					structure.window,
 					structure.window_anchor(),
@@ -1762,21 +1728,50 @@ impl Session {
 			} else {
 				serde_json::to_string(&self.structure(host)).unwrap_or_default()
 			};
+			let kept_raw = welcome.layout.unwrap_or_default();
 			if let Some(h) = self.host_mut(host) {
-				h.ids.welcomed(welcome.layout.unwrap_or_default(), own);
+				h.ids.welcomed(kept_raw.clone(), own);
+			}
+			if !rebased {
+				if let Ok(shared) = serde_json::to_string(&shared_view(&self.structure(host))) {
+					self.attached.shared_published.insert(host, shared);
+				}
+			} else {
+				self.attached.shared_published.remove(&host);
 			}
 			// The kept sessions replaced the fresh tab: what the launch
-			// asked for opens among them.
+			// asked for opens among them (or in the new window's fresh
+			// generated-name session).
 			if host == LOCAL && !rejoin {
 				self.fresh = None;
-				for (cwd, command) in std::mem::take(&mut self.launch) {
-					self.open_launch(self.space, cwd, command);
+				let launch = std::mem::take(&mut self.launch);
+				if new_window_session {
+					let first_dir = launch.first().map(|(cwd, _)| cwd.clone());
+					let space = self.new_space_on_host_in(LOCAL, None, first_dir, false);
+					if launch.is_empty() {
+						let home = self.local_home();
+						self.open_tab(space, home);
+					} else {
+						for (cwd, command) in launch {
+							self.open_launch(space, cwd, command);
+						}
+					}
+					self.switch_space(space);
+				} else {
+					for (cwd, command) in launch {
+						self.open_launch(self.space, cwd, command);
+					}
 				}
 			}
 		} else {
+			#[cfg(native)]
+			if host == LOCAL && !rejoin {
+				self.attached.open_new_session = false;
+			}
 			if let Some(h) = self.host_mut(host) {
 				h.ids.sync.welcomed(String::new(), String::new());
 			}
+			self.attached.shared_published.remove(&host);
 			// A window whose sessions were all on a remote host gets none
 			// here while that host reconnects.
 			#[cfg(native)]
@@ -1935,10 +1930,17 @@ impl Session {
 		}
 		let id = self.id_on(host);
 		let start = self.host_mut(host).and_then(|h| h.start.take());
+		let default_name = |s: &mut Self| {
+			if s.ephemeral {
+				String::from(DEFAULT_SPACE)
+			} else {
+				s.random_name()
+			}
+		};
 		let (name, home, sent) = match (host == LOCAL, start) {
-			(true, _) => (String::from(DEFAULT_SPACE), self.local_home(), None),
+			(true, _) => (default_name(self), self.local_home(), None),
 			(false, Some(start)) => (start.name, start.cwd, start.tab),
-			(false, None) => (String::from(DEFAULT_SPACE), hosts::remote_home(), None),
+			(false, None) => (default_name(self), hosts::remote_home(), None),
 		};
 		self.spaces.push(Space {
 			id,
@@ -2015,9 +2017,9 @@ impl Session {
 		&self.window_key
 	}
 
-	/// Lets this launch's first window reopen its siblings after attaching.
-	/// On restart it takes its predecessor's first key as-is. The other
-	/// keys and the daemon's detached windows share one startup limit.
+	/// Lets this launch's first window reopen as a single window showing the
+	/// shared session pool. On restart it takes its predecessor's key as-is
+	/// (without reopening extra sibling windows).
 	#[cfg(native)]
 	pub fn restore_windows(&mut self, mut keys: Vec<String>) {
 		// The first window's key first: that window carries the account and
@@ -2025,12 +2027,10 @@ impl Session {
 		if let Some(at) = keys.iter().position(String::is_empty) {
 			keys[..=at].rotate_right(1);
 		}
-		let mut keys = keys.into_iter();
-		if let Some(first) = keys.next() {
+		if let Some(first) = keys.into_iter().next() {
 			self.window_key = first;
 			self.attached.restore = true;
 		}
-		self.attached.reopen = StartupWindows::Awaiting(keys.collect());
 	}
 
 	/// How this window takes its key as it attaches at launch: as it is for
@@ -2043,14 +2043,6 @@ impl Session {
 		} else {
 			Attach::Fresh
 		}
-	}
-
-	/// The keys of the other windows whose sessions this machine's daemon
-	/// keeps but no window shows, as the first window learned them at
-	/// launch, and those of the windows a restart restores
-	/// ([`Session::restore_windows`]): once, for the view to open each.
-	pub fn take_reopen(&mut self) -> Vec<String> {
-		self.attached.reopen.take()
 	}
 
 	/// Closes this window for good, not as the app quits: each host's
@@ -2123,7 +2115,6 @@ impl Session {
 	/// publishes nothing more.
 	#[cfg(native)]
 	pub fn leave_daemon(&mut self) {
-		self.publish();
 		self.attached.connecting = None;
 		self.attached.restart = None;
 		if let Some(redial) = self.attached.redial.take()
@@ -2131,10 +2122,109 @@ impl Session {
 		{
 			client.detach();
 		}
-		if let Some(client) = self.host_mut(LOCAL).and_then(|h| h.link.client.take()) {
-			client.detach();
-		}
+		let local_client = self.host_mut(LOCAL).and_then(|h| h.link.client.take());
+		let local_commit = local_client.and_then(|client| {
+			let waits = self.attached.remote_first.is_some();
+			if waits || self.attached.closed {
+				return Some((client, None));
+			}
+			let h = self.host(LOCAL)?;
+			let mine = self.structure(LOCAL);
+			let json = serde_json::to_string(&mine).ok()?;
+			let needs_write = h.ids.sync.waiting() || json != h.ids.persisted;
+			if !needs_write {
+				return Some((client, None));
+			}
+			let base = h.ids.sync.kept();
+			let revision = h.ids.sync.revision;
+			Some((client, Some((base, mine, json, revision))))
+		});
+		// Flush any attached remote hosts before marking closed.
+		self.publish_all();
 		self.attached.closed = true;
+		if let Some((client, commit)) = local_commit {
+			if let Some((base, mine, json, revision)) = commit {
+				Self::commit_and_detach(client, base, mine, json, revision);
+			} else {
+				client.detach();
+			}
+		}
+	}
+
+	/// Commits a closing window's final layout (including any concurrent edits
+	/// or local view state) with acknowledged `swap_layout` + rebase retries,
+	/// then detaches `client`. If another window's edit lands first, fetches
+	/// the daemon's newer layout via `inspect()`, rebases this window's edits
+	/// onto it while preserving this window's view state (space, active,
+	/// recent, window geometry), and retries before detaching.
+	#[cfg(native)]
+	fn commit_and_detach(
+		client: Client,
+		base: Structure,
+		mine: Structure,
+		mut json: String,
+		mut revision: u64,
+	) {
+		if !client.swaps_layouts() {
+			client.publish(json);
+			client.detach();
+			return;
+		}
+		const MAX_RETRIES: usize = 6;
+		for attempt in 0..MAX_RETRIES {
+			match client.swap_layout(revision, json.clone()) {
+				Ok(Some(_)) => break,
+				Ok(None) if attempt + 1 < MAX_RETRIES => {
+					let Ok(inspect) = client.inspect() else {
+						break;
+					};
+					let theirs: Structure = inspect
+						.layout
+						.as_deref()
+						.and_then(|raw| serde_json::from_str(raw).ok())
+						.unwrap_or_default();
+					let mut merged = layout_sync::rebase(&base, &mine, theirs);
+					// Preserve this closing window's view selection, geometry, and
+					// per-tab focus where those entities still exist after rebase.
+					if merged.spaces.iter().any(|s| s.id == mine.space) {
+						merged.space = mine.space;
+						merged.active = mine.active.filter(|&tab| {
+							merged
+								.tabs
+								.iter()
+								.any(|t| t.id == tab && t.space == mine.space)
+						});
+					}
+					for tab in &mut merged.tabs {
+						if let Some(local_tab) = mine.tabs.iter().find(|t| t.id == tab.id)
+							&& (tab.root.contains(local_tab.focus)
+								|| tab.pips.iter().any(|p| p.pane == local_tab.focus)
+								|| tab.sheets.iter().any(|s| {
+									s.pane == local_tab.focus
+										|| s.tiles.iter().any(|tile| tile.pane == local_tab.focus)
+								})) {
+							tab.focus = local_tab.focus;
+						}
+					}
+					if mine.window.is_some() {
+						merged.window = mine.window;
+						merged.window_at = mine.window_at;
+						merged.window_frame_px = mine.window_frame_px;
+						merged.window_zoomed = mine.window_zoomed;
+					}
+					if mine.shown.is_some() {
+						merged.shown = mine.shown.clone();
+					}
+					let Ok(next_json) = serde_json::to_string(&merged) else {
+						break;
+					};
+					json = next_json;
+					revision = inspect.revision;
+				},
+				_ => break,
+			}
+		}
+		client.detach();
 	}
 
 	/// Whether this machine's programs run in its daemon.
@@ -2271,12 +2361,27 @@ impl Session {
 			window_full: host == LOCAL && self.attached.geometry.kept_full(),
 			chrome: (host == LOCAL).then(|| self.window_chrome.clone()),
 			windows: Vec::new(),
+			new_session: false,
 		}
 	}
 
 	/// Sends each attached host its structure when it changed since last
-	/// time.
+	/// time. When other windows are attached to the same host, view-only
+	/// changes (switching which session/tab this window shows, or moving/
+	/// resizing this window) do not churn the shared layout; they are still
+	/// saved when no other window shares the host or on disconnect.
 	pub fn publish(&mut self) {
+		self.publish_inner(false);
+	}
+
+	/// Publishes the full structure including local view selection/geometry
+	/// (used when disconnecting/quitting so the last shown session and window
+	/// geometry are persisted for the next launch).
+	pub(super) fn publish_all(&mut self) {
+		self.publish_inner(true);
+	}
+
+	fn publish_inner(&mut self, force_view: bool) {
 		let _span = tracing::trace_span!("session_publish").entered();
 		if self.attached.closed {
 			return;
@@ -2295,7 +2400,21 @@ impl Session {
 			.map(|h| h.id)
 			.collect();
 		for id in ids {
-			let json = match serde_json::to_string(&self.structure(id)) {
+			let structure = self.structure(id);
+			let shared_json = serde_json::to_string(&shared_view(&structure)).ok();
+			let shared_with_other = self.has_sibling_window(id);
+			if !force_view
+				&& shared_with_other
+				&& let Some(shared) = &shared_json
+				&& self
+					.attached
+					.shared_published
+					.get(&id)
+					.is_some_and(|prev| prev == shared)
+			{
+				continue;
+			}
+			let json = match serde_json::to_string(&structure) {
 				Ok(json) => json,
 				Err(error) => {
 					tracing::warn!(host = id, error = %error, "cannot publish session layout");
@@ -2306,7 +2425,10 @@ impl Session {
 				continue;
 			};
 			if let Some(client) = host.link.client() {
-				host.ids.publish(client, json);
+				let sent = host.ids.publish(client, json, force_view);
+				if sent && let Some(shared) = shared_json {
+					self.attached.shared_published.insert(id, shared);
+				}
 			}
 		}
 		// A tab or focus change re-orders the screens to come at once.
@@ -2314,6 +2436,32 @@ impl Session {
 		self.prioritize(&order, shown);
 		#[cfg(not(hosts))]
 		self.remember_shown_host();
+	}
+
+	/// Whether another window is attached to the same host and window key.
+	fn has_sibling_window(&self, host: HostId) -> bool {
+		let key = if host == LOCAL {
+			self.window_key.as_str()
+		} else {
+			self
+				.host(host)
+				.and_then(|h| {
+					#[cfg(native)]
+					{
+						h.picked.as_deref().or(h.key.as_deref())
+					}
+					#[cfg(not(native))]
+					{
+						let _ = h;
+						None
+					}
+				})
+				.unwrap_or(self.window_key.as_str())
+		};
+		self
+			.peers(host)
+			.iter()
+			.any(|peer| peer.kind.is_window() && peer.window.as_deref().is_none_or(|w| w == key))
 	}
 
 	/// This window's edits host `host`'s daemon has not kept, when it takes
@@ -2332,13 +2480,23 @@ impl Session {
 	}
 
 	/// The structure host `host`'s daemon last kept for this window and
-	/// this window's now, unless the daemon holds the window's already.
+	/// this window's now, unless the daemon holds the window's shared state
+	/// already.
 	fn edits(&self, host: HostId) -> Option<(Structure, Structure)> {
 		let h = self.host(host)?;
 		let mine = self.structure(host);
 		if !h.ids.sync.waiting() {
 			let json = serde_json::to_string(&mine).ok()?;
 			if h.ids.holds(&json) {
+				return None;
+			}
+			if let Ok(shared) = serde_json::to_string(&shared_view(&mine))
+				&& self
+					.attached
+					.shared_published
+					.get(&host)
+					.is_some_and(|prev| prev == &shared)
+			{
 				return None;
 			}
 		}
@@ -2490,10 +2648,16 @@ impl Session {
 			.filter(|t| host_of(t.id) == host)
 			.filter_map(|t| t.glimpse.map(|g| g.pane))
 			.collect();
+		// Preserve each existing tab's local focused pane (when adopting an
+		// update) and its `return_focus` across structure replacement.
+		let mut prev_focus: HashMap<u64, u64> = HashMap::new();
 		let mut return_focus = HashMap::new();
 		self.tabs.retain(|t| {
 			if host_of(t.id) != host {
 				return true;
+			}
+			if mode == Adopt::Update {
+				prev_focus.insert(t.id, t.focus);
 			}
 			if let Some(pane) = t.return_focus {
 				return_focus.insert(t.id, pane);
@@ -2508,6 +2672,7 @@ impl Session {
 			}
 		}
 		self.tabs.extend(s.tabs.into_iter().map(|t| {
+			let id = tag(t.id);
 			let mut root = t.root;
 			root.map_ids(tag);
 			let mut pips = t.pips;
@@ -2518,7 +2683,18 @@ impl Session {
 			for sheet in &mut sheets {
 				sheet.map_ids(tag);
 			}
-			let id = tag(t.id);
+			let incoming_focus = tag(t.focus);
+			let focus = prev_focus
+				.get(&id)
+				.copied()
+				.filter(|&pane| {
+					root.contains(pane)
+						|| pips.iter().any(|pip| pip.pane == pane)
+						|| sheets.iter().any(|sheet| {
+							sheet.pane == pane || sheet.tiles.iter().any(|tile| tile.pane == pane)
+						})
+				})
+				.unwrap_or(incoming_focus);
 			Tab {
 				id,
 				space: tag(t.space),
@@ -2526,7 +2702,7 @@ impl Session {
 				color: t.color,
 				limits: t.limits,
 				root,
-				focus: tag(t.focus),
+				focus,
 				zoomed: t.zoomed,
 				pips,
 				sheets,
@@ -3245,16 +3421,27 @@ impl Session {
 						// the sender's, and publishing that difference back
 						// would have the two clients re-adopt each other's
 						// structure on every frame.
-						let own = serde_json::to_string(&self.structure(host)).inspect_err(|error| {
+						let own_structure = self.structure(host);
+						let own = serde_json::to_string(&own_structure).inspect_err(|error| {
 							tracing::warn!(host, error = %error, "cannot serialize adopted layout");
 						});
+						if !rebased
+							&& let Ok(shared) = serde_json::to_string(&shared_view(&own_structure))
+						{
+							self.attached.shared_published.insert(host, shared);
+						} else if rebased {
+							self.attached.shared_published.remove(&host);
+						}
 						if let Some(h) = self.host_mut(host) {
 							match own {
-								Ok(own) if !rebased => h.ids.took(revision, own),
+								Ok(own) if !rebased => h.ids.took(revision, json, own),
 								// Its edits made again go out with the next
 								// publish.
 								_ => h.ids.rebased(revision, json),
 							}
+						}
+						if rebased {
+							self.publish_inner(true);
 						}
 					} else if let Some(h) = self.host_mut(host) {
 						// Keep the revision for the window's next edit.
@@ -3267,6 +3454,16 @@ impl Session {
 					}
 					if let Some(h) = self.host_mut(host) {
 						h.ids.sync.answered(id, swapped, revision);
+						if !swapped {
+							// Our edit was rejected because another client's layout
+							// landed first (which arrived just before this reply and
+							// rebased our edits onto it): ensure publish re-sends.
+							h.ids.published.clear();
+							self.attached.shared_published.remove(&host);
+						}
+					}
+					if !swapped {
+						self.publish_inner(true);
 					}
 				},
 				Update::Failed { pane, error, terminal, restart_id } => {
@@ -4215,6 +4412,36 @@ impl Session {
 	/// window (`view::quick`).
 	pub const fn set_min_window(&mut self, min: (u32, u32)) {
 		self.attached.geometry.min_size = Some(min);
+	}
+}
+
+/// The shared parts of a [`Structure`] (excluding window-local session/tab/
+/// split-pane focus, navigation history, window geometry, and chrome) so
+/// sibling windows viewing different sessions, tabs, or split panes do not
+/// re-broadcast layout updates on navigation or focus changes.
+fn shared_view(s: &Structure) -> Structure {
+	Structure {
+		spaces:          s.spaces.clone(),
+		space:           0,
+		tabs:            s
+			.tabs
+			.iter()
+			.map(|t| SavedTab { focus: 0, ..t.clone() })
+			.collect(),
+		active:          None,
+		panes:           s.panes.clone(),
+		recent:          Vec::new(),
+		covers:          s.covers.clone(),
+		shown:           s.shown.clone(),
+		reveal:          s.reveal,
+		window:          None,
+		window_at:       None,
+		window_frame_px: None,
+		window_zoomed:   false,
+		window_full:     false,
+		chrome:          None,
+		windows:         Vec::new(),
+		new_session:     false,
 	}
 }
 

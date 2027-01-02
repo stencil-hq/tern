@@ -94,57 +94,66 @@ struct Registry {
 	/// takes one: a window's key leaves with it ([`Registry::closed`]), for
 	/// the next new window to take again (the daemon still gives that one
 	/// another key while it keeps sessions under it).
-	keys:       BTreeSet<String>,
+	keys:             BTreeSet<String>,
 	/// The open windows' slots and wakes.
-	open:       Vec<(u64, stencil_thread::Wake)>,
+	open:             Vec<(u64, stencil_thread::Wake)>,
 	/// Each window's nonzero count of panes with unread agent activity.
 	#[cfg(any(target_os = "macos", test))]
-	unread:     BTreeMap<u64, usize>,
+	unread:           BTreeMap<u64, usize>,
 	/// The count last sent to the process-wide Dock tile; zero clears it.
 	#[cfg(any(target_os = "macos", test))]
-	badged:     usize,
+	badged:           usize,
 	/// The persistent session key of each live slot.
-	open_keys:  BTreeMap<u64, String>,
+	open_keys:        BTreeMap<u64, String>,
+	/// The currently shown session id (`Session::space`) of each live slot.
+	spaces:           BTreeMap<u64, u64>,
 	/// The last slot given.
-	next:       u64,
+	next:             u64,
 	/// A quit whose windows are still being asked ([`quit`]).
-	review:     Option<quit::Review>,
+	review:           Option<quit::Review>,
 	/// The system asked to quit and has not heard that Tern stays.
-	waits:      bool,
+	waits:            bool,
 	/// A quit under way: every window agreed, or it asks nobody (an
 	/// update's restart).
-	quitting:   Option<Quitting>,
+	quitting:         Option<Quitting>,
 	/// The settings every window follows, as the window that last changed
 	/// one has them ([`sync_global`]).
-	global:     Common,
+	global:           Common,
 	/// The global hotkeys the process registers (from [`Registry::global`]).
-	hotkeys:    Hotkeys,
+	hotkeys:          Hotkeys,
 	/// The window with focus.
-	focused:    Option<u64>,
+	focused:          Option<u64>,
 	/// The window other than the quick terminal that had the focus last:
 	/// panes the quick terminal hands over open there.
-	main:       Option<u64>,
+	main:             Option<u64>,
 	/// The quick terminal.
-	quick:      Quick,
+	quick:            Quick,
 	/// Panes on their way to another window ([`hand_over`], [`move_to`]),
 	/// each with the slot of the window to open them.
-	handoffs:   Vec<(u64, Handoff)>,
+	handoffs:         Vec<(u64, Handoff)>,
+	/// Same-pool moves requested for another open window: `(target_slot,
+	/// moving)` executed atomically on the target window in one layout edit,
+	/// or focus requests `(target_slot, focus_pane)` after a source-side
+	/// same-pool move.
+	in_pool:          Vec<(u64, InPoolMove)>,
 	/// Panes on their way to a new window still opening, by its key: they
 	/// go to its slot once it registers ([`attach`]).
-	arriving:   Vec<(String, Handoff)>,
+	arriving:         Vec<(String, Handoff)>,
+	/// Same-pool moves targeting a newly opening window (`Target::New`).
+	arriving_in_pool: Vec<(String, Moving)>,
 	/// Each open window's title, as it last set it ([`sync`]): what Move
 	/// pane to window… lists.
-	titles:     BTreeMap<u64, String>,
+	titles:           BTreeMap<u64, String>,
 	/// New windows opened to take panes moved to them ([`move_to`]): the
 	/// tab each opened with gives way to those panes.
-	opened_for: BTreeSet<u64>,
+	opened_for:       BTreeSet<u64>,
 	/// The window that carries the updater and the
 	/// tool managers, once one does ([`Registry::inherits`]).
-	carrier:    Option<u64>,
+	carrier:          Option<u64>,
 	/// What the carrier left under way as it closed, for the window that
 	/// takes over ([`leave_pending`]).
 	#[cfg(desktop)]
-	pending:    Pending,
+	pending:          Pending,
 }
 
 /// What the window carrying the updater and the tool managers still did
@@ -227,35 +236,39 @@ thread_local! {
 pub struct Window {
 	/// One hello at a time, preserving the order of restored windows.
 	#[cfg(any(target_os = "macos", target_os = "linux", windows))]
-	opening:  Option<Opening>,
+	opening:         Option<Opening>,
 	/// ⌘N asked for a new window; [`sync`] opens it.
-	new:      bool,
+	new:             bool,
 	/// Panes moved to the new window [`sync`] opens next ([`move_to`]).
 	#[cfg(any(target_os = "macos", target_os = "linux", windows))]
-	carried:  Vec<Handoff>,
+	carried:         Vec<Handoff>,
+	/// Same-pool moves targeting the new window [`sync`] opens next
+	/// ([`move_to`] with `Target::New` on the shared key).
+	#[cfg(any(target_os = "macos", target_os = "linux", windows))]
+	carried_in_pool: Vec<Moving>,
 	/// Launches handed over to this Tern that open windows of their own
 	/// ([`launch`]); [`sync`] opens them.
 	#[cfg(target_os = "linux")]
-	launches: Vec<Launched>,
+	launches:        Vec<Launched>,
 	/// Window keys the tray asked to reopen ([`tray_asked`]); [`sync`]
 	/// opens them.
 	#[cfg(any(target_os = "macos", target_os = "linux", windows))]
-	reopens:  Vec<String>,
+	reopens:         Vec<String>,
 	/// The quick terminal's hotkey asked for it while none was open:
 	/// [`sync`] opens it.
 	#[cfg(any(target_os = "macos", target_os = "linux", windows))]
-	quick:    bool,
+	quick:           bool,
 	/// Its entry among the open windows, once it can be woken.
-	slot:     Option<Slot>,
+	slot:            Option<Slot>,
 	/// Quitting despite the busy programs was confirmed here ([`quit`]).
-	certain:  bool,
+	certain:         bool,
 	/// The process-wide settings as this window last saw them.
-	seen:     Common,
+	seen:            Common,
 	/// The process's window saves of settings as this window last counted
 	/// them ([`follow_saves`]).
-	saves:    u64,
+	saves:           u64,
 	/// The global hotkeys this window holds for the process.
-	held:     Hotkeys,
+	held:            Hotkeys,
 }
 
 #[cfg(any(target_os = "macos", target_os = "linux", windows))]
@@ -265,13 +278,25 @@ struct Opening {
 	dial:   Dial,
 }
 
+/// A same-pool move delivered to a sibling window sharing the daemon key.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum InPoolMove {
+	/// Move `Moving` into the receiving window's current session in one
+	/// atomic layout edit and focus it.
+	Move(Moving),
+	/// Bring the window to front and focus `pane` (already moved in the
+	/// shared layout by the source window).
+	Focus(u64),
+}
+
 #[cfg(any(target_os = "macos", target_os = "linux", windows))]
 enum Open {
 	Restore,
 	Quick,
 	New {
-		dir:     std::path::PathBuf,
-		carried: Vec<Handoff>,
+		dir:             std::path::PathBuf,
+		carried:         Vec<Handoff>,
+		carried_in_pool: Vec<Moving>,
 	},
 	#[cfg(target_os = "linux")]
 	Launch(Launched),
@@ -410,7 +435,9 @@ impl Registry {
 	/// An opening failed or its owner closed.
 	#[cfg(any(target_os = "macos", target_os = "linux", windows))]
 	fn release(&mut self, key: &str, action: &Open) {
-		self.keys.remove(key);
+		if !self.open_keys.values().any(|open| open == key) {
+			self.keys.remove(key);
+		}
 		if matches!(action, Open::Quick) {
 			self.quick_abandoned();
 		}
@@ -429,7 +456,9 @@ impl Registry {
 	fn closed(&mut self, slot: u64) {
 		self.open.retain(|(open, _)| *open != slot);
 		self.titles.remove(&slot);
+		self.spaces.remove(&slot);
 		self.opened_for.remove(&slot);
+		self.in_pool.retain(|(to, _)| *to != slot);
 		if let Some(key) = self.open_keys.remove(&slot)
 			&& !self.open_keys.values().any(|open| *open == key)
 		{
@@ -506,6 +535,7 @@ impl Registry {
 /// (once it can be woken): its key is taken from now on.
 pub fn attach(app: &mut Tern, wake: stencil_thread::Wake) {
 	let key = app.session.window_key().to_owned();
+	let space = app.session.space;
 	let quick = app.is_quick();
 	let id = REGISTRY.with_borrow_mut(|r| {
 		r.keys.insert(key.clone());
@@ -517,12 +547,23 @@ pub fn attach(app: &mut Tern, wake: stencil_thread::Wake) {
 			.extract_if(.., |(to, _)| *to == key)
 			.map(|(_, handoff)| handoff)
 			.collect();
-		if !arrived.is_empty() {
+		let arrived_in_pool: Vec<Moving> = r
+			.arriving_in_pool
+			.extract_if(.., |(to, _)| *to == key)
+			.map(|(_, moving)| moving)
+			.collect();
+		if !arrived.is_empty() || !arrived_in_pool.is_empty() {
 			r.opened_for.insert(id);
 		}
 		r.handoffs
 			.extend(arrived.into_iter().map(|handoff| (id, handoff)));
+		r.in_pool.extend(
+			arrived_in_pool
+				.into_iter()
+				.map(|moving| (id, InPoolMove::Move(moving))),
+		);
 		r.open_keys.insert(id, key);
+		r.spaces.insert(id, space);
 		r.open.push((id, wake));
 		if quick {
 			r.quick.window = QuickWindow::Open(id);
@@ -981,16 +1022,87 @@ pub enum Moving {
 /// does, and takes them as it opens; one that can't open gives them back
 /// here. A toast says why when nothing can move.
 pub fn move_to(app: &mut Tern, moving: Moving, to: Target) {
-	let open = match to {
-		Target::Open(slot) => REGISTRY.with_borrow(|r| r.wake_of(slot)).map(Some),
-		Target::New => can_open(app).then_some(None),
+	let (wake, same_pool, target_space) = match to {
+		Target::Open(slot) => {
+			let my_key = app.session.window_key();
+			let info = REGISTRY.with_borrow(|r| {
+				let wake = r.wake_of(slot)?;
+				let same = r.open_keys.get(&slot).is_some_and(|k| k == my_key);
+				let space = r.spaces.get(&slot).copied();
+				Some((Some(wake), same, space))
+			});
+			let Some(info) = info else {
+				return;
+			};
+			info
+		},
+		Target::New => {
+			if !can_open(app) {
+				refuse(app);
+				return;
+			}
+			// A new regular desktop window shares key "" with any regular window.
+			(None, app.session.window_key().is_empty(), None)
+		},
 	};
-	let Some(wake) = open else {
-		if to == Target::New {
-			refuse(app);
+	// Within the shared session pool, move as a single atomic layout edit
+	// instead of releasing from the source and re-adopting in the destination
+	// across two racing paths.
+	if same_pool {
+		let can_move_item = match moving {
+			Moving::Pane(pane) => app.session.pane(pane).is_some(),
+			Moving::Tab(tab) => app.session.tab_by_id(tab).is_some(),
+		};
+		if !can_move_item {
+			return;
 		}
+		match (to, wake) {
+			(Target::Open(slot), Some(wake)) => {
+				// Perform the move atomically in this session if we already
+				// know the destination window's session; otherwise let the
+				// destination perform the atomic move on its own sync.
+				if let Some(space) = target_space
+					&& app.session.space_of(space).is_some()
+				{
+					let focus = match moving {
+						Moving::Pane(pane) => {
+							if app.session.move_pane_to_space(pane, space) {
+								app.session.publish();
+							}
+							Some(pane)
+						},
+						Moving::Tab(tab) => {
+							let focus = app.session.tab_by_id(tab).map(|t| t.focus);
+							if app.session.move_tab_to_space(tab, space) {
+								app.session.publish();
+							}
+							focus
+						},
+					};
+					if let Some(pane) = focus {
+						REGISTRY.with_borrow_mut(|r| {
+							r.in_pool.push((slot, InPoolMove::Focus(pane)));
+						});
+						wake.wake();
+					}
+				} else {
+					REGISTRY.with_borrow_mut(|r| {
+						r.in_pool.push((slot, InPoolMove::Move(moving)));
+					});
+					wake.wake();
+				}
+			},
+			#[cfg(any(target_os = "macos", target_os = "linux", windows))]
+			_ => {
+				app.windows.carried_in_pool.push(moving);
+				app.windows.new = true;
+			},
+			#[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
+			_ => {},
+		}
+		app.render();
 		return;
-	};
+	}
 	let released = match moving {
 		Moving::Pane(pane) => app.session.release_pane(pane),
 		Moving::Tab(tab) => app.session.release_tab(tab),
@@ -1123,62 +1235,42 @@ pub fn is_open_key(key: &str) -> bool {
 	REGISTRY.with_borrow(|r| r.open_keys.values().any(|open| open == key))
 }
 
-/// The window keys of the process's open windows, in the order they opened
-/// (a restart's replacement shows them: [`crate::update::relaunch`]); not
-/// the quick terminal's, which opens again on its hotkey.
+/// The window keys of the process's open windows, deduplicated in the
+/// order they opened (a restart's replacement shows them:
+/// [`crate::update::relaunch`]); not the quick terminal's, which opens
+/// again on its hotkey.
 pub fn open_keys() -> Vec<String> {
 	REGISTRY.with_borrow(|r| {
-		r.open_keys
+		let mut keys = Vec::new();
+		for key in r
+			.open_keys
 			.values()
 			.filter(|key| *key != crate::daemon::QUICK_WINDOW)
-			.cloned()
-			.collect()
-	})
-}
-
-/// Whether closing window `app` now ends its sessions.
-///
-/// It does while another of the process's windows than the quick terminal
-/// stays open and no quit is under way. Closing the last window quits the
-/// app, which keeps them for the next launch.
-pub fn close_ends_sessions(app: &Tern) -> bool {
-	let Some(id) = slot_of(app) else {
-		return false;
-	};
-	REGISTRY.with_borrow(|r| {
-		let quick = r.quick_slot();
-		r.quitting.is_none()
-			&& r
-				.open
-				.iter()
-				.any(|(slot, _)| *slot != id && Some(*slot) != quick)
+		{
+			if !keys.contains(key) {
+				keys.push(key.clone());
+			}
+		}
+		keys
 	})
 }
 
 /// Window `app` closes now, running its side of quitting first.
 ///
 /// Closed notes within their Undo go, unsaved text and queued settings
-/// saves are written, as for ⌘Q. It closes for good
-/// ([`Session::close_window`]: its sessions end and no launch reopens it)
-/// when [`close_ends_sessions`], else keeping them (`leave_daemon`). The
-/// last open window quits the app with it, so it also installs a
-/// downloaded build; with the quick terminal open it quits through
+/// saves are written, as for ⌘Q. Desktop windows share the daemon's
+/// session pool and detach (`leave_daemon`) on close, leaving active
+/// sessions alive for other windows and future launches. The last open
+/// window quits the app with it, so it also installs a downloaded build;
+/// with the quick terminal open it quits through
 /// [`quit::instead_of_closing`] instead.
-///
-/// [`Session::close_window`]: crate::session::Session::close_window
 pub fn close(app: &mut Tern) {
 	#[cfg(any(target_os = "macos", target_os = "linux", windows))]
 	take_back(app);
-	let ends = close_ends_sessions(app);
 	let last = alone(app);
 	super::window::quit(app, last);
-	if ends {
-		app.session.close_window();
-	}
 	#[cfg(desktop)]
-	if !ends {
-		leave_daemon(app);
-	}
+	leave_daemon(app);
 	#[cfg(desktop)]
 	if !last {
 		leave_pending(app);
@@ -1212,7 +1304,8 @@ fn take_back(app: &mut Tern) {
 	let mut carried = Vec::new();
 	if matches!(
 		&app.windows.opening,
-		Some(Opening { action: Open::New { carried, .. }, .. }) if !carried.is_empty()
+		Some(Opening { action: Open::New { carried, carried_in_pool, .. }, .. })
+			if !carried.is_empty() || !carried_in_pool.is_empty()
 	) && let Some(Opening { key, action, .. }) = app.windows.opening.take()
 	{
 		REGISTRY.with_borrow_mut(|r| r.release(&key, &action));
@@ -1220,9 +1313,10 @@ fn take_back(app: &mut Tern) {
 			carried = moving;
 		}
 	}
-	if !app.windows.carried.is_empty() {
+	if !app.windows.carried.is_empty() || !app.windows.carried_in_pool.is_empty() {
 		app.windows.new = false;
 		carried.append(&mut app.windows.carried);
+		app.windows.carried_in_pool.clear();
 	}
 	// Nor does a window still starting get to show its own as Tern quits.
 	REGISTRY.with_borrow_mut(|r| {
@@ -1298,7 +1392,7 @@ fn refuse(app: &mut Tern) {
 }
 
 /// The lowest window key from 2 up that `taken` lacks.
-#[cfg(any(target_os = "macos", target_os = "linux", windows, test))]
+#[cfg(test)]
 fn lowest_free(taken: &BTreeSet<String>) -> String {
 	let mut n = 2u64;
 	loop {
@@ -1322,7 +1416,9 @@ pub fn sync(app: &mut Tern, host: &mut Host) {
 		// get a different key (including one of the keys to reopen).
 		if let Some(slot) = slot_of(app) {
 			let key = app.session.window_key();
+			let space = app.session.space;
 			REGISTRY.with_borrow_mut(|r| {
+				r.spaces.insert(slot, space);
 				if let Some(known) = r.open_keys.get_mut(&slot)
 					&& known != key
 				{
@@ -1333,32 +1429,73 @@ pub fn sync(app: &mut Tern, host: &mut Host) {
 			});
 		}
 		open_windows(app, host);
-		// Panes another window handed over open here, in front.
+		// Panes another window handed over (or moved within the shared pool)
+		// open here, in front.
 		let id = slot_of(app);
-		let (handed, opened) = REGISTRY.with_borrow_mut(|r| {
+		let (handed, in_pool, opened) = REGISTRY.with_borrow_mut(|r| {
 			let handed: Vec<Handoff> = r
 				.handoffs
 				.extract_if(.., |(to, _)| Some(*to) == id)
 				.map(|(_, handoff)| handoff)
 				.collect();
-			let opened = !handed.is_empty() && id.is_some_and(|id| r.opened_for.remove(&id));
-			(handed, opened)
+			let in_pool: Vec<InPoolMove> = r
+				.in_pool
+				.extract_if(.., |(to, _)| Some(*to) == id)
+				.map(|(_, mv)| mv)
+				.collect();
+			let opened = (!handed.is_empty() || !in_pool.is_empty())
+				&& id.is_some_and(|id| r.opened_for.remove(&id));
+			(handed, in_pool, opened)
 		});
-		if !handed.is_empty() {
-			// A window opened to take them has nothing else to show: the
-			// tab it opened with gives way.
+		if !handed.is_empty() || !in_pool.is_empty() {
+			// A window opened to take them has nothing else to show in its new
+			// session: only the initial tab of this window's session gives way.
 			let surplus: Vec<u64> = if opened {
-				app.session.tabs.iter().map(|t| t.id).collect()
+				app.session
+					.tabs
+					.iter()
+					.filter(|t| t.space == app.session.space)
+					.map(|t| t.id)
+					.collect()
 			} else {
 				Vec::new()
 			};
+			let mut moved_any = false;
 			for handoff in handed {
 				app.session.adopt_pane(handoff);
+				moved_any = true;
 			}
-			for tab in surplus {
-				if let Some(at) = app.session.tab_index(tab) {
-					app.session.close_tab(at);
+			for mv in in_pool {
+				match mv {
+					InPoolMove::Move(Moving::Pane(pane)) => {
+						let space = app.session.space;
+						if app.session.move_pane_to_space(pane, space) {
+							moved_any = true;
+						}
+						app.session.focus(pane);
+					},
+					InPoolMove::Move(Moving::Tab(tab)) => {
+						let space = app.session.space;
+						let focus = app.session.tab_by_id(tab).map(|t| t.focus);
+						if app.session.move_tab_to_space(tab, space) {
+							moved_any = true;
+						}
+						if let Some(pane) = focus {
+							app.session.focus(pane);
+						}
+					},
+					InPoolMove::Focus(pane) => {
+						app.session.focus(pane);
+					},
 				}
+			}
+			if moved_any {
+				for tab in surplus {
+					if let Some(at) = app.session.tab_index(tab) {
+						app.session.close_tab(at);
+					}
+				}
+				app.session.publish();
 			}
 			host.window().show(true);
 			app.render();
@@ -1463,9 +1600,6 @@ fn open_windows(app: &mut Tern, host: &mut Host) {
 	{
 		return;
 	}
-	if app.session.attached() {
-		app.windows.reopens.extend(app.session.take_reopen());
-	}
 	// They share this window's account ([`super::account::share`]), whose
 	// worker starts with the launch's services.
 	#[cfg(desktop)]
@@ -1496,10 +1630,9 @@ fn next_open(app: &mut Tern) -> Option<(String, Open)> {
 			return Some((key, Open::Restore));
 		}
 	}
-	let fresh = || REGISTRY.with_borrow(|r| lowest_free(&r.keys));
 	#[cfg(target_os = "linux")]
 	if !app.windows.launches.is_empty() {
-		return Some((fresh(), Open::Launch(app.windows.launches.remove(0))));
+		return Some((String::new(), Open::Launch(app.windows.launches.remove(0))));
 	}
 	if std::mem::take(&mut app.windows.quick) {
 		return Some((String::from(crate::daemon::QUICK_WINDOW), Open::Quick));
@@ -1514,7 +1647,11 @@ fn next_open(app: &mut Tern) -> Option<(String, Open)> {
 		.map(|p| p.dir.path.clone())
 		.filter(|dir| dir.is_dir())
 		.unwrap_or_else(|| app.session.settings.start_folder_dir());
-	Some((fresh(), Open::New { dir, carried: std::mem::take(&mut app.windows.carried) }))
+	Some((String::new(), Open::New {
+		dir,
+		carried: std::mem::take(&mut app.windows.carried),
+		carried_in_pool: std::mem::take(&mut app.windows.carried_in_pool),
+	}))
 }
 
 #[cfg(any(target_os = "macos", target_os = "linux", windows))]
@@ -1555,17 +1692,27 @@ fn show(
 	if matches!(action, Open::Quick) {
 		session.set_min_window(super::quick::MIN_KEPT);
 	}
+	if matches!(action, Open::New { .. }) {
+		session.start_with_new_session();
+	}
 	#[cfg(target_os = "linux")]
-	if let Open::Launch(launch) = &action
-		&& (launch.asked || launch.command.is_some())
-	{
-		session.launch_in(launch.dir.clone(), launch.command.clone());
+	if let Open::Launch(launch) = &action {
+		session.start_with_new_session();
+		if launch.asked || launch.command.is_some() {
+			session.launch_in(launch.dir.clone(), launch.command.clone());
+		}
 	}
 	if let Some(given) = &welcome.window
 		&& given != session.window_key()
 	{
 		REGISTRY.with_borrow_mut(|r| {
-			r.keys.remove(session.window_key());
+			if !r
+				.open_keys
+				.values()
+				.any(|open| open == session.window_key())
+			{
+				r.keys.remove(session.window_key());
+			}
 			r.keys.insert(given.clone());
 		});
 	}
@@ -1587,12 +1734,16 @@ fn show(
 				stencil_window::open_app(host, app, &super::quick::options(), super::quick::TARGET);
 			return;
 		},
-		Open::New { carried, .. } if !carried.is_empty() => {
+		Open::New { carried, carried_in_pool, .. }
+			if !carried.is_empty() || !carried_in_pool.is_empty() =>
+		{
 			let key = app.session.window_key();
 			// Queue before open_app: registration may be synchronous.
 			REGISTRY.with_borrow_mut(|r| {
 				r.arriving
 					.extend(carried.into_iter().map(|h| (key.to_owned(), h)));
+				r.arriving_in_pool
+					.extend(carried_in_pool.into_iter().map(|m| (key.to_owned(), m)));
 			});
 		},
 		#[cfg(target_os = "linux")]

@@ -700,12 +700,17 @@ impl Session {
 		let native_prompt = settings.native_prompt;
 		let lenses = tern_lens::Registry::new(&settings.lenses_disabled);
 		let prompt_config = settings.prompt_config();
-		let names = if ephemeral {
+		let mut names = if ephemeral {
 			NAME_SEED
 		} else {
 			SystemTime::now()
 				.duration_since(UNIX_EPOCH)
 				.map_or(NAME_SEED, |d| d.as_nanos().try_into().unwrap_or(NAME_SEED))
+		};
+		let first_name = if ephemeral {
+			String::from(DEFAULT_SPACE)
+		} else {
+			generated_name(&mut names, &[])
 		};
 		let repos = git::repos(&settings.git, ephemeral);
 		let themes = if ephemeral {
@@ -716,7 +721,7 @@ impl Session {
 		let mut session = Self {
 			spaces: vec![Space {
 				id:           1,
-				name:         String::from(DEFAULT_SPACE),
+				name:         first_name,
 				color:        None,
 				shared_tab:   None,
 				key:          webdata::space_key(),
@@ -4046,18 +4051,8 @@ impl Session {
 	}
 
 	/// A fresh two-word name no space has yet ("drifting cedar").
-	fn random_name(&mut self) -> String {
-		loop {
-			let pick = |state: &mut u64, words: &'static [&'static str]| -> &'static str {
-				let n = u64::try_from(words.len()).unwrap_or(1);
-				words[usize::try_from(splitmix(state) % n).unwrap_or(0)]
-			};
-			let name =
-				format!("{} {}", pick(&mut self.names, ADJECTIVES), pick(&mut self.names, NOUNS));
-			if !self.spaces.iter().any(|s| s.name == name) {
-				return name;
-			}
-		}
+	pub(super) fn random_name(&mut self) -> String {
+		generated_name(&mut self.names, &self.spaces)
 	}
 
 	/// Names the active tab (`None` or blank: back to its pane's label).
@@ -5275,6 +5270,22 @@ const NOUNS: &[&str] = &[
 	"kestrel", "lagoon", "meadow", "nebula", "orchard", "pine", "quarry", "ridge", "summit",
 	"thicket", "upland", "valley", "willow", "yarrow",
 ];
+
+/// A fresh two-word name no space in `existing` has yet ("drifting cedar").
+fn generated_name(state: &mut u64, existing: &[Space]) -> String {
+	let pick = |state: &mut u64, words: &'static [&'static str]| -> &'static str {
+		let n = u64::try_from(words.len()).unwrap_or(1);
+		words[usize::try_from(splitmix(state) % n).unwrap_or(0)]
+	};
+	for _ in 0..(ADJECTIVES.len() * NOUNS.len() * 2) {
+		let name = format!("{} {}", pick(state, ADJECTIVES), pick(state, NOUNS));
+		if !existing.iter().any(|s| s.name == name) {
+			return name;
+		}
+	}
+	let n = existing.len() + 1;
+	format!("{} {}-{n}", pick(state, ADJECTIVES), pick(state, NOUNS))
+}
 
 /// The next value of a `SplitMix64` sequence in `state`.
 const fn splitmix(state: &mut u64) -> u64 {
