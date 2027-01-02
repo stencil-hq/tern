@@ -92,6 +92,9 @@ type Answered = Box<dyn FnOnce(Answer)>;
 
 /// What the host's threads hand the main thread.
 enum Incoming {
+	/// Before any request can advertise the Mach service to the new host.
+	#[cfg(target_os = "macos")]
+	Started(u32),
 	/// A message of the host's standard output.
 	Message(Message),
 	/// The host exited (or its output broke): why.
@@ -253,8 +256,9 @@ pub struct Host {
 	pages:            RefCell<Vec<Weak<page::Inner>>>,
 	/// Where its pages present.
 	channel:          Channel,
-	/// The host's process id.
-	pid:              u32,
+	/// Only this process may greet the frame channel.
+	#[cfg(target_os = "macos")]
+	pid:              Cell<Option<u32>>,
 	/// The display's clock, which ticks the host while it presents a
 	/// visible page.
 	#[cfg(not(target_os = "linux"))]
@@ -293,7 +297,6 @@ impl Host {
 			return Err(why);
 		}
 		let host = Rc::new(Self::start(caps, wake).inspect_err(|why| give_up(Verdict::Broken, why))?);
-		tracing::debug!(pid = host.pid, "web host started");
 		HOSTS.with_borrow_mut(|hosts| hosts.all.push(Rc::clone(&host)));
 		Ok(host)
 	}
@@ -357,7 +360,7 @@ impl Host {
 			 build)",
 		)?;
 		let channel = Channel::open()?;
-		let launched = match launch(&executable, &wake, &channel) {
+		let launched = match launch(executable, &wake, &channel) {
 			Ok(launched) => launched,
 			Err(why) => {
 				channel.close();
@@ -373,7 +376,8 @@ impl Host {
 			waiting: RefCell::default(),
 			pages: RefCell::default(),
 			channel,
-			pid: launched.pid,
+			#[cfg(target_os = "macos")]
+			pid: Cell::new(None),
 			#[cfg(not(target_os = "linux"))]
 			clock: caps.clock,
 			shown: Cell::new(0),
@@ -588,6 +592,8 @@ impl Host {
 						then(answer);
 					}
 				},
+				#[cfg(target_os = "macos")]
+				Incoming::Started(pid) => self.pid.set(Some(pid)),
 				Incoming::Exited(why) => self.lost(&why),
 				Incoming::Due => self.tend(),
 				#[cfg(target_os = "macos")]
@@ -606,7 +612,10 @@ impl Host {
 	fn presented(&self, left: frames::Left) {
 		match left {
 			frames::Left::Hello { version, pid, port } => {
-				if version == mach::VERSION && pid == self.pid && self.gone.borrow().is_none() {
+				if version == mach::VERSION
+					&& Some(pid) == self.pid.get()
+					&& self.gone.borrow().is_none()
+				{
 					tracing::debug!("web host reached the app's frame channel");
 					mach::connect(port);
 				} else {
@@ -817,7 +826,7 @@ impl From<WebEdit> for Edit {
 	}
 }
 
-/// A host process just launched ([`launch`]): its streams' ends and its id.
+/// The queues of a starting host ([`launch`]).
 struct Launched {
 	/// Frames for its standard input.
 	requests: flume::Sender<Vec<u8>>,
@@ -825,8 +834,40 @@ struct Launched {
 	incoming: flume::Receiver<Incoming>,
 	/// Where they say it.
 	heard:    flume::Sender<Incoming>,
-	/// Its process id.
-	pid:      u32,
+}
+
+/// Some macOS engines ship the build runner's font cache ahead of the
+/// user's. `/home` is an automount on macOS: hundreds of failed opens can
+/// block each new web process for seconds before it draws its first text.
+/// Keep the engine's font directories, aliases and includes intact.
+#[cfg(target_os = "macos")]
+fn font_config(executable: &Path, cache: &Path) -> Option<(PathBuf, PathBuf)> {
+	let fonts = executable.parent()?.join("lib/fonts");
+	let mut config = std::fs::read_to_string(fonts.join("fonts.conf")).ok()?;
+	// `prefix="relative"` resolves against the real file, not FONTCONFIG_PATH.
+	// Do not relocate configs using it, entities or character references.
+	if config.contains("relative") || config.contains("<!ENTITY") || config.contains("&#") {
+		return None;
+	}
+	let start = config.find("<cachedir>/home/runner/")?;
+	let end = start + config[start..].find("</cachedir>")?;
+	if !config[start..end].ends_with("/var/cache/fontconfig")
+		|| !config.contains(r#"<cachedir prefix="xdg">fontconfig</cachedir>"#)
+	{
+		return None;
+	}
+	config.replace_range(start..end + "</cachedir>".len(), "");
+	// A content-addressed cache entry can serve concurrent hosts and later
+	// launches. No per-process file needs an exit hook or a reader to join.
+	let key = stencil_hash::stable_hash(config.as_bytes());
+	let path = cache.join(format!("{key:016x}.conf"));
+	if std::fs::read(&path).ok().as_deref() != Some(config.as_bytes()) {
+		std::fs::create_dir_all(cache).ok()?;
+		let mut file = tempfile::NamedTempFile::new_in(cache).ok()?;
+		file.write_all(config.as_bytes()).ok()?;
+		file.persist(&path).ok()?;
+	}
+	Some((fonts, path))
 }
 
 /// Runs `executable` as a host presenting through `channel`, with its
@@ -834,8 +875,54 @@ struct Launched {
 ///
 /// # Errors
 /// The process or a thread does not start.
-fn launch(executable: &Path, wake: &Wake, channel: &Channel) -> Result<Launched, String> {
+fn launch(executable: PathBuf, wake: &Wake, channel: &Channel) -> Result<Launched, String> {
+	let (requests, frames) = flume::unbounded();
+	let (heard, incoming) = flume::unbounded();
+	channel
+		.listen(heard.clone(), wake.clone())
+		.map_err(|e| format!("ABHost's threads do not start: {e}"))?;
+	let writer = Builder::new("web-host-write", Qos::User);
+	// On macOS do the font configuration I/O and spawn on the writer.
+	// Requests queue in order; a launch error follows the same fallback
+	// path as a child that exits before its welcome.
+	#[cfg(target_os = "macos")]
+	let thread = writer.spawn({
+		let (heard, wake) = (heard.clone(), wake.clone());
+		move || match start_process(&executable, &heard, &wake) {
+			Ok(input) => write(input, &frames),
+			Err(why) => {
+				if heard.send(Incoming::Exited(why)).is_ok() {
+					wake.wake();
+				}
+			},
+		}
+	});
+	#[cfg(not(target_os = "macos"))]
+	let thread = {
+		let input = start_process(&executable, &heard, wake)?;
+		writer.spawn(move || write(input, &frames))
+	};
+	thread.map_err(|e| format!("ABHost's threads do not start: {e}"))?;
+	Ok(Launched { requests, incoming, heard })
+}
+
+/// Spawns the child and its output readers, returning its input to the writer.
+fn start_process(
+	executable: &Path,
+	heard: &flume::Sender<Incoming>,
+	wake: &Wake,
+) -> Result<ChildStdin, String> {
 	let mut command = Command::new(executable);
+	#[cfg(target_os = "macos")]
+	if std::env::var_os("FONTCONFIG_FILE").is_none()
+		&& std::env::var_os("FONTCONFIG_PATH").is_none()
+		&& let Some(cache) = stencil_os::user::Env::current().cache_dir(&crate::app_identity().id)
+		&& let Some((dir, file)) = font_config(executable, &cache.join("WebKitFonts"))
+	{
+		command
+			.env("FONTCONFIG_PATH", dir)
+			.env("FONTCONFIG_FILE", file);
+	}
 	if let Some(data) = data_dir() {
 		command.arg("--data-dir").arg(data);
 	}
@@ -853,12 +940,11 @@ fn launch(executable: &Path, wake: &Wake, channel: &Channel) -> Result<Launched,
 	else {
 		return Err(String::from("ABHost started without its streams"));
 	};
-	let pid = child.id();
-	let (requests, frames) = flume::unbounded();
-	let (heard, incoming) = flume::unbounded();
+	tracing::debug!(pid = child.id(), "web host started");
+	#[cfg(target_os = "macos")]
+	let _ = heard.send(Incoming::Started(child.id()));
 	let last = LastWords::default();
 	let threads = [
-		Builder::new("web-host-write", Qos::User).spawn(move || write(input, &frames)),
 		Builder::new("web-host-log", Qos::Utility).spawn({
 			let last = Arc::clone(&last);
 			move || log(errors, &last)
@@ -873,10 +959,7 @@ fn launch(executable: &Path, wake: &Wake, channel: &Channel) -> Result<Launched,
 	for thread in threads {
 		thread.map_err(|e| format!("ABHost's threads do not start: {e}"))?;
 	}
-	channel
-		.listen(heard.clone(), wake.clone())
-		.map_err(|e| format!("ABHost's threads do not start: {e}"))?;
-	Ok(Launched { requests, incoming, heard, pid })
+	Ok(input)
 }
 
 /// The writer thread: writes the frames queued for the host's standard
@@ -982,6 +1065,38 @@ fn log(errors: ChildStderr, last: &LastWords) {
 mod tests {
 	use super::*;
 
+	#[cfg(target_os = "macos")]
+	#[test]
+	fn the_host_keeps_the_engines_font_rules_without_probing_the_build_machines_cache() {
+		let engine = tempfile::tempdir().unwrap();
+		let executable = engine.path().join("ABHost");
+		let fonts = engine.path().join("lib/fonts");
+		std::fs::create_dir_all(&fonts).unwrap();
+		let source = fonts.join("fonts.conf");
+		let before = r#"<fontconfig><include ignore_missing="yes">conf.d</include>"#;
+		let after = r#"<cachedir prefix="xdg">fontconfig</cachedir></fontconfig>"#;
+		let cache = "<cachedir>/home/runner/_work/build/var/cache/fontconfig</cachedir>";
+		let original = format!("{before}{cache}{after}");
+		std::fs::write(&source, &original).unwrap();
+		let folder = engine.path().join("cache");
+		let (includes, file) = font_config(&executable, &folder).unwrap();
+		assert_eq!(includes, fonts);
+		assert_eq!(std::fs::read_to_string(&file).unwrap(), format!("{before}{after}"));
+		assert_eq!(std::fs::read_to_string(&source).unwrap(), original);
+		assert_eq!(font_config(&executable, &folder).unwrap().1, file);
+		assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 1);
+		for rule in
+			[r#"<include prefix="relative">conf.d</include>"#, "<dir prefix='relative'>fonts</dir>"]
+		{
+			std::fs::write(&source, format!("{before}{rule}{cache}{after}")).unwrap();
+			assert!(font_config(&executable, &folder).is_none());
+		}
+
+		std::fs::write(&source, format!("{before}<cachedir>/var/cache/fontconfig</cachedir>{after}"))
+			.unwrap();
+		assert!(font_config(&executable, &folder).is_none());
+	}
+
 	#[test]
 	fn css_keywords_name_cursors() {
 		assert_eq!(cursor("pointer"), Cursor::Pointer);
@@ -1027,7 +1142,7 @@ mod tests {
 					port,
 					blocks: frames::Blocks::default(),
 				},
-				pid: 0,
+				pid: Cell::new(Some(0)),
 				clock: None,
 				shown: Cell::new(0),
 				gone: RefCell::new(None),

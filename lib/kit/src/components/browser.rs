@@ -320,6 +320,20 @@ impl Page {
 		}
 	}
 
+	/// Takes an intermediate progress report in place. Only the bar's width
+	/// can change. Load start and finish still go through [`Self::apply`]
+	/// for the toolbar, tab, failure note and icon.
+	pub fn advance_loading(&mut self, event: &WebEvent) -> bool {
+		if let WebEvent::Progress(p) = event
+			&& *p < 1.0
+			&& let Some(loading) = &mut self.loading
+		{
+			*loading = *p as f32;
+			return true;
+		}
+		false
+	}
+
 	/// Applies what the web view reported; whether anything shown changed.
 	/// A blank page's `about:blank` keeps the address empty (a page that
 	/// went there shows it); a navigation starting clears the last failure.
@@ -1421,9 +1435,16 @@ impl BrowserView {
 	/// Applies what tab `tab`'s page reported to the tabs the view shows,
 	/// and shows the result.
 	pub fn apply(&mut self, ui: &mut Document, tab: u64, event: &WebEvent) {
-		let Some(mut page) = self.tabs.get(tab).cloned() else {
+		let Some(page) = self.tabs.get_mut(tab) else {
 			return;
 		};
+		if page.advance_loading(event) {
+			if self.tabs.shown_key() == tab {
+				self.render_progress(ui);
+			}
+			return;
+		}
+		let mut page = page.clone();
 		if !page.apply(event) {
 			return;
 		}
@@ -1576,11 +1597,18 @@ impl BrowserView {
 		ui.set_attr(self.media, "hidden", page.media_hint.is_none() || tab.hint_shut);
 		ui.toggle_class(self.root, "failed", page.error.is_some());
 		ui.toggle_class(self.loading, "on", page.loading.is_some());
-		let width = page
+		self.render_progress(ui);
+		self.render_face(ui);
+	}
+
+	/// A loading tick need not reconcile the tab strip or the page areas.
+	fn render_progress(&self, ui: &mut Document) {
+		let width = self
+			.tabs
+			.shown()
 			.loading
 			.map_or_default(|p| (p * 100.0).clamp(8.0, 100.0));
 		ui.style(self.loading).set(P::Width, Length::Percent(width));
-		self.render_face(ui);
 	}
 
 	/// Dresses the profile button in the shown page's store's face
@@ -3585,6 +3613,32 @@ mod tests {
 		assert!(app.ui.attr(first, "hidden").is_some(), "the first page area hides");
 		let slot = app.ui.web_slot(first).expect("its web view lives on");
 		assert_eq!(slot.url, "https://a.dev/");
+	}
+
+	#[test]
+	fn switching_tabs_shows_each_pages_latest_progress_until_it_finishes() {
+		let mut app = app("https://a.dev/");
+		let first = the_view(&app).page();
+		edit(&mut app, |ui, view| view.open(ui, "https://b.dev/", None));
+		let view = the_view(&app);
+		let (second, bar, reload) = (view.page(), view.loading, view.reload);
+		let root = view.root();
+		let fraction = |app: &mut App| app.ui.rect(bar).raw().w / app.ui.rect(root).raw().w;
+		app.ui.update(0.0);
+		stencil_webview::deliver(&mut app.ui, second, WebEvent::Progress(0.25));
+		stencil_webview::deliver(&mut app.ui, first, WebEvent::Progress(0.75));
+		app.ui.update(0.0);
+		app.ui.update(500.0);
+		assert!((fraction(&mut app) - 0.25).abs() < 0.01);
+		edit(&mut app, |ui, view| view.edit(ui, TabEdit::Select(0)));
+		app.ui.update(500.0);
+		app.ui.update(1000.0);
+		assert!((fraction(&mut app) - 0.75).abs() < 0.01);
+		stencil_webview::deliver(&mut app.ui, first, WebEvent::Progress(1.0));
+		app.ui.update(1000.0);
+		assert!(!app.ui.has_class(bar, "on"));
+		let icon = IconHandle { root: app.ui.children(reload)[0] };
+		assert_eq!(icon.current(&app.ui), Some(Icon::Refresh.any()));
 	}
 
 	#[test]

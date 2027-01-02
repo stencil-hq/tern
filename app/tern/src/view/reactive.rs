@@ -652,6 +652,34 @@ mod tests {
 	}
 
 	#[test]
+	fn browser_progress_does_not_present_unrelated_views_until_completion() {
+		use stencil_webview::{WebEvent, deliver};
+
+		let mut app = window();
+		let id = app
+			.session
+			.new_browser("https://example.org/", crate::session::file::Where::Tab);
+		app.render();
+		let page = super::super::browser::web(&app, id)
+			.unwrap()
+			.page(&app.ui)
+			.unwrap();
+		let node = host(&mut app);
+		let events = Log::default();
+		install::<Caption>(&mut app.ui, node, events.clone());
+		app.drain_deferred();
+		events.borrow_mut().clear();
+
+		deliver(&mut app.ui, page, WebEvent::Progress(0.5));
+		app.drain_deferred();
+		assert_eq!(app.session.pane(id).unwrap().page().unwrap().loading, Some(0.5));
+		assert_eq!(presented(&events), 0);
+		deliver(&mut app.ui, page, WebEvent::Progress(1.0));
+		app.drain_deferred();
+		assert_eq!(presented(&events), 1);
+	}
+
+	#[test]
 	fn a_burst_of_heard_news_presents_every_view_once_per_drain() {
 		let mut app = window();
 		let node = host(&mut app);

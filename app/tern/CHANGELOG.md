@@ -13,6 +13,16 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Fixed
+
+#### Browser blocks
+
+- Loading a web page could slow down the whole window, especially with many tabs open
+
+#### macOS
+
+- New browser tabs could show “Loading…” for several seconds after the page had arrived
+
 ## 1.1.0
 
 ### Added

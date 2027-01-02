@@ -420,17 +420,22 @@ impl Session {
 	}
 
 	/// Applies what the web view of browser block `id`'s tab `tab` reported;
-	/// whether anything shown changed.
+	/// whether the window needs to render and publish the session again.
 	pub fn web_event(&mut self, id: u64, tab: u64, event: &WebEvent) -> bool {
-		let changed = self
+		let Some(page) = self
 			.pane_mut(id)
 			.and_then(Pane::tabs_mut)
 			.and_then(|tabs| tabs.get_mut(tab))
-			.is_some_and(|page| page.apply(event));
-		if changed {
-			self.touch();
+		else {
+			return false;
+		};
+		// The view already moved the bar. Keep the fraction for scripts and
+		// tab switches without publishing every intermediate tick.
+		if page.advance_loading(event) || !page.apply(event) {
+			return false;
 		}
-		changed
+		self.touch();
+		true
 	}
 
 	/// Moves a tab to another block, returning its new key and whether
@@ -491,6 +496,20 @@ mod tests {
 		assert_eq!(pane.label(), "example.com");
 		s.restart(web);
 		assert!(s.pane(web).is_some_and(|p| p.term.is_none()));
+	}
+
+	#[test]
+	fn a_load_keeps_progress_local_but_reports_retries_and_completion() {
+		let mut s = Session::new(crate::settings::Settings::default(), std::env::temp_dir(), true);
+		let web = s.new_browser("https://example.com", Where::Beside);
+		let key = s.pane(web).unwrap().tabs().unwrap().shown_key();
+		assert!(!s.web_event(web, key, &WebEvent::Progress(0.5)));
+		assert_eq!(s.pane(web).unwrap().page().unwrap().loading, Some(0.5));
+		assert!(s.web_event(web, key, &WebEvent::Failed("offline".into())));
+		assert!(s.web_event(web, key, &WebEvent::Progress(0.1)));
+		assert!(s.pane(web).unwrap().page().unwrap().error.is_none());
+		assert!(s.web_event(web, key, &WebEvent::Progress(1.0)));
+		assert!(s.pane(web).unwrap().page().unwrap().loading.is_none());
 	}
 
 	#[test]

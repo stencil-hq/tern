@@ -165,7 +165,13 @@ pub(super) fn receive(ui: &mut Document, web: Browser, id: u64) {
 	ui.provide(web.root(), POLICY);
 	ui.on_action::<BrowserAction>(web.root(), move |doc, action| {
 		let action = action.clone();
-		super::defer(doc, move |app| act(app, id, &action));
+		if matches!(action, BrowserAction::Page { event: WebEvent::Progress(_), .. }) {
+			// The view already moved the bar. Only page_event's loading
+			// transitions need to present the rest of the window.
+			super::defer_tracked(doc, move |app| act(app, id, &action));
+		} else {
+			super::defer(doc, move |app| act(app, id, &action));
+		}
 		true
 	});
 }
@@ -246,7 +252,13 @@ fn page_event(app: &mut Tern, id: u64, tab: u64, event: &WebEvent) {
 		super::automation::page_event(app, id, event);
 	}
 	if app.session.web_event(id, tab, event) {
-		app.render();
+		if matches!(event, WebEvent::Progress(_)) {
+			// Completion can also queue an icon fetch. Present both
+			// changes together at the end of this delivery.
+			app.render_heard();
+		} else {
+			app.render();
+		}
 	}
 }
 

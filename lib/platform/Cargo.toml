@@ -19,11 +19,12 @@ webview = [
 	"dep:objc2-io-surface",
 	"dep:objc2-web-kit",
 	"dep:serde_json",
+	"dep:tempfile",
 	"dep:webview2-com",
 	"dep:xkbcommon-dl",
 ]
 # Driving web views' pages (`Host::webview_call`, `WebCall`).
-webview-drive = ["webview", "dep:getrandom", "dep:serde_json", "dep:tempfile", "dep:url"]
+webview-drive = ["webview", "dep:getrandom", "dep:serde_json", "dep:url"]
 # The camera (`camera`).
 camera = ["dep:objc2-av-foundation", "dep:objc2-core-media", "dep:objc2-core-video"]
 # The system's secret store and safe storage (`secrets`).
