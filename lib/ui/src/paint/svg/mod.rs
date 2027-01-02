@@ -164,6 +164,30 @@ pub(super) fn hit(doc: &Document, node: NodeId, g: &geometry::BoxGeom, p: Vec2) 
 		.node()
 }
 
+/// Returns bounds holding every point [`hit`] finds an element at, in the
+/// SVG's root border-box coordinates. They hold until the SVG or a node of its
+/// content changes. `None` when nothing bounds the hits for that long: what a
+/// reference names changes on its own, and queries shape text as the last
+/// paint did.
+pub(super) fn hit_reach(doc: &Document, node: NodeId) -> Option<Rect> {
+	if doc.children(node).is_empty() {
+		return Some(Rect::ZERO);
+	}
+	let g = geometry::BoxGeom::of(doc, node, Vec2::ZERO, Vec2::ZERO, doc.scale);
+	let (viewport, units) = viewport(doc, node, &g, Affine2::IDENTITY);
+	let cursor = Cursor::default();
+	let reads = crate::tree::FragmentReads::default();
+	let host = queries(doc, node, &cursor).with_fragment_reads(&reads);
+	let mut shaper = query_shaper(doc, &cursor);
+	let reach = Evaluator::new(&host, node, units)
+		.and_then(|svg| svg.evaluate(&mut HitTestSink::reach(), viewport, Some(&mut shaper)))
+		.ok()
+		.and_then(|content| content.reach())
+		.unwrap_or(Rect::ZERO);
+	let finite = reach.origin().is_finite() && reach.max().is_finite();
+	(finite && reads.is_empty() && !cursor.began()).then_some(reach)
+}
+
 fn queries<'a>(doc: &'a Document, root: NodeId, text: &'a Cursor) -> Dom<'a> {
 	Dom::new(doc, root, &doc.paint.caches.svg_paths, text, FontSource::Document(&doc.fonts))
 }

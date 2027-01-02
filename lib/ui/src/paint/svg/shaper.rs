@@ -29,6 +29,11 @@ impl Cursor {
 	const fn node(&self) -> NodeId {
 		self.0.get()
 	}
+
+	/// Whether an evaluation with this cursor came to any text.
+	pub(super) fn began(&self) -> bool {
+		self.node() != NodeId::default()
+	}
 }
 
 /// Retains the font work produced at paint for geometry queries and later

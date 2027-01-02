@@ -356,16 +356,23 @@ impl<H: Host> Sink<H> for BoundsSink<H::Node> {
 	}
 }
 
-/// A hit query for one point in the evaluator's output coordinates.
+/// A hit query for one point in the evaluator's output coordinates, or for
+/// where any point may hit ([`HitTestSink::reach`]).
 pub struct HitTestSink {
-	point: Vec2,
+	/// `None` measures the reach of every hit instead.
+	point: Option<Vec2>,
 	lines: Polylines,
 }
 
 impl HitTestSink {
 	/// Creates a hit query in the same coordinate system as the root placement.
 	pub fn new(point: Vec2) -> Self {
-		Self { point, lines: Polylines::default() }
+		Self { point: Some(point), lines: Polylines::default() }
+	}
+
+	/// Creates a query hitting nothing that measures [`HitContent::reach`].
+	pub fn reach() -> Self {
+		Self { point: None, lines: Polylines::default() }
 	}
 }
 
@@ -373,11 +380,12 @@ impl HitTestSink {
 pub struct HitContent<N> {
 	bounds: Bounds,
 	node:   Option<N>,
+	reach:  Option<Rect>,
 }
 
 impl<N> Default for HitContent<N> {
 	fn default() -> Self {
-		Self { bounds: Bounds::default(), node: None }
+		Self { bounds: Bounds::default(), node: None, reach: None }
 	}
 }
 
@@ -386,6 +394,13 @@ impl<N: Copy> HitContent<N> {
 	/// hit.
 	pub const fn node(&self) -> Option<N> {
 		self.node
+	}
+
+	/// Returns bounds holding every point that hits the content, in output
+	/// coordinates, when measured by [`HitTestSink::reach`]; `None` when no
+	/// point does. Clips only narrow what is hit and are left out.
+	pub const fn reach(&self) -> Option<Rect> {
+		self.reach
 	}
 }
 
@@ -403,6 +418,7 @@ impl<H: Host> Sink<H> for HitTestSink {
 
 	fn append(&mut self, parent: &mut Self::Content, child: Self::Content) {
 		merge(&mut parent.bounds, child.bounds);
+		extend(&mut parent.reach, child.reach);
 		if child.node.is_some() {
 			parent.node = child.node;
 		}
@@ -423,12 +439,15 @@ impl<H: Host> Sink<H> for HitTestSink {
 		if step.kind == GroupKind::Resource {
 			content.bounds.object = None;
 			content.node = None;
+			content.reach = None;
 		}
-		if content.node.is_some() {
+		if let Some(point) = self.point
+			&& content.node.is_some()
+		{
 			if !step.clip.unwrap_or(true)
 				|| step.viewport_clip.is_some_and(|rect| {
 					let inverse = step.placement.world.inverse();
-					!inverse.is_finite() || !rect.contains(inverse.transform_point2(self.point))
+					!inverse.is_finite() || !rect.contains(inverse.transform_point2(point))
 				}) {
 				content.node = None;
 			} else if step.kind == GroupKind::Instance {
@@ -439,6 +458,7 @@ impl<H: Host> Sink<H> for HitTestSink {
 			}
 		}
 		merge(&mut parent.bounds, transform(content.bounds, step.placement.local));
+		extend(&mut parent.reach, content.reach);
 		if content.node.is_some() {
 			parent.node = content.node;
 		}
@@ -479,7 +499,21 @@ impl<H: Host> Sink<H> for HitTestSink {
 		if !inverse.is_finite() {
 			return;
 		}
-		let local = inverse.transform_point2(self.point);
+		let Some(point) = self.point else {
+			let pad = pen.map_or(0.0, |pen| {
+				let miter =
+					matches!(pen.join, LineJoin::Miter | LineJoin::MiterClip).then_some(pen.miter_limit);
+				stroke_padding(pen.width, pen.cap == LineCap::Square, miter)
+			});
+			let reach = if step.viewport_stroke {
+				step.bounds.transform(&m).outset(pad)
+			} else {
+				step.bounds.outset(pad).transform(&m)
+			};
+			extend(&mut content.reach, Some(reach));
+			return;
+		};
+		let local = inverse.transform_point2(point);
 		if hit_box {
 			if step.bounds.contains(local) {
 				content.node = Some(node);
@@ -494,10 +528,10 @@ impl<H: Host> Sink<H> for HitTestSink {
 		}
 		if let Some(pen) = pen {
 			let p = if step.viewport_stroke {
-				for point in &mut self.lines.points {
-					*point = m.transform_point2(*point);
+				for at in &mut self.lines.points {
+					*at = m.transform_point2(*at);
 				}
-				self.point
+				point
 			} else {
 				local
 			};
@@ -525,8 +559,12 @@ impl<H: Host> Sink<H> for HitTestSink {
 		if !matches!(step.pointer_events, Pointer::None | Pointer::Stroke | Pointer::VisibleStroke)
 			&& (step.visible || !step.pointer_events.visible_only())
 		{
+			let Some(point) = self.point else {
+				extend(&mut content.reach, Some(rect.transform(&step.placement.world)));
+				return;
+			};
 			let inverse = step.placement.world.inverse();
-			if inverse.is_finite() && rect.contains(inverse.transform_point2(self.point)) {
+			if inverse.is_finite() && rect.contains(inverse.transform_point2(point)) {
 				content.node = Some(node);
 			}
 		}
@@ -594,12 +632,13 @@ impl<H: Host> Sink<H> for HitTestSink {
 			}
 			// SVG text hit regions are typographic character cells, not glyph
 			// contours.
-			let inverse = (step.placement.world * cluster.placement).inverse();
-			if inverse.is_finite()
-				&& cluster
-					.bounds()
-					.contains(inverse.transform_point2(self.point))
-			{
+			let map = step.placement.world * cluster.placement;
+			let Some(point) = self.point else {
+				extend(&mut content.reach, Some(cluster.bounds().transform(&map)));
+				continue;
+			};
+			let inverse = map.inverse();
+			if inverse.is_finite() && cluster.bounds().contains(inverse.transform_point2(point)) {
 				content.node = Some(cluster.source.node);
 			}
 		}
@@ -713,11 +752,13 @@ fn union(a: Rect, b: Rect) -> Rect {
 }
 
 fn merge(bounds: &mut Bounds, next: Bounds) {
-	if let Some(b) = next.object {
-		bounds.object = Some(bounds.object.map_or(b, |a| union(a, b)));
-	}
-	if let Some(b) = next.ink {
-		bounds.ink = Some(bounds.ink.map_or(b, |a| union(a, b)));
+	extend(&mut bounds.object, next.object);
+	extend(&mut bounds.ink, next.ink);
+}
+
+fn extend(rect: &mut Option<Rect>, next: Option<Rect>) {
+	if let Some(b) = next {
+		*rect = Some(rect.map_or(b, |a| union(a, b)));
 	}
 }
 
