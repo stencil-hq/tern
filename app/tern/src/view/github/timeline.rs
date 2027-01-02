@@ -24,6 +24,7 @@ use super::{
 use crate::{
 	github::{
 		Answer, Data, Fail, Query, Repo,
+		attachments::Attachments,
 		model::{self, Comment, Commit, Event, Reactions, Review, ReviewComment, epoch},
 	},
 	view::{
@@ -45,6 +46,8 @@ pub(super) struct Opening<'a> {
 	pub at:          &'a str,
 	/// The Markdown.
 	pub body:        &'a str,
+	/// Signed fetch URLs for its images.
+	pub attachments: &'a Attachments,
 	/// Its reactions.
 	pub reactions:   Reactions,
 	/// Its page.
@@ -263,27 +266,29 @@ fn role(association: &str) -> Cow<'static, str> {
 /// A post: the description, a comment, a review or a thread's comment.
 struct Post<'a> {
 	/// The author's disc.
-	avatar:    AuthorAvatar,
+	avatar:      AuthorAvatar,
 	/// The author.
-	login:     String,
+	login:       String,
 	/// Their role chip; empty for none.
-	role:      Cow<'static, str>,
+	role:        Cow<'static, str>,
 	/// A review's verdict glyph and tone.
-	verdict:   Option<(Icon, &'static str)>,
+	verdict:     Option<(Icon, &'static str)>,
 	/// What they did (`commented`, `approved these changes`).
-	verb:      Cow<'static, str>,
+	verb:        Cow<'static, str>,
 	/// The verb is struck (a dismissed review).
-	struck:    bool,
+	struck:      bool,
 	/// When (ISO 8601).
-	at:        String,
+	at:          String,
 	/// It was edited since.
-	edited:    bool,
+	edited:      bool,
 	/// The Markdown.
-	body:      &'a str,
+	body:        &'a str,
+	/// Signed fetch URLs for its images.
+	attachments: &'a Attachments,
 	/// Its reactions.
-	reactions: Reactions,
+	reactions:   Reactions,
 	/// Its permalink.
-	url:       String,
+	url:         String,
 }
 
 /// A thread as drawn: where it sits, its diff and its comments.
@@ -466,17 +471,18 @@ fn opening<'a>(app: &Tern, cx: &Conversation<'a>) -> Row<'a> {
 	Row {
 		key:  String::from("opening"),
 		kind: Kind::Post(Post {
-			avatar:    parts::avatar(app, o.author, "lg"),
-			login:     o.author.to_owned(),
-			role:      role(o.association),
-			verdict:   None,
-			verb:      tr!("github_pull.commented"),
-			struck:    false,
-			at:        o.at.to_owned(),
-			edited:    false,
-			body:      o.body,
-			reactions: o.reactions.clone(),
-			url:       o.url.to_owned(),
+			avatar:      parts::avatar(app, o.author, "lg"),
+			login:       o.author.to_owned(),
+			role:        role(o.association),
+			verdict:     None,
+			verb:        tr!("github_pull.commented"),
+			struck:      false,
+			at:          o.at.to_owned(),
+			edited:      false,
+			body:        o.body,
+			attachments: o.attachments,
+			reactions:   o.reactions.clone(),
+			url:         o.url.to_owned(),
 		}),
 	}
 }
@@ -490,17 +496,18 @@ fn fallback<'a>(app: &Tern, cx: &Conversation<'a>) -> Vec<Row<'a>> {
 		rows.push((c.created_at.clone(), Row {
 			key:  format!("c{}", c.id),
 			kind: Kind::Post(Post {
-				avatar:    parts::avatar(app, login, "lg"),
-				login:     login.to_owned(),
-				role:      role(&c.author_association),
-				verdict:   None,
-				verb:      tr!("github_pull.commented"),
-				struck:    false,
-				at:        c.created_at.clone(),
-				edited:    c.includes_created_edit,
-				body:      &c.body,
-				reactions: model::reactions(&c.reaction_groups),
-				url:       c.url.clone(),
+				avatar:      parts::avatar(app, login, "lg"),
+				login:       login.to_owned(),
+				role:        role(&c.author_association),
+				verdict:     None,
+				verb:        tr!("github_pull.commented"),
+				struck:      false,
+				at:          c.created_at.clone(),
+				edited:      c.includes_created_edit,
+				body:        &c.body,
+				attachments: &c.attachments,
+				reactions:   model::reactions(&c.reaction_groups),
+				url:         c.url.clone(),
 			}),
 		}));
 	}
@@ -525,6 +532,7 @@ fn fallback<'a>(app: &Tern, cx: &Conversation<'a>) -> Vec<Row<'a>> {
 					at,
 					edited: false,
 					body: &r.body,
+					attachments: &r.attachments,
 					reactions: model::reactions(&r.reaction_groups),
 					url: String::new(),
 				},
@@ -749,6 +757,7 @@ fn comment<'a>(app: &Tern, e: &'a Event) -> Post<'a> {
 		at,
 		edited,
 		body: e.body.as_deref().unwrap_or_default(),
+		attachments: &e.attachments,
 		reactions: e.reactions.map_or_default(|r| r.list()),
 		url: e.html_url.clone().unwrap_or_default(),
 	}
@@ -759,17 +768,18 @@ fn note<'a>(app: &Tern, t: &Thread<'a>) -> Note<'a> {
 	let post = |c: &'a ReviewComment| {
 		let login = c.user.as_ref().map_or("ghost", model::Actor::shown);
 		Post {
-			avatar:    parts::avatar(app, login, "sm"),
-			login:     login.to_owned(),
-			role:      role(&c.author_association),
-			verdict:   None,
-			verb:      Cow::Borrowed(""),
-			struck:    false,
-			at:        c.created_at.clone(),
-			edited:    false,
-			body:      &c.body,
-			reactions: c.reactions.map_or_default(|r| r.list()),
-			url:       c.html_url.clone(),
+			avatar:      parts::avatar(app, login, "sm"),
+			login:       login.to_owned(),
+			role:        role(&c.author_association),
+			verdict:     None,
+			verb:        Cow::Borrowed(""),
+			struck:      false,
+			at:          c.created_at.clone(),
+			edited:      false,
+			body:        &c.body,
+			attachments: &c.attachments,
+			reactions:   c.reactions.map_or_default(|r| r.list()),
+			url:         c.html_url.clone(),
 		}
 	};
 	let hunk = &t.root.diff_hunk;
@@ -988,7 +998,7 @@ fn draw_post(
 				<header class="gh-post-head">{|doc, parent| post_head(doc, parent, post)}</header>
 				if !empty {
 					<div class="gh-post-body">
-						<Prose props={ProseProps { source: post.body, repo: draw.repo, block: draw.block, images: draw.images }}/>
+						<Prose props={ProseProps { source: post.body, attachments: post.attachments, repo: draw.repo, block: draw.block, images: draw.images }}/>
 					</div>
 				}
 				if empty && notes.is_empty() {
@@ -1056,7 +1066,7 @@ fn draw_note(doc: &mut Document, parent: NodeId, note: &Note<'_>, draw: &Draw<'_
 			</div>
 			if !note.diff.is_empty() {
 				<div class="gh-th-diff">
-					<Prose props={ProseProps { source: &note.diff, repo: draw.repo, block: draw.block, images: draw.images }}/>
+					<Prose props={ProseProps { source: &note.diff, attachments: &Attachments::EMPTY, repo: draw.repo, block: draw.block, images: draw.images }}/>
 				</div>
 			}
 			for (i, post) in note.posts.iter().enumerate(), key = i {
@@ -1075,7 +1085,7 @@ fn draw_reply(doc: &mut Document, parent: NodeId, post: &Post<'_>, draw: &Draw<'
 				{|doc, parent| post_head(doc, parent, post)}
 			</div>
 			<div class="gh-reply-body">
-				<Prose props={ProseProps { source: post.body, repo: draw.repo, block: draw.block, images: draw.images }}/>
+				<Prose props={ProseProps { source: post.body, attachments: post.attachments, repo: draw.repo, block: draw.block, images: draw.images }}/>
 			</div>
 			if !post.reactions.is_empty() {
 				<div class="gh-reacts">{|doc, parent| reactions(doc, parent, &post.reactions)}</div>

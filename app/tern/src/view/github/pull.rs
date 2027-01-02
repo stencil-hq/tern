@@ -232,6 +232,7 @@ pub(super) fn sync(app: &mut Tern, id: u64, host: NodeId, target: &Target) {
 						association: "",
 						at:          &pull.created_at,
 						body:        &pull.body,
+						attachments: &pull.attachments,
 						reactions:   crate::github::model::reactions(&pull.reaction_groups),
 						url:         &pull.url,
 					},

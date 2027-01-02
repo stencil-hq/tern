@@ -192,6 +192,7 @@ fn threads(app: &Tern, comments: &[ReviewComment]) -> HashMap<String, Vec<Thread
 			avatar: parts::avatar(app, &login, "sm"),
 			login,
 			body: c.body.clone(),
+			attachments: c.attachments.clone(),
 			when: parts::ago(&c.created_at),
 			date: parts::date(&c.created_at),
 			url: c.html_url.clone(),
@@ -369,7 +370,7 @@ pub(super) fn sync(app: &mut Tern, id: u64, host: NodeId, repo: &Repo, pull: &mo
 				t.open = st.opened.contains(&t.id());
 				(&t.on, t.open).hash(&mut drawn);
 				for n in &t.notes {
-					(n.id, &n.body, &n.when).hash(&mut drawn);
+					(n.id, &n.body, &n.attachments, &n.when).hash(&mut drawn);
 				}
 			}
 			let (inline, above): (Vec<Thread>, Vec<Thread>) = threads

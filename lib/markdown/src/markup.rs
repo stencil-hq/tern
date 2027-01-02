@@ -786,6 +786,33 @@ fn inline<'a>(node: &Node<'a>, out: &mut Vec<Inline<'a>>) {
 	}
 }
 
+/// Visits the decoded `src` of each `<img>` in already-rendered HTML.
+pub fn image_sources(html: &str, mut emit: impl FnMut(Cow<'_, str>)) {
+	use crate::HtmlToken;
+
+	let mut at = 0;
+	let mut open = 0;
+	let mut image = false;
+	crate::html_tokens(html, |kind, token| {
+		let end = at + token.len();
+		match (kind, token) {
+			(HtmlToken::Punct, "<") => {
+				open = at;
+				image = false;
+			},
+			(HtmlToken::Punct, "</") => image = false,
+			(HtmlToken::Name, name) => image = name.eq_ignore_ascii_case("img"),
+			(HtmlToken::Punct, ">" | "/>") if image => {
+				if let Some(src) = tag::attr(&html[open..end], "src") {
+					emit(src);
+				}
+			},
+			_ => {},
+		}
+		at = end;
+	});
+}
+
 /// The image `<img>` tag `tag` shows (none without a `src`).
 fn image(tag: &str) -> Option<Inline<'_>> {
 	let img = tag::img(tag)?;

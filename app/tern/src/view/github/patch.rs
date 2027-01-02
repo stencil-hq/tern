@@ -55,19 +55,21 @@ const THREAD_ESTIMATE: [f32; 2] = [96.0, 37.0];
 #[derive(Clone)]
 pub(super) struct Note {
 	/// Its id.
-	pub id:     u64,
+	pub id:          u64,
 	/// Its author's login.
-	pub login:  String,
+	pub login:       String,
 	/// Its author's avatar.
-	pub avatar: AuthorAvatar,
+	pub avatar:      AuthorAvatar,
 	/// Its Markdown.
-	pub body:   String,
+	pub body:        String,
+	/// Signed fetch URLs for its images.
+	pub attachments: crate::github::attachments::Attachments,
 	/// `2 hours ago`.
-	pub when:   String,
+	pub when:        String,
 	/// The date and time, for the tooltip.
-	pub date:   String,
+	pub date:        String,
 	/// Its permalink.
-	pub url:    String,
+	pub url:         String,
 }
 
 /// What a review thread is on.
@@ -165,6 +167,7 @@ pub(super) fn thread(ui: &mut Document, parent: NodeId, t: &Thread, host: &Host)
 						</div>
 						<Prose props={ProseProps {
 							source: &n.body,
+							attachments: &n.attachments,
 							repo: &host.repo,
 							block: host.block,
 							images: &host.images,

@@ -19,6 +19,7 @@ use std::path::PathBuf;
 use serde::Deserialize;
 
 use super::{
+	attachments::Attachments,
 	diff::{self, FileDiff},
 	model::{
 		Artifact, Event, Found, Issue, Item, Job, JobLog, Pull, RepoInfo, ReviewComment, RunDetail,
@@ -30,7 +31,7 @@ use super::{
 /// The fields of `gh pr view --json` a pull request page reads
 /// ([`Pull`]).
 pub const PULL_FIELDS: &str =
-	"number,title,state,isDraft,author,baseRefName,headRefName,headRefOid,headRepositoryOwner,\
+	"id,number,title,state,isDraft,author,baseRefName,headRefName,headRefOid,headRepositoryOwner,\
 	 headRepository,isCrossRepository,mergeStateStatus,mergeable,reviewDecision,createdAt,\
 	 updatedAt,closedAt,mergedAt,mergedBy,labels,assignees,reviewRequests,milestone,url,body,\
 	 additions,deletions,changedFiles,files,commits,comments,reviews,latestReviews,\
@@ -38,9 +39,10 @@ pub const PULL_FIELDS: &str =
 	 maintainerCanModify";
 
 /// The fields of `gh issue view --json` an issue page reads ([`Issue`]).
-pub const ISSUE_FIELDS: &str =
-	"number,title,state,stateReason,author,createdAt,updatedAt,closedAt,labels,assignees,milestone,\
-	 url,body,comments,reactionGroups,closedByPullRequestsReferences,isPinned,projectItems";
+pub const ISSUE_FIELDS: &str = "id,number,title,state,stateReason,author,createdAt,updatedAt,\
+                                closedAt,labels,assignees,milestone,url,body,comments,\
+                                reactionGroups,closedByPullRequestsReferences,isPinned,\
+                                projectItems";
 
 /// How many items a list page holds.
 pub const PAGE: u32 = 30;
@@ -808,6 +810,72 @@ fn issue(
 	json(&out)
 }
 
+const FULL_BODY: &str = "Accept: application/vnd.github.full+json";
+const BODY_HTML_QUERY: &str =
+	"query($ids: [ID!]!) { nodes(ids: $ids) { id ... on Comment { bodyHTML } } }";
+
+/// `gh view` includes Markdown but not rendered HTML. Look up only the
+/// bodies that may need a signed image URL; a failed lookup leaves them
+/// readable and does not change how other images load.
+fn read_attachments<'a>(
+	source: &Source,
+	repo: &Repo,
+	page: &str,
+	bodies: impl IntoIterator<Item = (&'a str, &'a str, &'a mut Attachments)>,
+) {
+	#[derive(Deserialize)]
+	struct Answer {
+		data: Nodes,
+	}
+
+	#[derive(Deserialize)]
+	struct Nodes {
+		nodes: Vec<Option<Body>>,
+	}
+
+	#[derive(Deserialize)]
+	struct Body {
+		id:          String,
+		#[serde(rename = "bodyHTML", default)]
+		attachments: Attachments,
+	}
+
+	let mut bodies = bodies
+		.into_iter()
+		.filter(|(id, body, _)| !id.is_empty() && Attachments::mentioned_in(body))
+		.peekable();
+	let mut batch = 0;
+	while bodies.peek().is_some() {
+		// GitHub GraphQL accepts up to 100 node IDs per request.
+		let posts: Vec<_> = bodies.by_ref().take(100).collect();
+		let ids: Vec<_> = posts.iter().map(|(id, ..)| *id).collect();
+		let input = serde_json::json!({ "query": BODY_HTML_QUERY, "variables": { "ids": ids } });
+		let file = format!("{page}-attachments-{batch}.json");
+		batch += 1;
+		let Ok(out) = source.call(
+			repo,
+			&["api", "graphql", "--input", "-"],
+			Some(input.to_string().as_bytes()),
+			&file,
+		) else {
+			continue;
+		};
+		let Ok(answer) = json::<Answer>(&out) else {
+			continue;
+		};
+		let mut by_id: stencil_hash::HashMap<_, _> = answer
+			.data
+			.nodes
+			.into_iter()
+			.flatten()
+			.map(|body| (body.id, body.attachments))
+			.collect();
+		for (id, _, attachments) in posts {
+			*attachments = by_id.remove(id).unwrap_or_default();
+		}
+	}
+}
+
 /// Asks `source` `query`.
 ///
 /// # Errors
@@ -854,21 +922,60 @@ pub fn fetch(source: &Source, query: &Query) -> Result<Data, Fail> {
 		},
 		Query::Pull(_, number) => {
 			let n = number.to_string();
-			let out = call(
-				&["pr", "view", &n, "-R", &slug, "--json", PULL_FIELDS],
-				&format!("pull-{n}.json"),
-			)?;
-			Ok(Data::Pull(Box::new(json(&out)?)))
+			let page = format!("pull-{n}");
+			let out =
+				call(&["pr", "view", &n, "-R", &slug, "--json", PULL_FIELDS], &format!("{page}.json"))?;
+			let mut pull: Pull = json(&out)?;
+			read_attachments(
+				source,
+				repo,
+				&page,
+				std::iter::once((pull.id.as_str(), pull.body.as_str(), &mut pull.attachments))
+					.chain(
+						pull
+							.comments
+							.iter_mut()
+							.map(|c| (c.id.as_str(), c.body.as_str(), &mut c.attachments)),
+					)
+					.chain(
+						pull
+							.reviews
+							.iter_mut()
+							.map(|r| (r.id.as_str(), r.body.as_str(), &mut r.attachments)),
+					),
+			);
+			Ok(Data::Pull(Box::new(pull)))
 		},
-		Query::Issue(_, number) => Ok(Data::Issue(Box::new(issue(call, &slug, *number)?))),
+		Query::Issue(_, number) => {
+			let mut issue = issue(call, &slug, *number)?;
+			read_attachments(
+				source,
+				repo,
+				&format!("issue-{number}"),
+				std::iter::once((issue.id.as_str(), issue.body.as_str(), &mut issue.attachments))
+					.chain(
+						issue
+							.comments
+							.iter_mut()
+							.map(|c| (c.id.as_str(), c.body.as_str(), &mut c.attachments)),
+					),
+			);
+			Ok(Data::Issue(Box::new(issue)))
+		},
 		Query::Timeline(_, number) => {
 			let path = format!("repos/{slug}/issues/{number}/timeline?per_page=100");
-			let out = call(&["api", &path, "--paginate"], &format!("timeline-{number}.json"))?;
+			let out = call(
+				&["api", &path, "--paginate", "-H", FULL_BODY],
+				&format!("timeline-{number}.json"),
+			)?;
 			Ok(Data::Timeline(pages(&out)?))
 		},
 		Query::ReviewComments(_, number) => {
 			let path = format!("repos/{slug}/pulls/{number}/comments?per_page=100");
-			let out = call(&["api", &path, "--paginate"], &format!("review-comments-{number}.json"))?;
+			let out = call(
+				&["api", &path, "--paginate", "-H", FULL_BODY],
+				&format!("review-comments-{number}.json"),
+			)?;
 			Ok(Data::ReviewComments(pages(&out)?))
 		},
 		Query::Diff(_, number) => {
@@ -1413,6 +1520,135 @@ mod tests {
 		assert_eq!(fetch(&Source::Off, &Query::Pull(tern(), 7)), Err(Fail::Unavailable));
 		let cancel = Act::Cancel { repo: tern(), run: 1 };
 		assert_eq!(act(&source, &cancel), Ok(()));
+	}
+
+	const UPLOAD_A: &str =
+		"https://github.com/user-attachments/assets/00000000-0000-4000-8000-000000000001";
+	const UPLOAD_B: &str =
+		"https://github.com/user-attachments/assets/00000000-0000-4000-8000-000000000002";
+	const SIGNED_A: &str =
+		"https://private-user-images.githubusercontent.com/2/5-00000000-0000-4000-8000-000000000001.png";
+	const SIGNED_B: &str =
+		"https://private-user-images.githubusercontent.com/2/6-00000000-0000-4000-8000-000000000002.png";
+
+	#[test]
+	fn github_attachment_urls_follow_the_body_and_are_renewed_on_fetch() {
+		let dir = tempfile::tempdir().expect("temp dir");
+		let path = dir.path().join("stencil-hq/tern");
+		std::fs::create_dir_all(&path).expect("fixture dir");
+		let description = format!("![Screenshot]({UPLOAD_A})\n\n[Original]({UPLOAD_A})");
+		let comment = format!("<img src=\"{UPLOAD_B}\" width=\"200\" />");
+		let review = format!("![Review]({UPLOAD_A})");
+		let fixture = serde_json::json!({
+			"id": "pr", "body": description, "comments": [{ "id":"comment", "body":comment }],
+			"reviews": [{ "id":"review", "body":review }],
+		});
+		std::fs::write(path.join("pull-7.json"), fixture.to_string()).expect("pull fixture");
+		std::fs::write(path.join("issue-7.json"), fixture.to_string()).expect("issue fixture");
+		let answers = |signature: &str| {
+			serde_json::json!({"data":{"nodes":[
+				{ "id": "review", "bodyHTML": format!("<img src='{SIGNED_A}?jwt=review'>") },
+				null,
+				{ "id": "comment", "bodyHTML": format!("<a href='{SIGNED_A}?jwt=not-an-image'><IMG src='{SIGNED_B}?jwt=comment&amp;x=1' /></a>") },
+				{ "id": "pr", "bodyHTML": format!("<p><img src='{SIGNED_A}?jwt={signature}' /></p>") },
+			]}})
+		};
+		let source = Source::Fixtures(dir.path().to_owned());
+		let pull = || {
+			let Data::Pull(pull) = fetch(&source, &Query::Pull(tern(), 7)).expect("pull") else {
+				panic!("expected a pull request");
+			};
+			pull
+		};
+		let metadata = path.join("pull-7-attachments-0.json");
+		assert_eq!(pull().body, description);
+		assert_eq!(pull().attachments.signed(UPLOAD_A), None);
+		for signature in ["first", "renewed"] {
+			std::fs::write(&metadata, answers(signature).to_string()).expect("signed metadata");
+			let pull = pull();
+			assert_eq!(pull.body, description);
+			assert_eq!(
+				pull.attachments.signed(UPLOAD_A),
+				Some(format!("{SIGNED_A}?jwt={signature}").as_str()),
+			);
+			assert_eq!(pull.attachments.signed(UPLOAD_B), None);
+			assert_eq!(pull.comments[0].body, comment);
+			assert_eq!(pull.comments[0].attachments.signed(UPLOAD_A), None);
+			assert_eq!(
+				pull.comments[0].attachments.signed(UPLOAD_B),
+				Some(format!("{SIGNED_B}?jwt=comment&x=1").as_str()),
+			);
+			assert_eq!(pull.reviews[0].body, review);
+			assert_eq!(
+				pull.reviews[0].attachments.signed(UPLOAD_A),
+				Some(format!("{SIGNED_A}?jwt=review").as_str()),
+			);
+		}
+		std::fs::write(path.join("issue-7-attachments-0.json"), answers("issue").to_string())
+			.expect("signed issue metadata");
+		let Data::Issue(issue) = fetch(&source, &Query::Issue(tern(), 7)).expect("issue") else {
+			panic!("expected an issue");
+		};
+		assert_eq!(issue.body, description);
+		assert_eq!(
+			issue.attachments.signed(UPLOAD_A),
+			Some(format!("{SIGNED_A}?jwt=issue").as_str())
+		);
+	}
+
+	#[test]
+	fn github_activity_uses_signed_image_sources_not_links_or_other_hosts() {
+		let body = format!("![Screenshot]({UPLOAD_A})");
+		let html = format!(
+			"<!-- <img src='{SIGNED_B}?jwt=commented-out'> -->\
+			 <a href='{SIGNED_B}?jwt=link'>link</a>\
+			 <img alt=\"fake src='{SIGNED_B}?jwt=alt'\" src='{SIGNED_A}?jwt=ok'>\
+			 <img src='https://private-user-images.githubusercontent.com.example/2/6-00000000-0000-4000-8000-000000000002.png?jwt=other-host'>\
+			 <img src='{SIGNED_B}?notjwt=value'>",
+		);
+		let dir = tempfile::tempdir().expect("temp dir");
+		let path = dir.path().join("stencil-hq/tern");
+		std::fs::create_dir_all(&path).expect("fixture dir");
+		let comment_page =
+			|event| serde_json::json!([{ "event": event, "body": body, "body_html":html }]);
+		std::fs::write(
+			path.join("timeline-7.json"),
+			format!("{}\n{}", comment_page("commented"), comment_page("reviewed")),
+		)
+		.expect("timeline");
+		std::fs::write(path.join("review-comments-7.json"), comment_page("").to_string())
+			.expect("review comments");
+		let source = Source::Fixtures(dir.path().to_owned());
+		let Data::Timeline(events) = fetch(&source, &Query::Timeline(tern(), 7)).expect("timeline")
+		else {
+			panic!("expected timeline events");
+		};
+		let Data::ReviewComments(comments) =
+			fetch(&source, &Query::ReviewComments(tern(), 7)).expect("review comments")
+		else {
+			panic!("expected review comments");
+		};
+		assert_eq!(
+			events
+				.iter()
+				.map(|event| event.event.as_str())
+				.collect::<Vec<_>>(),
+			["commented", "reviewed"]
+		);
+		let signed = format!("{SIGNED_A}?jwt=ok");
+		for (raw, urls) in events
+			.iter()
+			.map(|e| (e.body.as_deref(), &e.attachments))
+			.chain(
+				comments
+					.iter()
+					.map(|c| (Some(c.body.as_str()), &c.attachments)),
+			) {
+			assert_eq!(raw, Some(body.as_str()));
+			assert_eq!(urls.signed(UPLOAD_A), Some(signed.as_str()));
+			assert_eq!(urls.signed(UPLOAD_B), None);
+			assert_eq!(urls.signed("https://example.com/image.png"), None);
+		}
 	}
 
 	#[test]
