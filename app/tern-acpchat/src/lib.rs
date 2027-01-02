@@ -128,6 +128,9 @@ pub struct Forward {
 	/// `_meta` every session request carries, merged with the chat's own
 	/// (Claude Code's `claudeCode.options.extraArgs` and `systemPrompt`).
 	pub meta:   acp::Meta,
+	/// `_meta` only a new session carries too: its agent keeps it, and a load
+	/// would add it again (Antigravity's `antigravity.systemPrompt`).
+	pub first:  acp::Meta,
 }
 
 /// Which session a chat opens.

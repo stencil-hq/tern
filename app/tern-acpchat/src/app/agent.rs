@@ -366,6 +366,16 @@ impl App {
 		Some(merge_meta(Some(meta), forward.clone()))
 	}
 
+	/// The `_meta` of a new session: [`Self::session_meta`] and
+	/// [`crate::Forward::first`].
+	pub(super) fn new_session_meta(&self) -> Option<acp::Meta> {
+		let first = &self.launch.forward.first;
+		if first.is_empty() {
+			return self.session_meta();
+		}
+		Some(merge_meta(self.session_meta(), first.clone()))
+	}
+
 	/// The agent couldn't start: an exit card with Restart.
 	fn failed_to_start(&mut self, err: String) {
 		self.transcript.error(
