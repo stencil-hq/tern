@@ -13,6 +13,19 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Changed
+
+#### omp & agent chats
+
+- Antigravity chats show where the context was compacted, with the tokens before and after it; click the divider for the summary
+
+### Fixed
+
+#### omp & agent chats
+
+- Pictures an Antigravity chat had looked at were gone once it was reopened or woke from sleep
+- A reopened Antigravity chat came back without most of its commands and their output, its thoughts, the steps it ticked off, its finished subagents and the pictures in your messages, and its web searches and questions showed no result
+
 ## 1.1.0
 
 ### Added

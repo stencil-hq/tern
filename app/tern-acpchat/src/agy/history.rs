@@ -1,17 +1,32 @@
-//! When each step of an Antigravity conversation happened and what it used.
+//! What agy itself keeps of an Antigravity conversation: when each step
+//! happened, what it used, and its full log.
 //!
 //! `session/load` replays a conversation without times or token counts, but
 //! names its replies by step (`step-<n>`) and its calls by id. agy's own store
-//! has the rest under the same steps, in a fork's as in the original's.
+//! has the rest under the same steps, in a fork's as in the original's, and its
+//! log what a replay leaves out: a long chat's oldest calls and thoughts, the
+//! pictures that went with a prompt, the results of some tools (`search_web`,
+//! `ask_question`), which agy doesn't send live either.
 
-use std::{io, path::Path, time::Duration};
+use std::{
+	fs::File,
+	io::{self, BufRead as _, BufReader, Read as _, Seek as _, SeekFrom},
+	ops::Range,
+	path::{Path, PathBuf},
+	thread,
+	time::Duration,
+};
 
 use flume::Receiver;
 use prost::Message;
 use rusqlite::{Connection, OpenFlags};
+use stencil_acp::acp;
+use stencil_encoding::base64::{Engine as _, STANDARD};
 use stencil_thread::{Builder, Qos, Wake};
 
-use super::{directory, uuid};
+use super::{
+	Picture, REOPENED_PICTURES, Step, directory, log_of, picture, read_picture, tail_until, uuid,
+};
 use crate::model::Tokens;
 
 /// `steps.step_type` of a prompt the user sent.
@@ -99,44 +114,277 @@ struct Usage {
 	cache_read:  u64,
 }
 
-/// Reads the steps of conversation `session` on a thread of its own, then
-/// wakes the chat. Nothing arrives when agy's store can't be read: the chat
-/// stays without times.
-pub fn read(home: &Path, session: &str, wake: Wake) -> Option<Receiver<Vec<Record>>> {
+/// How long the log may take to get the result of a call that agy says is
+/// done.
+const RESULT: Duration = Duration::from_secs(4);
+/// How often it is looked up meanwhile.
+const LOOK: Duration = Duration::from_millis(200);
+/// The most of a log to build a chat from, several times as much as agy has
+/// been seen to write. A longer one only gives the chat its times.
+const WHOLE: u64 = 64 << 20;
+
+/// A conversation, or what was new in it.
+#[derive(Debug, Default)]
+pub struct Past {
+	/// Its steps in agy's store, in order.
+	pub records: Vec<Record>,
+	/// Its log, in order; empty when that can't be read. Its pictures are those
+	/// found in the conversation's folder.
+	pub log:     Vec<Step>,
+	/// Where the log ended: what a later read starts from.
+	pub end:     u64,
+	/// agy was writing one more line there.
+	pub partial: bool,
+}
+
+/// A logged prompt's image, with a preview only if Tern can draw it.
+#[derive(Debug)]
+pub struct PromptPicture {
+	pub file:    acp::ImageContent,
+	pub preview: Option<Picture>,
+}
+
+impl Past {
+	/// The step that call `id` ran as.
+	fn step_of(&self, id: &str) -> Option<u64> {
+		let record = self.records.iter().find(|record| record.call == id)?;
+		Some(record.index)
+	}
+
+	/// Whether the log has the results of `calls`.
+	fn answers(&self, calls: &[String]) -> bool {
+		calls.iter().all(|id| {
+			self.step_of(id).is_some_and(|step| {
+				self
+					.log
+					.iter()
+					.any(|s| matches!(s, Step::Generic { step_index, .. } if *step_index == step))
+			})
+		})
+	}
+}
+
+/// Reads conversation `session` as agy just replayed it: what is logged from
+/// here on is no part of that.
+pub fn replayed(home: &Path, session: &str, wake: Wake) -> Option<Receiver<Past>> {
 	if !uuid(session) {
 		return None;
 	}
-	let (home, session) = (home.to_owned(), session.to_owned());
-	let (tx, records) = flume::bounded(1);
-	Builder::new("acp-agy-past", Qos::User)
-		.spawn(move || match steps(&home, &session) {
-			Ok(steps) => {
-				let _ = tx.send(steps);
-				wake.wake();
-			},
-			Err(error) => tracing::debug!(%error, "no times for the Antigravity chat"),
-		})
-		.ok()?;
-	Some(records)
+	let logged = directory(home.to_owned(), &[".gemini", "antigravity-cli"])
+		.and_then(|root| log_of(&root, session)?.metadata())
+		.map_or(0, |meta| meta.len());
+	read(home, session, 0..logged, Vec::new(), wake)
 }
 
-/// The steps of conversation `session`, in order; those that say no time are
-/// left out.
-fn steps(home: &Path, session: &str) -> io::Result<Vec<Record>> {
+/// Reads what agy has added to conversation `session` since its log was `from`
+/// long. It waits a while for the results of `calls`, which agy logs just after
+/// it says that they are done, and for a line that agy is writing.
+pub fn since(
+	home: &Path,
+	session: &str,
+	from: u64,
+	calls: Vec<String>,
+	wake: Wake,
+) -> Option<Receiver<Past>> {
+	if !uuid(session) {
+		return None;
+	}
+	read(home, session, from..u64::MAX, calls, wake)
+}
+
+/// Reads on a thread of its own, then wakes the chat. Nothing arrives when
+/// agy's store can't be read: the chat stays as agy sent it.
+fn read(
+	home: &Path,
+	session: &str,
+	span: Range<u64>,
+	calls: Vec<String>,
+	wake: Wake,
+) -> Option<Receiver<Past>> {
+	let (home, session) = (home.to_owned(), session.to_owned());
+	let (tx, past) = flume::bounded(1);
+	Builder::new("acp-agy-past", Qos::User)
+		.spawn(move || {
+			let mut waited = Duration::ZERO;
+			let past = loop {
+				match past_of(&home, &session, &span) {
+					Ok(past)
+						if span.end != u64::MAX
+							|| waited >= RESULT
+							|| !past.partial && past.answers(&calls) =>
+					{
+						break past;
+					},
+					Ok(_) => {},
+					Err(error) => {
+						tracing::debug!(%error, "no records of the Antigravity chat");
+						return;
+					},
+				}
+				thread::sleep(LOOK);
+				waited += LOOK;
+			};
+			let _ = tx.send(past);
+			wake.wake();
+		})
+		.ok()?;
+	Some(past)
+}
+
+fn past_of(home: &Path, session: &str, span: &Range<u64>) -> io::Result<Past> {
+	let root = directory(home.to_owned(), &[".gemini", "antigravity-cli"])?;
+	let size = log_of(&root, session)
+		.and_then(|log| log.metadata())
+		.map_or(0, |meta| meta.len());
+	// A log that got shorter is another one.
+	let from = if span.start > size { 0 } else { span.start };
+	let until = size.min(span.end);
+	let mut past = Past { end: from, ..Past::default() };
+	if until - from > WHOLE {
+		past.end = last_line_end(&log_of(&root, session)?, from, until)?;
+	} else {
+		log(&root, session, until, &mut past);
+	}
+	// Steps that ran side by side are logged as they end.
+	let first = if from == 0 {
+		0
+	} else {
+		past
+			.log
+			.iter()
+			.filter_map(Step::index)
+			.min()
+			.unwrap_or(u64::MAX)
+	};
+	past.records = steps(home, session, first)?;
+	if span.end != u64::MAX {
+		load_pictures(&root, session, &mut past.log);
+	}
+	Ok(past)
+}
+
+/// Adds the log of conversation `session` to `past`, from its end until
+/// `until`.
+fn log(root: &Path, session: &str, until: u64, past: &mut Past) {
+	while past.end < until {
+		let mut steps = Vec::new();
+		let more = tail_until(root, session, &mut past.end, until, &mut steps);
+		past.log.append(&mut steps);
+		match more {
+			Ok(true) => {},
+			Ok(false) => break,
+			// A line that is broken, or that agy is writing just now.
+			Err(_) => match next_line(root, session, until, past) {
+				Ok(true) => {},
+				Ok(false) => {
+					past.partial = true;
+					break;
+				},
+				Err(error) => {
+					tracing::debug!(%error, "no more log of the Antigravity chat");
+					break;
+				},
+			},
+		}
+	}
+}
+
+/// Read and probe before handing the snapshot to the transcript.
+fn load_pictures(root: &Path, session: &str, steps: &mut [Step]) {
+	let (mut looked, mut asked) = (REOPENED_PICTURES, REOPENED_PICTURES);
+	let load = |path: PathBuf, room: &mut u64| {
+		let copy = picture(root, session, &path)?;
+		read_picture(&copy, room)
+	};
+	for step in steps.iter_mut().rev() {
+		match step {
+			Step::Generic { pictures, ready, .. } => {
+				ready.extend(
+					std::mem::take(pictures)
+						.into_iter()
+						.filter_map(|path| load(path, &mut looked))
+						.filter(|image| image.drawn),
+				);
+			},
+			Step::UserInput { pictures, ready, .. } => {
+				ready.extend(
+					std::mem::take(pictures)
+						.into_iter()
+						.filter_map(|path| load(path, &mut asked))
+						.map(|image| {
+							let file = acp::ImageContent::new(STANDARD.encode(&image.bytes), image.mime);
+							PromptPicture { file, preview: image.drawn.then_some(image) }
+						}),
+				);
+			},
+			_ => {},
+		}
+	}
+}
+
+/// Takes the line of the log that `past` ends at, or passes it when it is
+/// broken; false when agy is still writing it.
+fn next_line(root: &Path, session: &str, until: u64, past: &mut Past) -> io::Result<bool> {
+	let path = log_of(root, session)?;
+	if !path.symlink_metadata()?.is_file() {
+		return Err(io::ErrorKind::InvalidInput.into());
+	}
+	let mut file = File::open(path)?;
+	file.seek(SeekFrom::Start(past.end))?;
+	let mut line = Vec::new();
+	let n =
+		BufReader::new(file.take((until - past.end).min(8 << 20))).read_until(b'\n', &mut line)?;
+	if n == 0 {
+		return Err(io::ErrorKind::UnexpectedEof.into());
+	}
+	if !line.ends_with(b"\n") {
+		return Ok(false);
+	}
+	match serde_json::from_slice(&line) {
+		Ok(step) => past.log.push(step),
+		Err(error) => tracing::debug!(%error, "a broken line in the log of an Antigravity chat"),
+	}
+	past.end += n as u64;
+	Ok(true)
+}
+
+/// When skipping a large log, still leave the next read at a line boundary.
+fn last_line_end(path: &Path, from: u64, mut end: u64) -> io::Result<u64> {
+	if !path.symlink_metadata()?.is_file() {
+		return Err(io::ErrorKind::InvalidInput.into());
+	}
+	let mut file = File::open(path)?;
+	let mut buf = [0; 8192];
+	while end > from {
+		let len = (end - from).min(buf.len() as u64) as usize;
+		end -= len as u64;
+		file.seek(SeekFrom::Start(end))?;
+		file.read_exact(&mut buf[..len])?;
+		if let Some(at) = buf[..len].iter().rposition(|&byte| byte == b'\n') {
+			return Ok(end + at as u64 + 1);
+		}
+	}
+	Ok(from)
+}
+
+/// The steps of conversation `session` from `first` on, in order; those that
+/// say no time are left out.
+fn steps(home: &Path, session: &str, first: u64) -> io::Result<Vec<Record>> {
 	let db = directory(home.to_owned(), &[".gemini", "antigravity-cli", "conversations"])?
 		.join(format!("{session}.db"));
 	if !db.symlink_metadata()?.is_file() {
 		return Err(io::ErrorKind::InvalidInput.into());
 	}
-	query(&db).map_err(io::Error::other)
+	query(&db, first).map_err(io::Error::other)
 }
 
-fn query(db: &Path) -> rusqlite::Result<Vec<Record>> {
+fn query(db: &Path, first: u64) -> rusqlite::Result<Vec<Record>> {
 	let conn = Connection::open_with_flags(db, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
 	conn.busy_timeout(Duration::from_secs(1))?;
-	let mut stmt =
-		conn.prepare("SELECT idx, step_type, COALESCE(metadata, X'') FROM steps ORDER BY idx")?;
-	let mut rows = stmt.query([])?;
+	let mut stmt = conn.prepare(
+		"SELECT idx, step_type, COALESCE(metadata, X'') FROM steps WHERE idx >= ? ORDER BY idx",
+	)?;
+	let mut rows = stmt.query([i64::try_from(first).unwrap_or(i64::MAX)])?;
 	let mut records = Vec::new();
 	// The steps after a prompt without a time would count as the turn before.
 	let mut undated = false;
@@ -215,11 +463,101 @@ pub mod tests {
 	}
 
 	#[test]
+	fn a_look_at_the_log_passes_a_broken_line_and_ends_where_it_is_told_or_agy_writes() {
+		let home = tempfile::tempdir().expect("home");
+		store(home.path());
+		let logs = home
+			.path()
+			.join(format!(".gemini/antigravity-cli/brain/{SESSION}/.system_generated/logs"));
+		std::fs::create_dir_all(&logs).expect("the log's folder");
+		let asked = |step: u64| format!("{{\"type\":\"USER_INPUT\",\"step_index\":{step}}}\n");
+		// The machine went down in the middle of a line.
+		let whole = [asked(2), "{\"type\":\"PLANNER_RES\n".to_owned(), asked(3)].concat();
+		let half = "{\"type\":\"CHECK";
+		let file = logs.join("transcript_full.jsonl");
+		std::fs::write(&file, format!("{whole}{}{half}", asked(4))).expect("the log");
+		let look = |span: Range<u64>| {
+			let past = past_of(home.path(), SESSION, &span).expect("the conversation");
+			let steps: Vec<_> = past.log.iter().filter_map(Step::index).collect();
+			(steps, past.end, past.partial)
+		};
+		let (told, end) = (whole.len() as u64, (whole.len() + asked(4).len()) as u64);
+		assert_eq!(look(0..told), (vec![2, 3], told, false));
+		assert_eq!(look(told..u64::MAX), (vec![4], end, true));
+		// It got shorter: nothing is known of it.
+		std::fs::write(&file, asked(5)).expect("the log");
+		assert_eq!(look(told..u64::MAX), (vec![5], asked(5).len() as u64, false));
+	}
+
+	#[test]
+	fn a_snapshot_leaves_a_line_completed_later_for_the_live_reader() {
+		use std::io::Write as _;
+
+		let home = tempfile::tempdir().expect("home");
+		store(home.path());
+		let logs = home
+			.path()
+			.join(format!(".gemini/antigravity-cli/brain/{SESSION}/.system_generated/logs"));
+		std::fs::create_dir_all(&logs).expect("agy's logs");
+		let path = logs.join("transcript_full.jsonl");
+		let asked = r#"{"type":"USER_INPUT","step_index":2}"#;
+		let next = r#"{"type":"USER_INPUT","step_index":3}"#;
+		for fourth in [next, "a broken line", &format!("{next}{}", " ".repeat(9 << 20))] {
+			let (prefix, suffix) = fourth.split_at(fourth.len() - 2);
+			let mut file = File::create(&path).expect("agy's log");
+			writeln!(file, "{asked}").unwrap();
+			let end = file.stream_position().unwrap();
+			write!(file, "{prefix}").unwrap();
+			let fence = file.stream_position().unwrap();
+			writeln!(file, "{suffix}\n{next}").unwrap();
+
+			let snapshot = past_of(home.path(), SESSION, &(0..fence)).unwrap();
+			assert_eq!(snapshot.end, end);
+			assert!(snapshot.partial);
+			assert_eq!(
+				snapshot
+					.log
+					.iter()
+					.filter_map(Step::index)
+					.collect::<Vec<_>>(),
+				[2]
+			);
+			let live = past_of(home.path(), SESSION, &(snapshot.end..u64::MAX)).unwrap();
+			let steps: Vec<_> = live.log.iter().filter_map(Step::index).collect();
+			assert_eq!(steps, if fourth == next { vec![3, 3] } else { vec![3] });
+		}
+	}
+
+	#[test]
+	fn skipping_a_large_snapshot_keeps_its_last_line_for_the_live_reader() {
+		use std::io::Write as _;
+
+		let home = tempfile::tempdir().expect("home");
+		store(home.path());
+		let logs = home
+			.path()
+			.join(format!(".gemini/antigravity-cli/brain/{SESSION}/.system_generated/logs"));
+		std::fs::create_dir_all(&logs).expect("agy's logs");
+		let mut file = File::create(logs.join("transcript_full.jsonl")).expect("agy's log");
+		file.seek(SeekFrom::Start(WHOLE)).unwrap();
+		writeln!(file).unwrap();
+		let end = file.stream_position().unwrap();
+		write!(file, r#"{{"type":"USER_INPUT""#).unwrap();
+		let fence = file.stream_position().unwrap();
+		writeln!(file, r#","step_index":2}}"#).unwrap();
+
+		let snapshot = past_of(home.path(), SESSION, &(0..fence)).unwrap();
+		assert_eq!(snapshot.end, end);
+		let live = past_of(home.path(), SESSION, &(snapshot.end..u64::MAX)).unwrap();
+		assert_eq!(live.log[0].index(), Some(2));
+	}
+
+	#[test]
 	fn reads_what_agy_stored_of_each_step() {
 		let home = tempfile::tempdir().expect("home");
-		assert!(steps(home.path(), SESSION).is_err(), "no store yet");
+		assert!(steps(home.path(), SESSION, 0).is_err(), "no store yet");
 		store(home.path());
-		let steps = steps(home.path(), SESSION).expect("the steps");
+		let steps = steps(home.path(), SESSION, 0).expect("the steps");
 		let usage = Tokens {
 			total:       1193,
 			input:       400,
@@ -263,7 +601,7 @@ pub mod tests {
 				INSERT INTO steps SELECT 10, step_type, metadata FROM steps WHERE idx = 5;",
 			)
 			.expect("two more turns");
-		let steps = steps(home.path(), SESSION).expect("the steps");
+		let steps = steps(home.path(), SESSION, 0).expect("the steps");
 		let read: Vec<_> = steps.iter().map(|s| s.index).collect();
 		assert_eq!(read, [2, 3, 4, 5, 9, 10], "8 answers 6, which has no time");
 	}

@@ -43,14 +43,49 @@ impl App {
 			.and_then(|(_, s)| current(s))
 	}
 
-	/// Uploads what the open subagent looked at. The loop comes back for the
-	/// rest, taking keys and the agent's events in between.
-	fn show_pictures(&mut self, ui: &mut Ui) {
+	/// Takes the pictures read for the reopened chat or the visible child.
+	pub(super) fn drain_pictures(&mut self) {
 		if let Some((call, _)) = &self.screen.child
-			&& self
-				.transcript
-				.show_pictures(call, &mut |bytes, mime| ui.blob(bytes, mime))
+			&& self.transcript.drain_child_pictures(call)
 		{
+			self.screen.dirty = true;
+		}
+		// While another chat opens, this one is set aside.
+		if self.session.opening.is_some() {
+			return;
+		}
+		match self
+			.session
+			.pictures
+			.as_ref()
+			.map(flume::Receiver::try_recv)
+		{
+			Some(Ok(found)) => {
+				self.session.pictures = None;
+				// Those of calls that only the log has may be there already.
+				self.transcript.pictures.extend(found);
+				self.screen.dirty = true;
+			},
+			Some(Err(flume::TryRecvError::Disconnected)) => self.session.pictures = None,
+			_ => {},
+		}
+	}
+
+	/// Uploads what the subagent on screen looked at, else the reopened chat.
+	/// The loop comes back for the rest, taking keys and the agent's events in
+	/// between.
+	fn show_pictures(&mut self, ui: &mut Ui) {
+		let mut blob = |bytes, mime: &str| ui.blob(bytes, mime);
+		let more = match &self.screen.child {
+			Some((call, _)) => {
+				let observer = self.session.observer.as_ref().map(|(_, observer)| observer);
+				self
+					.transcript
+					.show_child_pictures(call, observer, &mut blob)
+			},
+			None => self.transcript.show_pictures(&mut blob),
+		};
+		if more {
 			self.screen.dirty = true;
 		}
 	}

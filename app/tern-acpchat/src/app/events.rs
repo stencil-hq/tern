@@ -10,7 +10,7 @@ use stencil_acp::{
 };
 
 use super::{
-	App, ClaudeCycle, LastRun, Turn, Ui, params,
+	App, ClaudeCycle, LastRun, Reading, Turn, Ui, Why, params,
 	requests::{Cancel, Pending, Scope, Sheet, Waiting, withdrawn_error},
 };
 use crate::{
@@ -18,7 +18,7 @@ use crate::{
 	model::{CardAction, ToolStatus},
 	osc,
 	overlay::Feed,
-	overlays::{auth, roster::Roster},
+	overlays::{auth, picker::Picker, roster::Roster},
 	transcript::{self, Cost, End, now_ms},
 };
 
@@ -66,7 +66,7 @@ impl App {
 	/// Takes the agent's events.
 	pub(super) fn poll(&mut self, ui: &mut Ui) {
 		let Some(client) = &mut self.agent.client else {
-			self.date_replay();
+			self.take_past();
 			return;
 		};
 		let events = client.poll();
@@ -80,13 +80,13 @@ impl App {
 			self.screen.dirty = true;
 		}
 		if let Some((parent, observer)) = &self.session.observer {
-			for update in observer.updates() {
-				self.transcript.observe(&parent.0, update, now_ms());
+			for (update, at) in observer.updates() {
+				self.transcript.observe(&parent.0, update, at);
 				self.screen.dirty = true;
 				changed = true;
 			}
 		}
-		self.date_replay();
+		self.take_past();
 		if changed && self.overlays.contains(Roster::KEY) {
 			self
 				.overlays
@@ -97,24 +97,82 @@ impl App {
 		self.sync_status(ui);
 	}
 
-	/// Gives the chat a load replayed its times and tokens once agy's store
-	/// told them, unless another session took its place.
-	fn date_replay(&mut self) {
-		let Some((session, records)) = &self.session.past else {
+	/// Completes the chat with what agy's own records say of it once they are
+	/// read, unless another session took its place.
+	fn take_past(&mut self) {
+		// Another chat is opening: this one waits for it, set aside.
+		if self.session.kept.is_some() {
+			return;
+		}
+		let Some(reading) = &self.session.past else {
 			return;
 		};
-		let records = match records.try_recv() {
-			Ok(records) => records,
+		let past = match reading.past.try_recv() {
+			Ok(past) => Some(past),
 			Err(flume::TryRecvError::Empty) => return,
-			Err(flume::TryRecvError::Disconnected) => Vec::new(),
+			Err(flume::TryRecvError::Disconnected) => None,
 		};
-		if self.session.id.as_ref() == Some(session) {
-			// Another load may have set the chat aside meanwhile.
-			let transcript = self.session.kept.as_mut().unwrap_or(&mut self.transcript);
-			transcript.date_replay(&records);
+		let Some(Reading { session, why, .. }) = self.session.past.take() else {
+			return;
+		};
+		if self.session.id.as_ref() == Some(&session)
+			&& let Some(past) = past
+		{
+			let [_, newer] = self.session.logged;
+			if why == Why::Replayed || past.end < newer {
+				self.session.logged = [past.end; 2];
+			} else if why == Why::Ended {
+				self.session.logged = [newer, past.end];
+			}
 			self.screen.dirty = true;
+			if why == Why::Replayed {
+				// Its rows say where each prompt stood.
+				self.overlays.close(Picker::REWIND);
+				let launches = self.transcript.restore(past, &session.0);
+				self.observe_restored(&session, launches);
+			} else {
+				self.transcript.amend(past, &session.0);
+			}
 		}
-		self.session.past = None;
+		self.look_at_log();
+	}
+
+	/// Follows the subagents that only agy's log named.
+	fn observe_restored(&mut self, session: &acp::SessionId, launches: Vec<String>) {
+		let now = now_ms();
+		for id in launches {
+			if let Some(call) = self.transcript.agy_launch(&id) {
+				self.observe_launch(session, call, now);
+			}
+		}
+		self.transcript.order_agents();
+	}
+
+	/// A turn of the open chat ended.
+	pub(super) fn agy_turn_ended(&mut self) {
+		self.session.ended = self.agy();
+		self.look_at_log();
+	}
+
+	/// Looks up what agy logs but doesn't send, if anything is due: the results
+	/// of some calls, and at the end of a turn whether agy compacted the chat.
+	pub(super) fn look_at_log(&mut self) {
+		let due = self.session.ended || !self.session.owed.is_empty();
+		if self.session.past.is_some() || !due {
+			return;
+		}
+		let (Some(home), Some(id)) = (&self.home, &self.session.id) else {
+			return;
+		};
+		let owed = std::mem::take(&mut self.session.owed);
+		let why = if std::mem::take(&mut self.session.ended) {
+			Why::Ended
+		} else {
+			Why::Owed
+		};
+		let [from, _] = self.session.logged;
+		self.session.past = agy::history::since(home, &id.0, from, owed, self.wake())
+			.map(|past| Reading { session: id.clone(), past, why });
 	}
 
 	/// One event from the agent.
@@ -163,10 +221,18 @@ impl App {
 				if effect == transcript::Effect::Config {
 					self.refresh_config_overlay();
 				}
+				let owed = agy_call.clone();
 				if let Some(id) = agy_call
 					&& let Some(call) = self.transcript.agy_launch(&id.0)
 				{
 					self.observe_launch(&note.session_id, call, now);
+				}
+				if let Some(id) = owed
+					&& self.session.opening.is_none()
+					&& self.transcript.unanswered(&id.0)
+				{
+					self.session.owed.push(id.0.to_string());
+					self.look_at_log();
 				}
 				if effect == transcript::Effect::Config {
 					self.save_told_selection(&note.session_id);
@@ -570,6 +636,7 @@ impl App {
 		self.status.settled = Some(settled);
 		ui.raw(osc::IDLE);
 		self.refresh_agy(false);
+		self.agy_turn_ended();
 		self.drain_queue(ui);
 	}
 

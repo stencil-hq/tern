@@ -4,7 +4,9 @@
 use serde_json::Value;
 use tern_sdk::ui::{self, Node, Span};
 
-use super::{Card, Cx, input, input_value, note_text, plain_title, texts, tool_response};
+use super::{
+	Card, Cx, input, input_value, note_text, output_text, plain_title, texts, tool_response,
+};
 use crate::{
 	model::{Tool, ToolStatus},
 	msg::Msg,
@@ -103,7 +105,12 @@ pub(super) fn web_search(tool: &Tool, _cx: &Cx<'_>) -> Card {
 		.and_then(Value::as_array)
 	{
 		Some(results) => structured(results),
-		None => (None, content_sources(tool)),
+		None => match output_text(tool) {
+			Some(text) if tool.given.as_deref() == Some("search_web") => {
+				cited(&text).unwrap_or_else(|| (Some(text), Vec::new()))
+			},
+			_ => (None, content_sources(tool)),
+		},
 	};
 	if answer.is_none() && sources.is_empty() {
 		card.inline = true;
@@ -155,6 +162,22 @@ fn structured(results: &[Value]) -> (Option<String>, Vec<Source>) {
 	(answer, sources)
 }
 
+/// Antigravity's result: the answer as Markdown, then its sources by number
+/// (`[1] [title](url)`) and a note about them.
+fn cited(text: &str) -> Option<(Option<String>, Vec<Source>)> {
+	let (_, text) = text.split_once(" returned the following summary:\n")?;
+	let text = text
+		.rsplit_once("\n\nNote: Source URLs")
+		.map_or(text, |(text, _)| text);
+	let (answer, list) = text.rsplit_once("\nSources:\n").unwrap_or((text, ""));
+	let sources = list.lines().filter_map(|line| {
+		let (title, url) = line.split_once("] [")?.1.split_once("](")?;
+		Some(Source { title: title.to_owned(), url: url.strip_suffix(')')?.to_owned() })
+	});
+	let answer = Some(answer.trim()).filter(|answer| !answer.is_empty());
+	Some((answer.map(str::to_owned), sources.collect()))
+}
+
 /// Sources from the adapter's `Title (url)` content lines.
 fn content_sources(tool: &Tool) -> Vec<Source> {
 	texts(tool)
@@ -172,7 +195,11 @@ fn content_sources(tool: &Tool) -> Vec<Source> {
 /// omp's `sourceRow`: the domain's initial as a badge, the linked title, the
 /// muted domain (role `omp.tool.source`, key `<i>:<url>`).
 fn source_row(index: usize, source: &Source) -> Node<Msg> {
-	let domain = domain(&source.url);
+	let domain = match domain(&source.url) {
+		// Antigravity's links go through there, titled with where they lead.
+		"vertexaisearch.cloud.google.com" => source.title.as_str(),
+		domain => domain,
+	};
 	let initial = domain
 		.trim_start_matches("www.")
 		.chars()
@@ -249,7 +276,38 @@ mod tests {
 			"rawInput":{"type":"webSearch","id":"item_0006","query":"codex acp tool_call","action":{"type":"search","query":"codex acp tool_call","queries":["codex acp tool_call"]}}});
 		let codex_done =
 			json!({"sessionUpdate":"tool_call_update","toolCallId":"item_0006","status":"completed"});
+		let agy = json!({"sessionUpdate":"tool_call","toolCallId":"call_SW","name":"search_web","title":"acp","kind":"search","status":"completed",
+			"rawInput":{"query":"acp"},"content":[{"type":"content","content":{"type":"text","text":
+				"The search for \"acp\" returned the following summary:\n**ACP** is a protocol[1].\n\nSources:\n\
+				 [1] [Tool calls](https://agentclientprotocol.com/protocol/tool-calls)\n\n\
+				 Note: Source URLs are HTTP redirects; check where they resolve if you need the direct link."}}]});
+		let bare = json!({"sessionUpdate":"tool_call","toolCallId":"call_BA","name":"search_web","title":"acp","kind":"search","status":"completed",
+			"rawInput":{"query":"acp"},"content":[{"type":"content","content":{"type":"text","text":"A protocol."}}]});
 		let cases = [
+			Case {
+				name:    "antigravity, an answer alone",
+				updates: vec![bare],
+				key:     "call_BA",
+				title:   "Web search",
+				target:  "acp",
+				meta:    Some(json!(["0 sources"])),
+				frame:   "card",
+				href:    None,
+				sources: 0,
+				answer:  true,
+			},
+			Case {
+				name:    "antigravity (1.6.7)",
+				updates: vec![agy],
+				key:     "call_SW",
+				title:   "Web search",
+				target:  "acp",
+				meta:    Some(json!(["1 source"])),
+				frame:   "card",
+				href:    None,
+				sources: 1,
+				answer:  true,
+			},
 			Case {
 				name:    "claude pending (8.8)",
 				updates: vec![call.clone()],

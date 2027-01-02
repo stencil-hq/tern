@@ -12,7 +12,7 @@ use stencil_acp::{
 use stencil_os::path::enterable_dir;
 
 use super::{
-	App, CLAUDE, Ui, params,
+	App, CLAUDE, Reading, Ui, Why, params,
 	requests::{ConfigPick, Copied, Pending, Renewal, Request},
 };
 use crate::{
@@ -868,6 +868,11 @@ impl App {
 		}
 		// Any adopted session makes a chat set aside for a load obsolete.
 		self.session.kept = None;
+		let home = self.home.as_deref().filter(|_| replayed && self.agy());
+		self.session.pictures = home.and_then(|home| {
+			let reads = self.transcript.mentioned_pictures();
+			crate::agy::find_pictures(home, &id.0, reads, self.wake())
+		});
 		if !replayed && self.session.id.as_ref().is_some_and(|old| *old != id) {
 			self.session.observer = None;
 			self.screen.child = None;
@@ -896,12 +901,20 @@ impl App {
 		}
 		self.refresh_config_overlay();
 		self.report_session(ui, &id);
+		if replayed || self.session.id.as_ref() != Some(&id) {
+			self.session.past = None;
+			self.session.owed.clear();
+			self.session.logged = [0; 2];
+		}
 		if replayed
 			&& self.agy()
 			&& let Some(home) = &self.home
 		{
-			self.session.past =
-				agy::history::read(home, &id.0, self.wake()).map(|records| (id.clone(), records));
+			self.session.past = agy::history::replayed(home, &id.0, self.wake()).map(|past| Reading {
+				session: id.clone(),
+				past,
+				why: Why::Replayed,
+			});
 		}
 		self.session.id = Some(id);
 		self.sign_in.signed_out = false;

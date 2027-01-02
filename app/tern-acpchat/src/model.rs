@@ -569,6 +569,8 @@ pub struct Compaction {
 	pub started: u64,
 	/// How long it ran, once settled (ms).
 	pub took:    Option<u64>,
+	/// The tokens of the context before and after it, 0 where unknown.
+	pub tokens:  (u64, u64),
 }
 
 /// A thought.

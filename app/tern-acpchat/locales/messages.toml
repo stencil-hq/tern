@@ -15973,6 +15973,9 @@ vi = "Đang nén ngữ cảnh"
 zh-Hans = "正在压缩上下文"
 zh-Hant = "正在壓縮上下文"
 
+[view_transcript.compacted_tokens]
+en = "Compacted · {before} → {after} tokens"
+
 [view_transcript.compacted]
 en = "Compacted"
 ar = "اختُصر"

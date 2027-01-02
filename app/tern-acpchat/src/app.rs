@@ -150,6 +150,7 @@ fn chat(launch: Launch) -> Exit {
 		app.drain_install();
 		app.drain_news();
 		app.poll(&mut ui);
+		app.drain_pictures();
 		if let Some(method) = app.sign_in.login.take() {
 			let Some(next) = app.sign_in_here(ui, method) else {
 				app.stop_agent();
@@ -374,6 +375,27 @@ struct SignIn {
 	account:    Option<ext::AuthStatus>,
 }
 
+/// A look at what agy itself keeps of a chat.
+struct Reading {
+	/// The chat.
+	session: acp::SessionId,
+	/// What was new in it.
+	past:    flume::Receiver<crate::agy::history::Past>,
+	/// What for.
+	why:     Why,
+}
+
+/// Why the chat looks at what agy keeps of it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Why {
+	/// It was replayed: its turns are built again.
+	Replayed,
+	/// A turn ended.
+	Ended,
+	/// The result of a call is missing.
+	Owed,
+}
+
 /// The session: the open one, the one being opened, its modes and legacy
 /// models, and how the sessions picker lists the others.
 struct SessionState {
@@ -381,9 +403,18 @@ struct SessionState {
 	id:       Option<acp::SessionId>,
 	/// Local Antigravity work belongs to one parent, even during session/load.
 	observer: Option<(acp::SessionId, crate::agy::Observer)>,
-	/// The times and tokens of the Antigravity session a load replayed, on
-	/// their way from agy's own store.
-	past:     Option<(acp::SessionId, flume::Receiver<Vec<crate::agy::history::Record>>)>,
+	/// agy's copies of the pictures the open chat's replay only mentions.
+	pictures: Option<Receiver<crate::agy::Pictures>>,
+	/// What agy itself keeps of the open Antigravity chat, on its way.
+	past:     Option<Reading>,
+	/// Where the looks after the last two turns ended in agy's log. The next
+	/// one starts at the older: the newer may have passed what belongs to calls
+	/// that the chat hadn't heard of yet.
+	logged:   [u64; 2],
+	/// The calls whose result agy logs but doesn't send.
+	owed:     Vec<String>,
+	/// A turn ended since the last look.
+	ended:    bool,
 	/// The session a load or resume is opening.
 	opening:  Option<acp::SessionId>,
 	/// The folder and directories the chat moves to once the session being
@@ -564,7 +595,11 @@ impl App {
 			session: SessionState {
 				id:       None,
 				observer: None,
+				pictures: None,
 				past:     None,
+				logged:   [0; 2],
+				owed:     Vec::new(),
+				ended:    false,
 				opening:  None,
 				moving:   None,
 				kept:     None,

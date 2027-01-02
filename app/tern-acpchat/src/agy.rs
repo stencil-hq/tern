@@ -5,7 +5,7 @@ use std::{
 	fs::File,
 	io::{self, BufRead, BufReader, Read, Seek, SeekFrom},
 	path::{Component, Path, PathBuf},
-	time::Duration,
+	time::{Duration, UNIX_EPOCH},
 };
 
 use flume::{Receiver, Sender};
@@ -16,18 +16,30 @@ use stencil_encoding::hex;
 use stencil_hash::HashMap;
 use stencil_thread::{Builder, Qos, Wake};
 
-use crate::{config::select_of, model::ToolStatus};
+use crate::{
+	config::select_of,
+	model::ToolStatus,
+	transcript::{LINKED_IMAGE_MAX, drawable, local_image, now_ms},
+};
 
 pub mod history;
 pub(crate) mod quota;
 mod steps;
 use steps::Progress;
-pub use steps::Step;
+pub use steps::{Checkpoint, Step};
+pub(crate) use steps::{clock, error_text, result, set_result, settle, task_result};
 
 /// How many bytes of text go into a prompt that passes earlier messages along.
 /// Antigravity (1.5.32 to 1.6.4) cuts one after 190 KB, and what the user just
 /// wrote stands at its end.
 pub const REWOUND_PROMPT: usize = 128 * 1024;
+
+/// How many bytes of pictures a reopened chat shows again, the latest first:
+/// those its reads looked at, and as many that went with its prompts.
+const REOPENED_PICTURES: u64 = 16 << 20;
+
+/// Yield between batches of pictures so the chat can take input.
+pub(crate) const PICTURES_AT_ONCE: u64 = 2 << 20;
 
 const POLL: Duration = Duration::from_millis(500);
 const DISCOVERY: u8 = 30;
@@ -104,8 +116,30 @@ pub struct Update {
 
 /// A read-only tailer scoped to one Antigravity parent session.
 pub struct Observer {
-	requests: Sender<String>,
-	updates:  Receiver<Update>,
+	requests: Sender<WatchRequest>,
+	updates:  Receiver<(Update, u64)>,
+}
+
+enum WatchRequest {
+	Track(String),
+	Pictures { session: String, paths: Vec<(String, PathBuf)>, result: Sender<PictureBatch> },
+}
+
+/// A local picture read and probed by a worker.
+#[derive(Debug)]
+pub struct Picture {
+	pub bytes: Vec<u8>,
+	pub mime:  &'static str,
+	pub drawn: bool,
+}
+
+pub(crate) type Pictures = Vec<(String, Picture)>;
+
+/// A bounded load of a visible child's pictures, newest first when drained.
+#[derive(Debug)]
+pub(crate) struct PictureBatch {
+	pub ready:     Pictures,
+	pub remaining: Vec<(String, PathBuf)>,
 }
 
 impl Observer {
@@ -118,7 +152,10 @@ impl Observer {
 		if !home.is_absolute() {
 			return None;
 		}
-		let root = home.join(".gemini/antigravity-cli");
+		Self::in_store(home.join(".gemini/antigravity-cli"), parent, wake)
+	}
+
+	pub(crate) fn in_store(root: PathBuf, parent: &str, wake: Wake) -> Option<Self> {
 		let parent = parent.to_owned();
 		let (requests, rx) = flume::unbounded();
 		let (tx, updates) = flume::bounded(8);
@@ -131,23 +168,36 @@ impl Observer {
 					} else {
 						rx.recv().map_err(|_| flume::RecvTimeoutError::Disconnected)
 					};
+					let mut poll = false;
 					match request {
-						Ok(call) => {
-							store.track(call);
-							for call in rx.try_iter() {
-								store.track(call);
+						Ok(request) => {
+							for request in std::iter::once(request).chain(rx.try_iter()) {
+								match request {
+									WatchRequest::Track(call) => {
+										store.track(call);
+										poll = true;
+									},
+									WatchRequest::Pictures { session, paths, result } => {
+										if !result.is_disconnected() {
+											let _ = result.send(picture_batch(&root, &session, paths));
+											wake.wake();
+										}
+									},
+								}
 							}
 						},
 						Err(flume::RecvTimeoutError::Disconnected) => break,
-						Err(flume::RecvTimeoutError::Timeout) => {},
+						Err(flume::RecvTimeoutError::Timeout) => poll = true,
 					}
-					if store
-						.poll(&root, &parent, |update| {
-							tx.send(update).ok()?;
-							wake.wake();
-							Some(())
-						})
-						.is_none()
+					if poll
+						&& store
+							.poll(&root, &parent, |update| {
+								let at = reached(&root, &update);
+								tx.send((update, at)).ok()?;
+								wake.wake();
+								Some(())
+							})
+							.is_none()
 					{
 						break;
 					}
@@ -159,13 +209,43 @@ impl Observer {
 
 	/// Begin or resume tracking a launch, even when its first turn has ended.
 	pub(crate) fn track(&self, call: String) {
-		let _ = self.requests.send(call);
+		let _ = self.requests.send(WatchRequest::Track(call));
 	}
 
-	/// Drain the batches ready for this frame without waiting on the worker.
-	pub(crate) fn updates(&self) -> impl Iterator<Item = Update> + '_ {
+	/// Read only a batch at a time, and only once the child is on screen.
+	pub(crate) fn load_pictures(
+		&self,
+		session: &str,
+		paths: Vec<(String, PathBuf)>,
+	) -> Option<Receiver<PictureBatch>> {
+		let (result, images) = flume::bounded(1);
+		self
+			.requests
+			.send(WatchRequest::Pictures { session: session.to_owned(), paths, result })
+			.ok()?;
+		Some(images)
+	}
+
+	/// Drain the batches ready for this frame without waiting on the worker,
+	/// each with the time (ms) that its state is of.
+	pub(crate) fn updates(&self) -> impl Iterator<Item = (Update, u64)> + '_ {
 		self.updates.try_iter()
 	}
+}
+
+/// When the child got to the state in `update`. One that is over logged last
+/// when it ended, which can be long before the chat is opened again.
+fn reached(root: &Path, update: &Update) -> u64 {
+	let now = now_ms();
+	if !update.status.settled() {
+		return now;
+	}
+	log_of(root, &update.session)
+		.and_then(|log| log.metadata()?.modified())
+		.ok()
+		.and_then(|at| at.duration_since(UNIX_EPOCH).ok())
+		.and_then(|at| u64::try_from(at.as_millis()).ok())
+		.map_or(now, |at| at.min(now))
 }
 
 #[derive(Default)]
@@ -287,6 +367,102 @@ pub fn caller(call: &str) -> Option<&str> {
 	uuid(child).then_some(child)
 }
 
+/// Finds, on a thread of its own, agy's copies of the pictures that the
+/// `reads` a load of `session` replayed looked at ([`replayed_pictures`]).
+pub fn find_pictures(
+	home: &Path,
+	session: &str,
+	reads: Vec<(String, String)>,
+	wake: Wake,
+) -> Option<Receiver<Pictures>> {
+	if reads.is_empty() || !uuid(session) {
+		return None;
+	}
+	let (home, session) = (home.to_owned(), session.to_owned());
+	let (tx, found) = flume::bounded(1);
+	Builder::new("acp-agy-pics", Qos::Utility)
+		.spawn(move || {
+			let root = directory(home, &[".gemini", "antigravity-cli"]);
+			let load =
+				|path: &Path, room: &mut u64| read_picture(path, room).filter(|image| image.drawn);
+			match root.and_then(|root| replayed_pictures(&root, &session, reads, load)) {
+				Ok(pictures) => {
+					let _ = tx.send(pictures);
+					wake.wake();
+				},
+				Err(error) => tracing::debug!(%error, "no log of the chat's pictures"),
+			}
+		})
+		.ok()?;
+	Some(found)
+}
+
+/// The copy each of `reads` (a call and the path it read, oldest first) looked
+/// at, by call: the latest that fit in [`REOPENED_PICTURES`].
+///
+/// agy's log doesn't name the calls, and a replay leaves out some of a long
+/// chat's. So the reads of one path only get their pictures if the log has as
+/// many, all with a result, or the same picture each time: none is better than
+/// a wrong one.
+fn replayed_pictures<T>(
+	root: &Path,
+	session: &str,
+	reads: Vec<(String, String)>,
+	mut load: impl FnMut(&Path, &mut u64) -> Option<T>,
+) -> io::Result<Vec<(String, T)>> {
+	let mut logged: HashMap<String, Vec<Option<PathBuf>>> = HashMap::default();
+	// The paths of reads by the step index of their result, until it comes.
+	let mut owed: HashMap<u64, String> = HashMap::default();
+	let mut offset = 0;
+	loop {
+		let mut steps = Vec::new();
+		let more = match tail(root, session, &mut offset, &mut steps) {
+			// A last line cut off, or being written just now: the read it is part
+			// of either has no result here or is one more than was replayed.
+			Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => break,
+			more => more?,
+		};
+		for step in steps {
+			owed.extend(step.reads().map(|(result, path)| (result, path.to_owned())));
+			if let Step::Generic { step_index, .. } = &step {
+				let path = owed.remove(step_index);
+				if let Some(copies) = step.looked_at() {
+					// The log lacks the call, which can be of any path.
+					let Some(path) = path else {
+						return Ok(Vec::new());
+					};
+					let copy = copies.first().and_then(|copy| picture(root, session, copy));
+					logged.entry(path).or_default().push(copy);
+				}
+			}
+		}
+		if !more {
+			break;
+		}
+	}
+	for path in owed.values() {
+		logged.remove(path);
+	}
+	logged.retain(|path, copies| {
+		let replayed = reads.iter().filter(|(_, read)| read == path).count();
+		if copies.iter().all(|copy| *copy == copies[0]) {
+			copies.truncate(replayed);
+		}
+		copies.len() == replayed
+	});
+	let mut room = REOPENED_PICTURES;
+	let mut found: Vec<_> = reads
+		.into_iter()
+		.rev()
+		.filter_map(|(call, path)| {
+			let copy = logged.get_mut(&path)?.pop()??;
+			Some((call, load(&copy, &mut room)?))
+		})
+		.collect();
+	found.reverse();
+	Ok(found)
+}
+
 fn uuid(id: &str) -> bool {
 	id.len() == 36
 		&& id.bytes().enumerate().all(|(i, b)| match i {
@@ -322,6 +498,35 @@ fn picture(root: &Path, session: &str, logged: &Path) -> Option<PathBuf> {
 	let own = directory(root.to_owned(), &["brain", session]).ok()?;
 	let path = directory(own, dirs).ok()?.join(name);
 	path.symlink_metadata().ok()?.is_file().then_some(path)
+}
+
+/// Read no more than both the picture limit and the caller's remaining room,
+/// even if the file grows between inspecting and reading it.
+fn read_picture(path: &Path, room: &mut u64) -> Option<Picture> {
+	let (bytes, mime) = local_image(path, (*room).min(LINKED_IMAGE_MAX))?;
+	*room -= bytes.len() as u64;
+	let drawn = drawable(&bytes, mime);
+	Some(Picture { bytes, mime, drawn })
+}
+
+fn picture_batch(root: &Path, session: &str, mut paths: Vec<(String, PathBuf)>) -> PictureBatch {
+	let mut ready = Vec::new();
+	let mut read = 0;
+	while read < PICTURES_AT_ONCE
+		&& let Some((call, path)) = paths.pop()
+	{
+		let mut image_room = LINKED_IMAGE_MAX;
+		if let Some(image) =
+			picture(root, session, &path).and_then(|copy| read_picture(&copy, &mut image_room))
+		{
+			read += image.bytes.len() as u64;
+			if image.drawn {
+				ready.push((call, image));
+			}
+		}
+	}
+	ready.reverse();
+	PictureBatch { ready, remaining: paths }
 }
 
 fn children(root: &Path, parent: &str) -> Option<HashMap<String, ToolStatus>> {
@@ -464,27 +669,44 @@ fn link_deliveries(root: &Path, parent: &str, session: &str, steps: &mut [Step])
 	}
 }
 
-/// One bounded batch of the full log (`transcript.jsonl` beside it cuts long
-/// arguments and results short). Keep the cursor before a partial final line
-/// until agy appends its newline, including when a UTF-8 character is split
-/// across writes. A line longer than a batch is skipped whole, so the steps
-/// after it still arrive.
+/// The full log of conversation `session` (`transcript.jsonl` beside it cuts
+/// long arguments and results short).
+fn log_of(root: &Path, session: &str) -> io::Result<PathBuf> {
+	let logs = directory(root.to_owned(), &["brain", session, ".system_generated", "logs"])?;
+	Ok(logs.join("transcript_full.jsonl"))
+}
+
+/// [`tail_until`] the end of the log.
 fn tail(root: &Path, session: &str, offset: &mut u64, steps: &mut Vec<Step>) -> io::Result<bool> {
-	let path = directory(root.to_owned(), &["brain", session, ".system_generated", "logs"])?
-		.join("transcript_full.jsonl");
+	tail_until(root, session, offset, u64::MAX, steps)
+}
+
+/// One bounded batch of the full log's lines that end by `until`. Keep
+/// the cursor before a partial final line until agy appends its newline,
+/// including when a UTF-8 character is split across writes. A line longer than
+/// a batch is skipped whole, so the steps after it still arrive.
+fn tail_until(
+	root: &Path,
+	session: &str,
+	offset: &mut u64,
+	until: u64,
+	steps: &mut Vec<Step>,
+) -> io::Result<bool> {
+	let path = log_of(root, session)?;
 	let meta = path.symlink_metadata()?;
 	if !meta.is_file() || meta.len() < *offset || meta.len() == 0 {
 		return Err(io::ErrorKind::InvalidData.into());
 	}
-	if meta.len() == *offset {
+	let len = meta.len().min(until);
+	if len <= *offset {
 		return Ok(false);
 	}
 	let mut file = File::open(path)?;
 	file.seek(SeekFrom::Start(*offset))?;
-	let mut reader = BufReader::new(file);
+	let mut reader = BufReader::new(file.take(len - *offset));
 	let mut line = Vec::new();
 	let start = *offset;
-	while steps.len() < 128 && *offset - start < 512 * 1024 {
+	while steps.len() < 128 && *offset - start < 512 * 1024 && *offset < len {
 		line.clear();
 		let n = reader.by_ref().take(8 << 20).read_until(b'\n', &mut line)?;
 		if n == 0 {
@@ -520,7 +742,7 @@ fn tail(root: &Path, session: &str, offset: &mut u64, steps: &mut Vec<Step>) -> 
 		steps.push(serde_json::from_slice(&line)?);
 		*offset += n as u64;
 	}
-	Ok(*offset < meta.len())
+	Ok(*offset < len)
 }
 
 #[cfg(test)]
@@ -604,6 +826,28 @@ mod tests {
 		let updates = poll(&mut store, root);
 		assert_eq!(updates[0].session, CHILD);
 		assert_eq!(updates[0].call, "different");
+	}
+
+	#[test]
+	fn a_subagent_ended_when_it_last_logged_however_late_that_is_seen() {
+		let tmp = tempfile::tempdir().unwrap();
+		let root = tmp.path();
+		let (db, _, log) = fixture(root);
+		let logged = Duration::from_secs(1_700_000_000);
+		File::options()
+			.append(true)
+			.open(log)
+			.and_then(|log| log.set_modified(UNIX_EPOCH + logged))
+			.unwrap();
+		let mut store = Store::default();
+		store.track("call".into());
+		let began = now_ms();
+		assert!(reached(root, &poll(&mut store, root)[0]) >= began, "it still runs");
+		db.execute("UPDATE conversation_summaries SET status='CASCADE_RUN_STATUS_IDLE'", [])
+			.unwrap();
+		let over = poll(&mut store, root);
+		assert_eq!(over[0].status, ToolStatus::Done);
+		assert_eq!(u128::from(reached(root, &over[0])), logged.as_millis());
 	}
 
 	#[test]
@@ -731,6 +975,135 @@ mod tests {
 		}
 	}
 
+	/// Logs a chat whose replies each look at the pictures (path, copy, bytes)
+	/// of one of `replies`, and writes those copies: agy names none of 0 bytes,
+	/// and a read without a copy has no result yet. The log's path.
+	fn looked(root: &Path, replies: &[&[(&str, &str, u64)]]) -> PathBuf {
+		use std::io::Write as _;
+
+		use serde_json::json;
+
+		let chat = root.join("brain").join(CHILD);
+		let copies = chat.join(".tempmediaStorage");
+		fs::create_dir_all(&copies).unwrap();
+		fs::create_dir_all(chat.join(".system_generated/logs")).unwrap();
+		let mut log = Vec::new();
+		for reads in replies {
+			let first = log.len() + 1;
+			let calls = reads.iter().map(
+				|(path, ..)| json!({"name": "read_file", "args": {"Path": json!(path).to_string()}}),
+			);
+			log.push(json!({"step_index": log.len(), "type": "PLANNER_RESPONSE", "status": "DONE",
+				"created_at": "2026-01-02T03:04:05Z", "tool_calls": calls.collect::<Vec<_>>()}));
+			for (i, (_, copy, size)) in reads.iter().enumerate() {
+				if copy.is_empty() {
+					continue;
+				}
+				let mut result = json!({"step_index": first + i, "type": "GENERIC", "status": "DONE",
+					"content": "Created At: 2026-01-02T03:04:05Z\nCompleted At: 2026-01-02T03:04:05Z\n\
+						Showing binary file of type image/png (MediaResolution=high)"});
+				if *size > 0 {
+					let uri = copies.join(copy);
+					File::create(&uri).unwrap().set_len(*size).unwrap();
+					result["media"] = json!([{"mime_type": "image/png", "uri": uri}]);
+				}
+				log.push(result);
+			}
+		}
+		let path = chat.join(".system_generated/logs/transcript_full.jsonl");
+		let mut file = File::create(&path).unwrap();
+		for record in log {
+			writeln!(file, "{record}").unwrap();
+		}
+		path
+	}
+
+	/// The names of the copies that the replayed `reads` (call, path) get.
+	fn reopened(root: &Path, reads: &[(&str, &str)]) -> Vec<(String, String)> {
+		let reads = reads
+			.iter()
+			.map(|(call, path)| ((*call).to_owned(), (*path).to_owned()));
+		replayed_pictures(root, CHILD, reads.collect(), |copy, room| {
+			*room = room.checked_sub(copy.metadata().ok()?.len())?;
+			Some(copy.file_name()?.display().to_string())
+		})
+		.unwrap()
+	}
+
+	#[test]
+	fn a_replayed_read_gets_the_picture_it_looked_at_or_none() {
+		let tmp = tempfile::tempdir().unwrap();
+		let root = tmp.path();
+		let before: [&[_]; 3] = [
+			&[("/draft.png", "first", 1), ("/logo.png", "logo", 1)],
+			&[("/draft.png", "second", 1)],
+			&[("/logo.png", "logo", 1), ("/lost.png", "lost", 1)],
+		];
+		let log = looked(root, &before);
+		fs::remove_file(
+			root
+				.join("brain")
+				.join(CHILD)
+				.join(".tempmediaStorage/lost"),
+		)
+		.unwrap();
+		let got = |call: &str, copy: &str| (call.to_owned(), copy.to_owned());
+		// Read again after it changed, each read has its own picture.
+		assert_eq!(
+			reopened(root, &[
+				("a", "/draft.png"),
+				("b", "/logo.png"),
+				("c", "/draft.png"),
+				("d", "/logo.png"),
+				("e", "/lost.png"),
+				("f", "/elsewhere.png"),
+			]),
+			[got("a", "first"), got("b", "logo"), got("c", "second"), got("d", "logo")]
+		);
+		// With one read left out, only the picture that never changed is sure.
+		assert_eq!(reopened(root, &[("c", "/draft.png"), ("d", "/logo.png")]), [got("d", "logo")]);
+		// The log lacks the reply that read the draft again.
+		let lines = fs::read_to_string(&log).unwrap();
+		let lines: Vec<_> = lines
+			.lines()
+			.filter(|line| !line.contains("\"step_index\":3,"))
+			.collect();
+		fs::write(&log, lines.join("\n") + "\n").unwrap();
+		assert!(reopened(root, &[("c", "/draft.png"), ("d", "/logo.png")]).is_empty());
+		// As many reads as the log has pictures of the draft, but another has
+		// none in it: not yet, or agy names none.
+		for last in ["", "unnamed"] {
+			looked(root, &[before[0], before[1], &[("/draft.png", last, 0)]]);
+			assert_eq!(
+				reopened(root, &[("c", "/draft.png"), ("e", "/draft.png"), ("b", "/logo.png")]),
+				[got("b", "logo")]
+			);
+		}
+		// A last line that isn't finished changes nothing.
+		let log = looked(root, &before[..1]);
+		let mut log = File::options().append(true).open(log).unwrap();
+		std::io::Write::write_all(&mut log, b"{\"type\":\"PLANNER_RESP").unwrap();
+		assert_eq!(reopened(root, &[("a", "/draft.png")]), [got("a", "first")]);
+	}
+
+	#[test]
+	fn a_reopened_chat_gets_its_latest_pictures_up_to_a_limit() {
+		let tmp = tempfile::tempdir().unwrap();
+		let half = REOPENED_PICTURES / 2;
+		let reads = [
+			("/1.png", "1", 1),
+			("/2.png", "2", half),
+			("/3.png", "3", half),
+			("/huge.png", "huge", REOPENED_PICTURES + 1),
+		];
+		looked(tmp.path(), &[&reads]);
+		let calls: Vec<_> = reopened(tmp.path(), &reads.map(|(path, call, _)| (call, path)))
+			.into_iter()
+			.map(|(call, _)| call)
+			.collect();
+		assert_eq!(calls, ["2", "3"], "neither the oldest nor one that never fits");
+	}
+
 	#[cfg(unix)]
 	#[test]
 	fn never_reads_a_redirected_child_log() {
@@ -787,6 +1160,11 @@ mod tests {
 		fs::write(&log, format!("{long}{LINE}")).unwrap();
 		let mut offset = 0;
 		let mut steps = Vec::new();
+		let fence = long.len() as u64 - 2;
+		let err = tail_until(root, CHILD, &mut offset, fence, &mut steps)
+			.expect_err("the oversized line didn't end before the fence");
+		assert_eq!(err.kind(), io::ErrorKind::UnexpectedEof);
+		assert_eq!(offset, 0);
 		tail(root, CHILD, &mut offset, &mut steps).expect("skipping the long line");
 		assert!(steps.is_empty(), "the overlong line is not a step");
 		assert_eq!(offset, long.len() as u64);
