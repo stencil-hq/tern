@@ -7,6 +7,16 @@ function decodeWhole(bytes: number[]): Key[] {
 }
 
 describe('KeyDecoder UTF-8 validation', () => {
+   test('keeps U+FEFF as input both between keys and at the start of a paste', () => {
+      const encoder = new TextEncoder();
+      const bytes = encoder.encode('a\ufeffb\x1b[200~\ufefftext\x1b[201~');
+      for (let split = 0; split <= bytes.length; split++) {
+         const d = new KeyDecoder();
+         const keys = [...d.feed(bytes.slice(0, split)), ...d.feed(bytes.slice(split)), ...d.flush()];
+         expect(keys.map(k => k.text)).toEqual(['a', '\ufeff', 'b', '\ufefftext']);
+      }
+   });
+
    test('drops lone continuation, overlong and out-of-range bytes without emitting keys', () => {
       for (const bytes of [
          [0x80],

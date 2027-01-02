@@ -49,8 +49,9 @@ export interface Key {
 const ESC = 0x1b;
 const PASTE_END = [ESC, 0x5b, 0x32, 0x30, 0x31, 0x7e];
 const EMPTY = new Uint8Array();
-const decoder = new TextDecoder();
-const fatalDecoder = new TextDecoder('utf-8', { fatal: true });
+// Keys and pastes are input, not files with an optional byte order mark.
+const decoder = new TextDecoder('utf-8', { ignoreBOM: true });
+const fatalDecoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
 
 /** Modifier flags, as `CSI …;<1 + bits>` carries them. */
 interface Mods {
