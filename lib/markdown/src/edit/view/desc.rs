@@ -314,8 +314,17 @@ impl Tree {
 	/// The description drawing the node after `pos` (relative to `id`'s
 	/// content), if any (`descAt`).
 	pub fn desc_at(&self, id: DescId, pos: usize) -> Option<DescId> {
-		let mut offset = 0;
-		for &child in &self.get(id).children {
+		let desc = self.get(id);
+		// Block content maps child for child: the fragment finds the child.
+		let (first, mut offset) = match &desc.kind {
+			Kind::Node { node, .. }
+				if !node.inline_content() && desc.children.len() == node.child_count() =>
+			{
+				node.content().find_index(pos.min(node.content().size()))
+			},
+			_ => (0, 0),
+		};
+		for &child in &desc.children[first..] {
 			let end = offset + self.size(child);
 			if offset == pos && end != offset {
 				let mut child = child;

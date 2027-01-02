@@ -109,6 +109,21 @@ fn the_accessibility_window_reads_the_blocks_on_screen_with_the_selection() {
 }
 
 #[test]
+fn an_assistive_technology_selects_in_the_source_of_a_figure() {
+	let text = "<p>\n  <b>One</b>\n</p>\n\nAfter\n";
+	let mut app = app(text);
+	published(&mut app);
+	let at = window(&mut app).0.find("One").expect("in the window");
+	for (anchor, focus) in [(at, at + 3), (at + 1, at + 1)] {
+		app.with(|md, ui, doc| {
+			md.input(ui, doc, &BeforeInput::Select { anchor, focus }, &mut Vec::new());
+		});
+		let selected = app.md().selection();
+		assert_eq!((selected.anchor, selected.head), (anchor, focus), "in {text:?}");
+	}
+}
+
+#[test]
 fn the_accessibility_window_follows_the_scroll_and_stays_capped() {
 	let mut text = String::new();
 	for i in 0..400 {

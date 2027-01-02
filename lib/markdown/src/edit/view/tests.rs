@@ -323,10 +323,10 @@ fn end_of_textblock_horizontally() {
 		let doc = built.node().clone();
 		let (ui, view) = shown(&doc);
 		let at = built.tag("a");
-		assert_eq!(view.end_of_textblock(&ui, at, Dir::Left), left);
-		assert_eq!(view.end_of_textblock(&ui, at, Dir::Backward), backward);
-		assert_eq!(view.end_of_textblock(&ui, at, Dir::Right), right);
-		assert_eq!(view.end_of_textblock(&ui, at, Dir::Forward), forward);
+		assert_eq!(view.end_of_textblock(&ui, at, 1, Dir::Left), left);
+		assert_eq!(view.end_of_textblock(&ui, at, 1, Dir::Backward), backward);
+		assert_eq!(view.end_of_textblock(&ui, at, 1, Dir::Right), right);
+		assert_eq!(view.end_of_textblock(&ui, at, 1, Dir::Forward), forward);
 	}
 }
 
@@ -334,19 +334,19 @@ fn end_of_textblock_horizontally() {
 fn end_of_textblock_vertically_follows_visual_lines() {
 	let one = doc_![p!["abc<a>"]];
 	let (ui, view) = shown(one.node());
-	assert!(view.end_of_textblock(&ui, one.tag("a"), Dir::Up));
-	assert!(view.end_of_textblock(&ui, one.tag("a"), Dir::Down));
+	assert!(view.end_of_textblock(&ui, one.tag("a"), 1, Dir::Up));
+	assert!(view.end_of_textblock(&ui, one.tag("a"), 1, Dir::Down));
 
 	let long = "foo ".repeat(99);
 	let end = doc_![p![format!("{long}<a>foo").as_str()]];
 	let (ui, view) = shown(end.node());
-	assert!(!view.end_of_textblock(&ui, end.tag("a"), Dir::Up));
-	assert!(view.end_of_textblock(&ui, end.tag("a"), Dir::Down));
+	assert!(!view.end_of_textblock(&ui, end.tag("a"), 1, Dir::Up));
+	assert!(view.end_of_textblock(&ui, end.tag("a"), 1, Dir::Down));
 
 	let start = doc_![p![format!("foo <a>{long}").as_str()]];
 	let (ui, view) = shown(start.node());
-	assert!(view.end_of_textblock(&ui, start.tag("a"), Dir::Up));
-	assert!(!view.end_of_textblock(&ui, start.tag("a"), Dir::Down));
+	assert!(view.end_of_textblock(&ui, start.tag("a"), 1, Dir::Up));
+	assert!(!view.end_of_textblock(&ui, start.tag("a"), 1, Dir::Down));
 
 	// `works for virtual motion when in a mark`
 	let filler = "foo ".repeat(49);
@@ -358,8 +358,7 @@ fn end_of_textblock_vertically_follows_visual_lines() {
 		a!("u"; "fo<c>o")
 	]];
 	let (ui, view) = shown(marked.node());
-	let dirs =
-		|at| [view.end_of_textblock(&ui, at, Dir::Up), view.end_of_textblock(&ui, at, Dir::Down)];
+	let dirs = |at| [Dir::Up, Dir::Down].map(|dir| view.end_of_textblock(&ui, at, 1, dir));
 	assert_eq!(dirs(marked.tag("a")), [true, false]);
 	assert_eq!(dirs(marked.tag("b")), [false, false]);
 	assert_eq!(dirs(marked.tag("c")), [false, true]);

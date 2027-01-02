@@ -462,6 +462,14 @@ impl HtmlBlock {
 	pub fn ends_before(self, last: &str, line: &str, indent: usize) -> bool {
 		self == Self::Tag && indent < 4 && last.trim_end().ends_with('>') && !starts_markup(line)
 	}
+
+	/// Whether the block `text` ends with its last line or the blank line
+	/// after it. One left open (`<!-- a`) takes in everything that follows.
+	pub fn is_closed(text: &str) -> bool {
+		let first = text.lines().next().unwrap_or("").trim_start_matches(' ');
+		let last = text.lines().next_back().unwrap_or("");
+		Self::start(first).is_none_or(|kind| kind.ends_at_blank() || kind.ends_at(last))
+	}
 }
 
 /// HTML's void elements: they take no closing tag.

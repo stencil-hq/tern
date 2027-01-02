@@ -5,9 +5,12 @@
 //! document they point into.
 
 use super::transaction::Transaction;
-use crate::edit::{
-	model::{Fragment, Node, NodeType, ResolvedPos, Slice},
-	transform::{Mappable, Step},
+use crate::{
+	edit::{
+		model::{Fragment, Node, NodeType, ResolvedPos, Slice},
+		transform::{Mappable, Step},
+	},
+	tag::HtmlBlock,
 };
 
 /// The editor's selection.
@@ -34,7 +37,7 @@ pub enum Selection {
 		size: usize,
 	},
 	/// A gap cursor: a caret between blocks where no text position is
-	/// (around a leaf block or a table).
+	/// (around a leaf block or a table, before or after code or HTML).
 	Gap {
 		/// The position between the blocks.
 		pos: usize,
@@ -461,10 +464,11 @@ pub fn selection_to_insertion_end(tr: &mut Transaction, start_len: usize, bias: 
 ///
 /// That is between blocks, with something that cannot hold a caret (a
 /// leaf, an atom, an isolating node, or the edge of an isolating parent or
-/// of the document) on both sides, or beside a code block at its parent's
-/// edge (after one ending it, before one starting it: no caret gets past
-/// it otherwise, and arrowing out of it must not write a paragraph into
-/// the file), in a parent whose default content is a textblock.
+/// of the document) on both sides, or beside a code or HTML block at its
+/// parent's edge (after one ending it, but for HTML left open, before one
+/// starting it: no caret gets past it otherwise, and arrowing out of it
+/// must not write a paragraph into the file), in a parent whose default
+/// content is a textblock.
 pub fn gap_cursor_valid(rp: &ResolvedPos) -> bool {
 	let parent = rp.parent();
 	if parent.inline_content() || !(code_at_edge(rp) || (closed_before(rp) && closed_after(rp))) {
@@ -554,13 +558,26 @@ const fn step(pos: usize, dir: i8) -> usize {
 	if dir > 0 { pos + 1 } else { pos - 1 }
 }
 
-/// Whether `rp` is between a code block and its parent's edge: after the
-/// parent's last child, a code block, or before its first.
+/// Whether `rp` is between a code or HTML block and its parent's edge:
+/// after the parent's last child, such a block, or before its first. HTML
+/// left open has nothing after it: text there would read back as its own.
 fn code_at_edge(rp: &ResolvedPos) -> bool {
 	let parent = rp.parent();
-	let (index, count) = (rp.index(rp.depth()), parent.child_count());
-	let code = |i: usize| parent.child(i).kind() == NodeType::CodeBlock;
-	count > 0 && ((index == count && code(count - 1)) || (index == 0 && code(0)))
+	let before = rp.index(rp.depth()) == 0;
+	let edge = if before {
+		parent.first_child()
+	} else {
+		parent
+			.last_child()
+			.filter(|_| rp.index(rp.depth()) == parent.child_count())
+	};
+	edge.is_some_and(|block| match block.kind() {
+		NodeType::CodeBlock => true,
+		NodeType::HtmlBlock => {
+			before || HtmlBlock::is_closed(block.first_child().map_or("", Node::text_str))
+		},
+		_ => false,
+	})
 }
 
 /// Whether a node of this kind needs a gap cursor beside it.

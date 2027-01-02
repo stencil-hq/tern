@@ -10,8 +10,9 @@
 //! all of them are recorded with the same time and caret ([`edit_group`]).
 //! ⌘⏎ (or leaving the field, or input outside the popover:
 //! [`Document::set_layer_light_dismiss`]) keeps them; Esc undoes them,
-//! restoring the original. Either way the atom stays selected and the document
-//! gets its focus back.
+//! restoring the original. Either way the caret goes from the atom to the
+//! text after it, else before it; ⌘⏎ and Esc also give the document its
+//! focus back.
 //!
 //! [`put`] and [`run`] are the placing and editing helpers the link card and
 //! the language menu share.
@@ -19,7 +20,9 @@
 use std::sync::Arc;
 
 use stencil_code::Document;
-use stencil_markdown::edit::{Attrs, Cx, Fragment, MarkSet, Node, NodeType, Selection, source};
+use stencil_markdown::edit::{
+	Attrs, Cx, Fragment, MarkSet, Node, NodeType, Selection, source, view::input::caret_from,
+};
 use stencil_markdown_view::Drawing;
 use stencil_ui::{
 	Document as UiDoc, Event, EventKind, Key, KeyPress, NodeId, Tag,
@@ -439,9 +442,10 @@ fn finish(
 		&& (refocus || (state.selection.is_node() && state.selection.from() == pos))
 	{
 		let end = pos + node.node_size();
-		let caret = Selection::find_from(&state.doc.resolve(end), 1, true)
-			.or_else(|| Selection::find_from(&state.doc.resolve(pos), -1, true))
-			.unwrap_or_else(|| Selection::gap(end));
+		let view = ed.editor.view();
+		let caret = caret_from(view, &state.doc, end, 1, false)
+			.or_else(|| caret_from(view, &state.doc, pos, -1, false))
+			.map_or_else(|| Selection::gap(end), Selection::cursor_at);
 		run(ed, ui, doc, out, move |cx: &mut Cx<'_>| {
 			cx.apply(|tr| {
 				tr.set_selection(caret);

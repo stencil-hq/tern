@@ -220,6 +220,7 @@ impl MarkdownEditor {
 			if let Some(r) = &current {
 				let sel = TreeSelection::between(tr.doc(), r.start, r.end, None);
 				tr.set_selection(sel);
+				tr.meta.host = true;
 			}
 			let hooks = hooks(ui, self.root);
 			self.editor.dispatch(ui, tr, &mut self.kit.views(&hooks));
@@ -262,6 +263,7 @@ impl MarkdownEditor {
 		let mut tr = state.tr();
 		tr.set_selection(TreeSelection::between(&state.doc, a, h, None));
 		tr.scroll_into_view();
+		tr.meta.host = true;
 		let hooks = hooks(ui, self.root);
 		self.editor.dispatch(ui, tr, &mut self.kit.views(&hooks));
 		self.settle(ui);

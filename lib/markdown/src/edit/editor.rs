@@ -56,7 +56,7 @@ use crate::{
 		model::{Attrs, Fragment, Mark, MarkAttrs, MarkSet, MarkType, Node, NodeType, Slice},
 		rules::{self, MathInput, RuleRun},
 		source::{self, Source, TextEdit},
-		state::{EditorState, Selection, Transaction, UiEvent, gap_cursor_valid},
+		state::{EditorState, Selection, Transaction, UiEvent},
 		transform::{Mappable, Mapping, MarkRemoval, Step},
 		view::{
 			Caret, DocView, NodeViews,
@@ -184,7 +184,8 @@ struct Motion {
 	/// The goal column (viewport x) of consecutive vertical moves.
 	goal:  Option<f32>,
 	/// The caret's side at a soft wrap: −1 draws it at the end of the line
-	/// above (after a move to a line's end), 1 at the start of the next.
+	/// above (after End, or ↑ or ↓ to a line's end), 1 at the start of the
+	/// next.
 	assoc: i8,
 }
 
@@ -468,7 +469,7 @@ impl Editor {
 	/// The commands' view of the layout, for running commands outside
 	/// [`Self::run`].
 	pub fn layout<'a>(&'a self, ui: &'a Document) -> ViewLayout<'a> {
-		ViewLayout::new(&self.view, ui)
+		ViewLayout::new(&self.view, ui, self.motion.assoc)
 	}
 
 	/// Whether the text may change.
@@ -526,7 +527,7 @@ impl Editor {
 			return None;
 		}
 		self.view.flush(ui);
-		let tr = commands::run(&self.state, cmd, Some(&ViewLayout::new(&self.view, ui)))?;
+		let tr = commands::run(&self.state, cmd, Some(&self.layout(ui)))?;
 		Some(self.dispatch(ui, tr, views))
 	}
 
@@ -671,6 +672,12 @@ impl Editor {
 		self.state = state;
 		self.motion = Motion::default();
 		self.view.update(ui, &self.state.doc, views);
+		if let Some(unit) = selection.and_then(|(anchor, head)| self.unit_at(anchor, head)) {
+			self.state.selection = unit;
+		}
+		if !same_source(old, &self.state, &mapping_of(&trs)) {
+			self.show_caret(true);
+		}
 		self.sync_caret(ui, false);
 		if self.state.selection != old.selection || !self.state.doc.ptr_eq(&old.doc) {
 			self.events.push(EditorEvent::SelectionChanged);
@@ -752,15 +759,22 @@ impl Editor {
 		self.view.flush(ui);
 		let tr = self
 			.keymap
-			.handle(&self.state, press, Some(&ViewLayout::new(&self.view, ui)));
+			.handle(&self.state, press, Some(&self.layout(ui)));
 		let Some(tr) = tr else {
 			return false;
 		};
 		let kind = match press.key {
 			Key::Backspace | Key::Delete => EditKind::Delete,
+			// The Mac keymap's ⌃H, ⌃D and ⌥D.
+			Key::Char('h' | 'd') if self.mac && !press.mods.primary => EditKind::Delete,
 			Key::Enter if plain => EditKind::Insert,
 			_ => kind_of(&tr),
 		};
+		let deletes = kind == EditKind::Delete;
+		if (deletes || press.key == Key::Enter) && self.take_out_units(ui, views) {
+			// Enter then breaks the line there.
+			return deletes || self.key_down(ui, press, views);
+		}
 		self.apply(ui, tr, kind, Motion::default(), views);
 		true
 	}
@@ -855,9 +869,12 @@ impl Editor {
 			2 => input::word_selection(&doc, at.pos).or_else(|| input::clicked_leaf(&doc, at.inside)),
 			n if n >= 3 => input::textblock_selection(&doc, at.inside),
 			_ if mods.shift => {
-				Some(Selection::between(&doc, self.state.selection.anchor(), at.pos, None))
+				let from = self.state.selection;
+				let dir = if at.pos < from.from() { -1 } else { 1 };
+				Some(Selection::between(&doc, input::anchor(from, dir), at.pos, None))
 			},
-			_ => input::clicked_leaf(&doc, at.inside).or_else(|| Some(caret_near(&doc, at.pos))),
+			_ => input::clicked_leaf(&doc, at.inside)
+				.or_else(|| Some(input::caret_near(&doc, at.pos, 1))),
 		};
 		let Some(sel) = sel else {
 			return true;
@@ -889,7 +906,9 @@ impl Editor {
 			(2, Selection::Text { anchor, head }) => {
 				Some(Drag { anchor, word: Some((anchor.min(head), anchor.max(head))) })
 			},
-			(1, Selection::Text { anchor, .. }) => Some(Drag { anchor, word: None }),
+			(1, Selection::Text { anchor, .. } | Selection::Gap { pos: anchor }) => {
+				Some(Drag { anchor, word: None })
+			},
 			_ => None,
 		};
 		self.select(ui, sel, Motion::default(), true, views);
@@ -944,7 +963,10 @@ impl Editor {
 				Selection::between(&doc, a1, w.from().min(a0), None)
 			},
 			(Some((a0, a1)), Some(w)) => Selection::between(&doc, a0, w.to().max(a1), None),
-			_ => Selection::between(&doc, drag.anchor, at.pos, None),
+			_ => Some(Selection::between(&doc, drag.anchor, at.pos, None))
+				.filter(|sel| sel.is_text() && !sel.empty())
+				// From beside a block, until there is text on the way.
+				.unwrap_or_else(|| input::caret_near(&doc, drag.anchor, 1)),
 		};
 		self.select(ui, sel, Motion::default(), true, views);
 		true
@@ -983,10 +1005,16 @@ impl Editor {
 		self.view.coords_at_pos(ui, head, self.motion.assoc)
 	}
 
+	/// The selection as it shows, and what an edit replaces: with all or none
+	/// of the blocks drawn as one unit it ends in ([`input::whole_units`]).
+	fn range(&self) -> Selection {
+		input::whole_units(&self.view, &self.state.doc, self.state.selection)
+	}
+
 	/// Appends the rects (viewport px) of a visible range selection (text,
 	/// or everything) to `out`.
 	pub fn selection_rects(&self, ui: &Document, out: &mut Vec<Rect>) {
-		let sel = self.state.selection;
+		let sel = self.range();
 		if sel.visible() && !sel.empty() {
 			self.view.selection_rects(ui, sel.from(), sel.to(), out);
 		}
@@ -1050,11 +1078,33 @@ impl Editor {
 	/// The selection as `(anchor, head)` offsets in [`Self::text`].
 	pub fn selection_offsets(&self) -> (usize, usize) {
 		let sel = self.state.selection;
+		if let Selection::Gap { pos } = sel
+			&& let Some(block) = self.state.doc.resolve(pos).node_before()
+			&& block.is_textblock()
+		{
+			// After a block that ends a list item the nearest caret is in the
+			// next item: its own end is the place to read back.
+			let end = self.offset_of(pos - 1);
+			return (end, end);
+		}
 		(self.offset_of(sel.anchor()), self.offset_of(sel.head()))
 	}
 
+	/// The block drawn as one unit, selected, whose [`Self::selection_offsets`]
+	/// are `(anchor, head)`: read as a range, they start in its source.
+	fn unit_at(&self, anchor: usize, head: usize) -> Option<Selection> {
+		if anchor == head {
+			return None;
+		}
+		let r = self.state.doc.resolve(self.pos_of(anchor));
+		input::unit_holding(&self.view, &r)
+			.filter(|unit| [unit.from(), unit.to()].map(|pos| self.offset_of(pos)) == [anchor, head])
+	}
+
 	/// Selects from text offset `anchor` to `head` (the nearest caret
-	/// positions), scrolling the head into view.
+	/// positions), scrolling the head into view. A caret in the source of a
+	/// block drawn as one unit stays there, for the host to read back, but at
+	/// its start or end: the gap cursor beside the block has the same offset.
 	pub fn select_offsets(
 		&mut self,
 		ui: &mut Document,
@@ -1062,9 +1112,16 @@ impl Editor {
 		head: usize,
 		views: &mut dyn NodeViews,
 	) {
-		let doc = self.state.doc.clone();
-		let (a, h) = (self.pos_of(anchor), self.pos_of(head));
-		self.select(ui, Selection::between(&doc, a, h, None), Motion::default(), false, views);
+		let sel = self.unit_at(anchor, head).unwrap_or_else(|| {
+			let (a, h) = (self.pos_of(anchor), self.pos_of(head));
+			Selection::between(&self.state.doc, a, h, None)
+		});
+		let beside = input::beside_unit(&self.view, &self.state.doc, sel);
+		let mut tr = self.state.tr();
+		tr.set_selection(if beside.is_gap() { beside } else { sel })
+			.scroll_into_view();
+		tr.meta.host = true;
+		self.apply(ui, tr, EditKind::Other, Motion::default(), views);
 	}
 
 	/// The selection head's rect (viewport px) after the last scroll into
@@ -1079,14 +1136,14 @@ impl Editor {
 	/// under their drawn markers, a table's cells as tab-separated rows
 	/// ([`source::write_slice_plain`]); `None` for an empty selection.
 	pub fn copy_text(&self) -> Option<String> {
-		let sel = self.state.selection;
+		let sel = self.range();
 		(!sel.empty()).then(|| source::write_slice_plain(&sel.content(&self.state.doc)))
 	}
 
 	/// The selection's Markdown, as Copy as Markdown copies it
 	/// ([`source::write_slice`]); `None` for an empty selection.
 	pub fn copy_markdown(&self) -> Option<String> {
-		let sel = self.state.selection;
+		let sel = self.range();
 		(!sel.empty())
 			.then(|| source::write_slice(&sel.content(&self.state.doc), self.source.style()))
 	}
@@ -1106,10 +1163,18 @@ impl Editor {
 	) -> Output {
 		let before = self.selection_offsets();
 		let old = self.state.clone();
+		let tr = if kind == EditKind::Delete {
+			input::spare_unit(&self.view, &old, tr)
+		} else {
+			tr
+		};
 		let (state, trs) = self.state.apply_transaction(tr);
 		let changed = trs.iter().any(|t| t.doc_changed());
+		// A caret stays where the host put it, and in source being typed.
+		let mut stays = trs.iter().any(|t| t.meta.host);
 		let edits = if changed {
 			let mapping = mapping_of(&trs);
+			stays |= same_block(&old, &state, &mapping);
 			self.map_held(&mapping);
 			let (base_doc, write_mapping) =
 				if let Some(clean) = self.open_math.as_mut().and_then(|m| m.clean.take()) {
@@ -1143,6 +1208,9 @@ impl Editor {
 		if changed {
 			self.view.update(ui, &self.state.doc, views);
 		}
+		if !stays {
+			self.show_caret(changed);
+		}
 		self.sync_caret(ui, scroll);
 		let out = Output { edits, kind, break_group, before, after: self.selection_offsets() };
 		if !out.edits.is_empty() {
@@ -1154,6 +1222,18 @@ impl Editor {
 		self.update_slash(&trs, false);
 		self.settle_open_math(ui, views);
 		out
+	}
+
+	/// Moves a caret lost in the source of a block drawn as one unit, where
+	/// it does not show, beside that block: after an edit, to where the next
+	/// key adds to the document ([`input::beside_unit_to_type`]).
+	fn show_caret(&mut self, edited: bool) {
+		let beside = if edited {
+			input::beside_unit_to_type
+		} else {
+			input::beside_unit
+		};
+		self.state.selection = beside(&self.view, &self.state.doc, self.state.selection);
 	}
 
 	/// Applies an input rule's run: the typed text (typing), then the
@@ -1185,6 +1265,49 @@ impl Editor {
 		}
 	}
 
+	/// A transaction that takes the range `sel` out and leaves the caret where
+	/// text typed over it goes, with the marks it gets: for whole blocks in
+	/// their place, not in the text beside them.
+	fn taking_out(&self, sel: Selection) -> Transaction {
+		let mut tr = self.state.tr();
+		tr.set_selection(sel).insert_text("-", None);
+		let from = tr.mapping().map(sel.from(), -1);
+		let at = Selection::near(&tr.doc().resolve(from), 1).head();
+		let typed = tr.doc().resolve(at).node_after();
+		let marks = typed.map_or_else(MarkSet::none, |text| text.marks().clone());
+		if let Err(e) = tr.delete(at, at + 1) {
+			tracing::warn!("no place for typed text at {at}: {e}");
+		}
+		tr.set_selection(Selection::cursor_at(at))
+			.ensure_marks(marks)
+			.scroll_into_view();
+		tr
+	}
+
+	/// A transaction for what replaces the selection. A range with an end in
+	/// the source of a block drawn as one unit is out as it shows
+	/// ([`Self::range`]): replaced as it is, it would leave the rest of the
+	/// source, or put the text there.
+	fn replacing(&self) -> Transaction {
+		let sel = self.range();
+		if sel == self.state.selection {
+			self.state.tr()
+		} else {
+			self.taking_out(sel)
+		}
+	}
+
+	/// Takes out a range with an end in the source of a block drawn as one unit
+	/// ([`Self::replacing`]), for a key that edits it; whether there was one.
+	fn take_out_units(&mut self, ui: &mut Document, views: &mut dyn NodeViews) -> bool {
+		let tr = self.replacing();
+		let units = tr.doc_changed();
+		if units {
+			self.apply(ui, tr, EditKind::Delete, Motion::default(), views);
+		}
+		units
+	}
+
 	/// Sets the selection (with the motion memory to keep), scrolling its
 	/// head into view.
 	fn select(
@@ -1195,6 +1318,7 @@ impl Editor {
 		pointer: bool,
 		views: &mut dyn NodeViews,
 	) {
+		let sel = input::beside_unit(&self.view, &self.state.doc, sel);
 		if sel == self.state.selection {
 			self.motion = motion;
 			self.sync_caret(ui, true);
@@ -1228,7 +1352,7 @@ impl Editor {
 			self.apply_run(ui, run, views);
 			return;
 		}
-		let mut tr = self.state.tr();
+		let mut tr = self.replacing();
 		tr.insert_text(text, None);
 		tr.scroll_into_view();
 		self.apply(ui, tr, EditKind::Insert, Motion::default(), views);
@@ -1275,8 +1399,7 @@ impl Editor {
 			self.composition += 1;
 			self.fill_gap(ui, views);
 			if !self.state.selection.empty() {
-				let mut tr = self.state.tr();
-				tr.delete_selection();
+				let mut tr = self.taking_out(self.range());
 				tr.meta.composition = Some(self.composition);
 				self.apply(ui, tr, EditKind::Delete, Motion::default(), views);
 			}
@@ -1304,9 +1427,8 @@ impl Editor {
 	/// Pasted text: Markdown parsed into a slice (inside code, plain text).
 	fn paste(&mut self, ui: &mut Document, text: &str, views: &mut dyn NodeViews) {
 		self.fill_gap(ui, views);
-		let mut tr = self.state.tr();
-		let sel = self.state.selection;
-		if sel.rfrom(&self.state.doc).parent().kind().is_code() {
+		let mut tr = self.replacing();
+		if tr.selection().rfrom(tr.doc()).parent().kind().is_code() {
 			tr.insert_text(&text.replace("\r\n", "\n"), None);
 		} else {
 			let parsed = source::parse(text);
@@ -1329,7 +1451,7 @@ impl Editor {
 	/// Copy (and Cut): the selection's text ([`Self::copy_text`]) goes to
 	/// the clipboard, with its Markdown and that Markdown's HTML.
 	fn copy(&mut self, ui: &mut Document, cut: bool, views: &mut dyn NodeViews) -> bool {
-		let sel = self.state.selection;
+		let sel = self.range();
 		if sel.empty() {
 			return false;
 		}
@@ -1338,7 +1460,7 @@ impl Editor {
 		let html = crate::html::render(&markdown);
 		ui.copy_markdown(source::write_slice_plain(&slice), html, markdown);
 		if cut && self.editable {
-			let mut tr = self.state.tr();
+			let mut tr = self.replacing();
 			tr.delete_selection();
 			tr.scroll_into_view();
 			tr.meta.ui_event = Some(UiEvent::Cut);
@@ -1369,7 +1491,7 @@ impl Editor {
 			},
 			_ => {},
 		}
-		let edits = matches!(
+		let deletes = matches!(
 			cmd,
 			C::DeleteBackward
 				| C::DeleteForward
@@ -1377,15 +1499,17 @@ impl Editor {
 				| C::DeleteWordForward
 				| C::DeleteToLineStart
 				| C::DeleteToLineEnd
-				| C::InsertNewline
-				| C::InsertTab
 		);
-		if edits && !self.editable {
+		if (deletes || matches!(cmd, C::InsertNewline | C::InsertTab)) && !self.editable {
 			return true;
 		}
 		if matches!(cmd, C::DeleteBackward | C::DeleteForward) && self.delete_picked_blocks(ui, views)
 		{
 			return true;
+		}
+		if (deletes || cmd == C::InsertNewline) && self.take_out_units(ui, views) {
+			// Enter then breaks the line there.
+			return deletes || self.command(ui, cmd, views);
 		}
 		if cmd == C::InsertNewline
 			&& let Some(run) = rules::handle_enter(&self.state, self.math_input)
@@ -1397,18 +1521,12 @@ impl Editor {
 			&& let Some(name) = keymap::edit_command_key(cmd, self.mac)
 		{
 			self.view.flush(ui);
-			let tr =
-				self
-					.keymap
-					.handle_name(&self.state, name, Some(&ViewLayout::new(&self.view, ui)));
+			let tr = self
+				.keymap
+				.handle_name(&self.state, name, Some(&self.layout(ui)));
 			if let Some(tr) = tr {
 				let kind = match cmd {
-					C::DeleteBackward
-					| C::DeleteForward
-					| C::DeleteWordBackward
-					| C::DeleteWordForward
-					| C::DeleteToLineStart
-					| C::DeleteToLineEnd => EditKind::Delete,
+					_ if deletes => EditKind::Delete,
 					C::InsertNewline => EditKind::Insert,
 					_ => kind_of(&tr),
 				};
@@ -1484,7 +1602,7 @@ impl Editor {
 	fn pick_block_at(&mut self, ui: &mut Document, pos: usize, views: &mut dyn NodeViews) -> bool {
 		let doc = self.state.doc.clone();
 		let mut tr = self.state.tr();
-		tr.set_selection(caret_near(&doc, pos));
+		tr.set_selection(input::caret_near(&doc, pos, 1));
 		if !blocks::select_block(&mut Cx { tr: &mut tr, dry: false, layout: None }) {
 			return false;
 		}
@@ -1626,7 +1744,7 @@ impl Editor {
 			{
 				return;
 			}
-			self.select(ui, v.selection, Motion { goal: v.goal, assoc: 1 }, false, views);
+			self.select(ui, v.selection, Motion { goal: v.goal, assoc: v.assoc }, false, views);
 		}
 	}
 
@@ -1762,6 +1880,7 @@ impl Editor {
 			self.map_held(&clean.backward);
 			self.state = EditorState::with_selection(clean.doc, mapped);
 			self.view.update(ui, &self.state.doc, views);
+			self.show_caret(true);
 			self.sync_caret(ui, false);
 			self.events.push(EditorEvent::SelectionChanged);
 			return;
@@ -1844,7 +1963,8 @@ impl Editor {
 			Selection::at_end(&doc)
 		};
 		let next = if extend {
-			Selection::between(&doc, self.state.selection.anchor(), target.head(), None)
+			let anchor = input::anchor(self.state.selection, dir);
+			Selection::between(&doc, anchor, target.head(), None)
 		} else {
 			target
 		};
@@ -1854,17 +1974,28 @@ impl Editor {
 	/// Page up / down.
 	fn move_page(&mut self, ui: &mut Document, dir: i8, extend: bool, views: &mut dyn NodeViews) {
 		let doc = self.state.doc.clone();
-		let sel = self.state.selection;
 		let s = input::scroller(ui, self.view.root());
 		let m = self.motion;
-		let Some((pos, goal)) =
-			input::page(&self.view, ui, &doc, s, (sel.head(), m.assoc), (dir, m.goal))
+		let sel = (self.state.selection, m.assoc);
+		let Some((next, goal)) = input::page(&self.view, ui, &doc, s, sel, (dir, extend), m.goal)
 		else {
 			return;
 		};
-		let anchor = if extend { sel.anchor() } else { pos };
-		let next = Selection::between(&doc, anchor, pos, Some(dir));
-		self.select(ui, next, Motion { goal, assoc: 1 }, false, views);
+		// Scrolling to what fills the page (a unit, a line with a tall image)
+		// would go to its start, off the page.
+		let fills = next.is_node()
+			|| s.is_some_and(|s| {
+				let caret = self.view.coords_at_pos(ui, next.head(), 1);
+				caret.is_some_and(|r| r.h > ui.client_size(s).h)
+			});
+		let motion = Motion { goal, assoc: 1 };
+		if fills {
+			let mut tr = self.state.tr();
+			tr.set_selection(next);
+			self.apply(ui, tr, EditKind::Other, motion, views);
+		} else {
+			self.select(ui, next, motion, false, views);
+		}
 	}
 
 	/// A deletion no keymap command handled: the browser's own (a
@@ -2004,19 +2135,34 @@ impl Editor {
 	}
 }
 
+/// Whether the head of `new` is in the textblock the head of `old` was in, as
+/// the changes in `mapping` left it: with other text, or turned into another
+/// kind. One whose source is being typed can draw as a figure with any key,
+/// and the next key goes on typing there.
+fn same_block(old: &EditorState, new: &EditorState, mapping: &Mapping) -> bool {
+	let (from, to) = (old.selection.rhead(&old.doc), new.selection.rhead(&new.doc));
+	let start = mapping.map_result(from.start(from.depth()), -1);
+	!start.deleted_across() && start.pos == to.start(to.depth())
+}
+
+/// [`same_block`] for source alone, after an outside change, an undo's too:
+/// that reads the blocks it touches anew, so by its place among them as well.
+fn same_source(old: &EditorState, new: &EditorState, mapping: &Mapping) -> bool {
+	let (from, to) = (old.selection.rhead(&old.doc), new.selection.rhead(&new.doc));
+	from.parent().kind().is_code()
+		&& (same_block(old, new, mapping)
+			|| from.depth() == to.depth()
+				&& from.parent().same_markup(to.parent())
+				&& (0..from.depth()).all(|d| from.index(d) == to.index(d)))
+}
+
 /// Maps `sel` through `mapping` onto `doc`.
 fn map_selection(doc: &Node, sel: Selection, mapping: &Mapping) -> Selection {
 	let max = doc.content().size();
 	match sel {
-		Selection::Node { from, .. } => {
-			let at = mapping.map(from, 1).min(max);
-			Selection::near(&doc.resolve(at), 1)
+		Selection::Node { .. } | Selection::Gap { .. } | Selection::All { .. } => {
+			sel.map(doc, mapping)
 		},
-		Selection::Gap { pos } => {
-			let at = mapping.map(pos, 1).min(max);
-			Selection::near(&doc.resolve(at), 1)
-		},
-		Selection::All { .. } => Selection::all(doc),
 		Selection::Text { anchor, head } => {
 			let a = mapping.map(anchor, 1).min(max);
 			let h = mapping.map(head, 1).min(max);
@@ -2102,19 +2248,6 @@ const fn kind_of(tr: &Transaction) -> EditKind {
 /// Whether no modifier is held.
 const fn plain(m: Modifiers) -> bool {
 	!(m.shift || m.secondary || m.alt || m.primary)
-}
-
-/// The selection a click at `pos` makes: a caret in inline content, a gap
-/// cursor where one may be, else the nearest selection.
-fn caret_near(doc: &Node, pos: usize) -> Selection {
-	let r = doc.resolve(pos);
-	if r.parent().inline_content() {
-		Selection::cursor_at(pos)
-	} else if gap_cursor_valid(&r) {
-		Selection::gap(pos)
-	} else {
-		Selection::near(&r, 1)
-	}
 }
 
 /// Pasted Markdown that is one paragraph, with the spaces and tabs around

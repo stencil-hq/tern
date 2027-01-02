@@ -58,6 +58,9 @@ pub struct Meta {
 	pub composition:            Option<u32>,
 	/// A selection change made with the pointer.
 	pub pointer:                bool,
+	/// A selection the host places (find, Source mode): it stays where it does
+	/// not show (in a figure's source).
+	pub host:                   bool,
 	/// The user action that made it.
 	pub ui_event:               Option<UiEvent>,
 	/// Skip the clear-document rule for this change.
@@ -349,6 +352,7 @@ impl Transaction {
 			&& m.input_rule.is_none()
 			&& m.composition.is_none()
 			&& !m.pointer
+			&& !m.host
 			&& m.ui_event.is_none()
 			&& !m.prevent_clear_document
 			&& !m.appended

@@ -1894,6 +1894,10 @@ fn draw_editing(ui: &mut Document, live: &mut Live, local: &impl Fn(gfx::Rect) -
 	live.editor.selection_rects(ui, &mut rects);
 	let sels: Vec<_> = rects.iter().map(|r| (local(*r), false)).collect();
 	live.sels.set(ui, live.over, "sf-doc-sel", &sels);
+	// Between blocks the caret lies flat (doc.css gives its width).
+	let gap = live.editor.gap_cursor_rect(ui);
+	let gap = gap.map(|g| gfx::Rect::new(g.x, g.y - 0.5, 0.0, 1.0));
+	ui.toggle_class(live.caret, "gap", gap.is_some());
 	if let Some(span) = preedit(ui, live, local) {
 		// Its final width puts the caret at the end of the composition.
 		after_layout(ui, span, live, move |ui, live, _| {
@@ -1908,7 +1912,7 @@ fn draw_editing(ui: &mut Document, live: &mut Live, local: &impl Fn(gfx::Rect) -
 				Rect::from_origin_size((c.origin() - o.origin()) / z, c.size() / z),
 			);
 		});
-	} else if let Some(c) = live.editor.caret_rect(ui) {
+	} else if let Some(c) = live.editor.caret_rect(ui).or(gap) {
 		set_caret(ui, live, c, local(c));
 	} else {
 		ui.toggle_class(live.caret, "on", false);

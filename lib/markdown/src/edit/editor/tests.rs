@@ -14,6 +14,7 @@ use stencil_ui::{
 
 use super::{Editor, EditorEvent, Output, Trigger, TriggerStart, find_trigger};
 use crate::edit::{
+	keymap::Keymap,
 	model::{Attrs, MarkType, NodeType},
 	rules::MathInput,
 	source,
@@ -435,6 +436,123 @@ fn visual_lines_of_a_wrapped_paragraph() {
 }
 
 #[test]
+fn word_motion_ends_a_wrapped_mark_on_its_last_line() {
+	let text = "The guide for new operators tells in full how each of the stations is polled, how \
+	            long it waits after a failure and when it is given up on";
+	for (open, close) in [("[", "](u)"), ("**", "**"), ("`", "`"), ("**[", "](u)**")] {
+		// The mark ends its paragraph, then its line.
+		for after in ["", "\\\nMore"] {
+			let mut t = mount(&format!("{open}{text}{close}{after}\n"));
+			// With text after the mark, the caret is where that starts.
+			let mut want = mount(&format!("{open}{text}{close}.\n"));
+			let top = t.ed.caret_rect(&t.ui).expect("a caret").y;
+			for word in text.split(' ') {
+				assert!(t.cmd(EditCommand::MoveWordRight { extend: false }));
+				assert!(want.cmd(EditCommand::MoveWordRight { extend: false }));
+				let at = t.ed.caret_rect(&t.ui).expect("a caret");
+				let want = want.ed.caret_rect(&want.ui).expect("a caret");
+				// A code span's padding is between its text and what follows.
+				assert!(
+					at.y == want.y && at.h == want.h && (at.x - want.x).abs() < 8.0,
+					"{open}…{close}{after:?} after {word:?}: {at:?}, not {want:?}"
+				);
+			}
+			let end = t.ed.caret_rect(&t.ui).expect("a caret").y;
+			assert!(end > top, "{open}…{close} wraps");
+		}
+	}
+}
+
+#[test]
+fn up_and_down_visit_every_line_once() {
+	let words = "word ".repeat(40);
+	let unspaced = "每分钟轮询一次".repeat(20);
+	let blocks =
+		format!("Start\n\n> {words}\n\n- {words}\n  - {words}\n\n{unspaced}\n\n`{words}`\n\nEnd\n");
+	// A gap cursor is next past its first and last lines.
+	let table = format!("| a |\n| --- |\n| {words}{words} |\n");
+	// The caret's y after each press of `key` from the document's start or
+	// end, going to each line's end first with `end`.
+	let walk = |src: &str, key: Key, end: bool| {
+		let mut t = mount(src);
+		t.cmd(if key == Key::Down {
+			EditCommand::MoveDocStart { extend: false }
+		} else {
+			EditCommand::MoveDocEnd { extend: false }
+		});
+		let mut lines = Vec::new();
+		loop {
+			let y = t.ed.caret_rect(&t.ui).map(|r| r.y);
+			let Some(y) = y.filter(|y| lines.last() != Some(y)) else {
+				return lines;
+			};
+			lines.push(y);
+			if end {
+				assert!(t.cmd(EditCommand::MoveLineEnd { extend: false }));
+				assert_eq!(t.ed.caret_rect(&t.ui).map(|r| r.y), Some(y), "a line's end is on it");
+			}
+			assert!(t.press(key, Modifiers::default()));
+		}
+	};
+	for (src, lines) in [(&blocks, 15), (&table, 4)] {
+		let down = walk(src, Key::Down, false);
+		assert!(down.len() > lines && down.is_sorted(), "{down:?}");
+		assert_eq!(walk(src, Key::Down, true), down, "↓ from each line's end");
+		let mut up = walk(src, Key::Up, false);
+		up.reverse();
+		assert_eq!(up, down, "↑");
+		let mut up = walk(src, Key::Up, true);
+		up.reverse();
+		assert_eq!(up, down, "↑ from each line's end");
+	}
+}
+
+#[test]
+fn up_and_down_leave_a_table_with_wrapped_cells() {
+	let words = "word ".repeat(60);
+	let mut t = mount(&format!("Start\n\n| a | b |\n| --- | --- |\n| c | {words} |\n\nEnd\n"));
+	let end = t.ed.text().len();
+	for (key, from, to) in [(Key::Down, 0, end - 1), (Key::Up, end - 1, 5)] {
+		t.select(from, from);
+		for _ in 0..20 {
+			assert!(t.press(key, Modifiers::default()));
+		}
+		let (at, _) = t.ed.selection_offsets();
+		assert!(at.abs_diff(to) <= 5, "{key:?} from {from} is at {at}");
+	}
+}
+
+#[test]
+fn page_keys_reach_the_ends_of_the_document() {
+	// From a page to two of them, a few px apart.
+	for (paragraphs, breaks) in (22..46).flat_map(|n| [(n, 0), (n, 1)]) {
+		let src = format!("{}{}end\n", "line\n\n".repeat(paragraphs), "line\\\n".repeat(breaks));
+		let mut t = mount(&src);
+		assert!(t.cmd(EditCommand::MoveDocEnd { extend: false }));
+		let end = t.sel();
+		for (key, to) in [
+			(EditCommand::PageUp { extend: false }, Selection::cursor_at(1)),
+			(EditCommand::PageDown { extend: false }, end),
+		] {
+			for _ in 0..4 {
+				assert!(t.cmd(key));
+			}
+			assert_eq!(t.sel(), to, "{key:?}, {paragraphs} paragraphs, {breaks} breaks");
+		}
+	}
+}
+
+#[test]
+fn a_page_key_with_nowhere_to_go_keeps_the_format_to_type_in() {
+	let mut t = mount("a\n\n**b**\n");
+	t.select(6, 6);
+	assert!(t.press(Key::Enter, Modifiers::default()));
+	assert!(t.cmd(EditCommand::PageDown { extend: false }));
+	t.type_text("c");
+	assert_eq!(t.ed.text(), "a\n\n**b**\n\n**c**\n");
+}
+
+#[test]
 fn motion_scrolls_the_caret_into_view() {
 	let src = (0..400).fold(String::new(), |mut s, i| {
 		writeln!(s, "paragraph {i}\n").expect("writing to a string");
@@ -454,6 +572,87 @@ fn motion_scrolls_the_caret_into_view() {
 	assert!(caret.y >= 0.0 && caret.bottom() <= 800.0, "{caret:?} is in the scroller");
 	assert!(t.cmd(EditCommand::MoveDocStart { extend: true }));
 	assert_eq!(t.sel(), Selection::text(up, 1));
+	// ↓ out of code whose last line is the scroller's.
+	let code = "line\n".repeat(60);
+	let mut t = mount(&format!("```\n{code}```\n\nAfter\n"));
+	let end = 3 + code.len();
+	t.select(end, end);
+	assert!(t.press(Key::Down, Modifiers::default()));
+	assert_eq!(t.ed.text()[t.ed.selection_offsets().1..].trim_end(), "After");
+	let caret = t.ed.caret_rect(&t.ui).expect("laid out");
+	assert!(caret.y >= 0.0 && caret.bottom() <= 800.0, "{caret:?} is in the scroller");
+	// And ↑ out of its first line.
+	t.select(4, 4);
+	assert!(t.press(Key::Up, Modifiers::default()));
+	let gap = t.ed.gap_cursor_rect(&t.ui).expect("a gap cursor");
+	assert!(gap.y >= 0.0, "{gap:?} is in the scroller");
+}
+
+#[test]
+fn a_range_from_a_selected_block_collapses_into_text() {
+	// The ends of `a` and `bc`.
+	for (key, at) in [(Key::Left, 2), (Key::Right, 7)] {
+		let mut t = mount("a\n\n---\n\nbc\n");
+		t.select(1, 1);
+		assert!(t.press(Key::Right, Modifiers::default()));
+		assert!(t.sel().is_node(), "{:?}", t.sel());
+		assert!(t.press(Key::Down, shift()));
+		assert!(t.press(key, Modifiers::default()));
+		assert_eq!(t.sel(), Selection::cursor_at(at), "{key:?}");
+	}
+	// Or beside the block, where no text is.
+	let mut t = mount("---\n\nbc\n");
+	assert!(t.cmd(EditCommand::MoveDocStart { extend: false }));
+	assert!(t.sel().is_node(), "{:?}", t.sel());
+	assert!(t.press(Key::Down, shift()));
+	assert!(t.press(Key::Left, Modifiers::default()));
+	t.type_text("x");
+	assert_eq!(t.ed.text(), "x\n\n---\n\nbc\n");
+}
+
+#[test]
+fn composed_text_replaces_a_selection_as_typed_text_does() {
+	let rule = "a\n\n---\n\nb\n";
+	for (text, anchor, head, typed) in [
+		// A selected rule, and all of a list.
+		(rule, 1, 1, "a\n\nか\n\nb\n"),
+		("- a\n- b\n\nc\n", 2, 7, "- か\n\nc\n"),
+		// What is bold or code, and what only touches it.
+		("a **bold** c\n", 4, 8, "a **か** c\n"),
+		("a `code` c\n", 3, 7, "a `か` c\n"),
+		("a **bold** c\n", 0, 2, "か**bold** c\n"),
+		("a **bold** c\n", 10, 12, "a **bold**か\n"),
+		// The end of code, up to text it cannot hold.
+		("```\ncode\n```\n\n**b**\n", 6, 16, "```\ncoか\n```\n\n**b**\n"),
+	] {
+		for compose in [false, true] {
+			let mut t = mount(text);
+			t.select(anchor, head);
+			if text == rule {
+				assert!(t.press(Key::Right, Modifiers::default()));
+				assert!(t.sel().is_node(), "{:?}", t.sel());
+			}
+			if compose {
+				let preedit = BeforeInput::Preedit { text: "か".into(), cursor: None };
+				assert!(t.ed.before_input(&mut t.ui, &preedit, &mut PlainViews));
+			}
+			t.type_text("か");
+			assert_eq!(t.ed.text(), typed, "{anchor}..{head} of {text:?}, composed: {compose}");
+		}
+	}
+}
+
+#[test]
+fn a_macs_control_d_and_h_are_deletions() {
+	let mut t = mount("a\n\nb\n\nc\n");
+	(t.ed.mac, t.ed.keymap) = (true, Keymap::new(true));
+	let ctrl = Modifiers { secondary: true, ..Modifiers::default() };
+	for (at, key, text) in [(1, 'd', "ab\n\nc\n"), (4, 'h', "abc\n")] {
+		t.select(at, at);
+		assert!(t.press(Key::Char(key), ctrl));
+		assert_eq!(t.ed.text(), text);
+		assert_eq!(t.changes()[0].kind, EditKind::Delete, "⌃{key}");
+	}
 }
 
 #[test]
@@ -466,6 +665,54 @@ fn typing_at_a_gap_cursor_makes_a_paragraph() {
 	t.type_text("x");
 	assert_eq!(t.shape(), "doc(horizontal_rule, paragraph(\"x\"))");
 	t.assert_round_trips();
+}
+
+#[test]
+fn typing_past_a_block_that_ends_a_list_item_stays_in_the_item() {
+	let item = "- a\n\n  ```\n  code\n  ```\n";
+	let after = ["", "\n- b\n", "\n- \n\n- b\n", "\nc\n"];
+	let after = after.map(|after| (format!("{item}{after}"), format!("{item}\n  x\n{after}")));
+	// An item that starts with the block has an empty paragraph before it.
+	let first = ("- ```\n  code\n  ```\n".into(), "- \n  ```\n  code\n  ```\n  x\n".into());
+	for (text, typed) in after.into_iter().chain([first]) {
+		let mut t = mount(&text);
+		let end = text.find("code").expect("the code") + 4;
+		t.select(end, end);
+		assert!(t.press(Key::Right, Modifiers::default()));
+		assert!(t.sel().is_gap(), "{:?}", t.sel());
+		t.type_text("x");
+		assert_eq!(t.ed.text(), typed);
+		t.assert_round_trips();
+	}
+}
+
+#[test]
+fn a_caret_reads_back_by_an_empty_line_that_ends_an_item() {
+	let mut t = mount("- ```\n  code\n  ```\n");
+	t.select(12, 12);
+	assert!(t.press(Key::Right, Modifiers::default()));
+	assert!(t.sel().is_gap(), "{:?}", t.sel());
+	assert!(t.press(Key::Enter, Modifiers::default()));
+	assert_eq!(t.ed.text(), "- \n  ```\n  code\n  ```\n\n  \n");
+	// The empty line itself reads back as the end of the one before it.
+	assert_eq!(t.ed.selection_offsets(), (21, 21));
+	// On the item's first line, and in the code.
+	for at in [2, 11, 12, 13, 14, 15] {
+		t.select(at, at);
+		assert_eq!(t.ed.selection_offsets(), (at, at));
+	}
+}
+
+#[test]
+fn an_emptied_list_goes_on_taking_text() {
+	// A `-` under an empty task reads back as a heading's underline.
+	let mut t = mount("- [ ] a\n  - b\n- c\n");
+	for at in [13, 7] {
+		t.select(at, at);
+		assert!(t.press(Key::Backspace, Modifiers::default()));
+	}
+	t.type_text("x");
+	assert_eq!(t.ed.text(), "- [ ] x\n\n  - \n- c\n");
 }
 
 #[test]
@@ -537,6 +784,42 @@ fn a_drag_selects() {
 	assert!(t.ed.pointer_up());
 	assert_eq!(t.sel(), Selection::text(2, 9));
 	assert_eq!(t.ed.copy_text().as_deref(), Some("ne two "));
+}
+
+#[test]
+fn a_drag_from_between_two_rules_starts_at_the_text_past_them() {
+	let mut t = mount("up\n\n---\n\n---\n\ndown\n");
+	t.ui.update(0.0);
+	let rule = t.ed.view().node_dom(5).expect("drawn");
+	let rule = t.ui.rect_now(rule).raw();
+	let text = t.ed.coords_at_pos(&t.ui, 9, 1).expect("laid out");
+	let (none, button) = (Modifiers::default(), PointerButton::Primary);
+	let ui = &mut t.ui;
+	t.ed
+		.pointer_down(ui, rule.x + 9.0, rule.y - 1.0, button, 1, none, &mut PlainViews);
+	let gap = Selection::gap(5);
+	assert_eq!(t.ed.state().selection, gap);
+	// Over the rule is no text yet, and none above it is selected.
+	for y in [rule.y, rule.y + 1.0, rule.bottom() + 1.0] {
+		assert!(t.ed.pointer_move(ui, rule.x + 9.0, y, &mut PlainViews));
+		assert_eq!(t.ed.state().selection, gap, "at {y}, by {rule:?}");
+	}
+	assert!(t.ed.pointer_move(ui, text.x, text.y + 2.0, &mut PlainViews));
+	assert_eq!(t.ed.copy_text().as_deref(), Some("do"));
+	// Nor is a rule, where there is no text at all.
+	let mut t = mount("***\n\n***\n");
+	t.ui.update(0.0);
+	let rule = t.ed.view().node_dom(1).expect("drawn");
+	let rule = t.ui.rect_now(rule).raw();
+	t.ed
+		.pointer_down(&mut t.ui, rule.x + 9.0, rule.y - 1.0, button, 1, none, &mut PlainViews);
+	for y in [rule.y + 1.0, rule.bottom() + 30.0] {
+		assert!(
+			t.ed
+				.pointer_move(&mut t.ui, rule.x + 9.0, y, &mut PlainViews)
+		);
+		assert_eq!(t.sel(), Selection::gap(1), "at {y}, by {rule:?}");
+	}
 }
 
 #[test]
