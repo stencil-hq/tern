@@ -394,7 +394,7 @@ public final class ImeReplayTest {
     /**
      * Samsung Keyboard 5.9 in Korean sends Space and symbols as key events, then
      * re-marks the text before the cursor, up to the syllable before the key, and
-     * composes over it: "안 안" taken up again as "안 녕", "한-" as "한-둘". The
+     * composes over it: "안 " taken up again as "안 녕", "한-" as "한-둘". The
      * key's character belongs to the text it re-marks.
      */
     private static void samsungRemarksAfterKey() {
