@@ -13,6 +13,10 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Changed
+
+- Streaming terminal output and updates in long lists use less CPU
+
 ## 1.1.0
 
 ### Added
