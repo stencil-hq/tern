@@ -452,6 +452,8 @@ impl Device<Gl> for GlDevice {
 	unsafe fn surface(&self, target: SurfaceTarget) -> Result<GlSurface, Error> {
 		#[cfg(target_os = "linux")]
 		let mut commits = None;
+		#[cfg(target_os = "linux")]
+		let mut xcb_owner = None;
 		let window = match target {
 			#[cfg(target_os = "linux")]
 			SurfaceTarget::Wayland { surface, commits: gate, .. } => {
@@ -459,7 +461,8 @@ impl Device<Gl> for GlDevice {
 				Window::Wayland { surface: surface.as_ptr() }
 			},
 			#[cfg(target_os = "linux")]
-			SurfaceTarget::Xcb { connection, window, .. } => {
+			SurfaceTarget::Xcb { connection, window, owner, .. } => {
+				xcb_owner = Some(owner);
 				Window::Xcb { connection: connection.as_ptr(), window: window.get() }
 			},
 			#[cfg(target_os = "android")]
@@ -476,6 +479,8 @@ impl Device<Gl> for GlDevice {
 				config,
 				#[cfg(target_os = "linux")]
 				commits,
+				#[cfg(target_os = "linux")]
+				xcb_owner,
 			)),
 			tx:       self.tx.clone(),
 			platform: self.display.platform,

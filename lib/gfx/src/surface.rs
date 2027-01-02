@@ -261,8 +261,8 @@ impl Surface {
 	///
 	/// # Safety
 	///
-	/// `connection` and `window` must be live and outlive the returned
-	/// surface.
+	/// `connection` must outlive the device. `owner` must keep `window`
+	/// valid until the driver releases its last reference.
 	///
 	/// # Errors
 	/// [`Error::CreateSurface`] or [`Error::NoSurfaceFormat`].
@@ -272,11 +272,12 @@ impl Surface {
 		connection: NonNull<c_void>,
 		screen: i32,
 		window: NonZeroU32,
+		owner: std::sync::Arc<dyn std::any::Any + Send + Sync>,
 	) -> Result<Self, Error> {
-		// SAFETY: the caller guarantees both are live and outlive the surface.
+		// SAFETY: the caller guarantees the connection and window lifetimes.
 		let inner = unsafe {
 			gpu.device
-				.surface(SurfaceTarget::Xcb { connection, screen, window })
+				.surface(SurfaceTarget::Xcb { connection, screen, window, owner })
 		}?;
 		Self::new(inner)
 	}
@@ -432,9 +433,9 @@ impl Surface {
 	/// [`Self::configure`], answering its failure instead of raising it as
 	/// a fault of the device: for a caller that asks whether the device
 	/// presents to the surface while other threads use the device (an
-	/// [`crate::ErrorScope`] would collect their faults too). Behind a frame
-	/// the courier is slow to present, the next frame configures the surface
-	/// and raises its failure instead.
+	/// [`crate::ErrorScope`] would collect their faults too). If a present
+	/// or an X11 Vulkan swapchain replacement is slow, a later frame finishes
+	/// configuring the surface and raises its failure instead.
 	///
 	/// # Errors
 	/// The backend's, when it cannot make the swapchain.
@@ -677,6 +678,9 @@ fn pacing(offered: &[Pacing], vsync: bool) -> Pacing {
 		.find(|pacing| offered.contains(pacing))
 		.unwrap_or(Fifo)
 }
+
+#[cfg(all(test, target_os = "linux"))]
+mod x11_tests;
 
 #[cfg(test)]
 mod tests {

@@ -173,6 +173,8 @@ pub enum GpuSurface {
 		screen:     i32,
 		/// The window.
 		window:     NonZeroU32,
+		/// Keeps the window alive until the driver releases its last reference.
+		owner:      std::sync::Arc<dyn std::any::Any + Send + Sync>,
 	},
 }
 

@@ -20,6 +20,7 @@ use std::{
 	cell::{Cell, RefCell},
 	num::NonZeroU32,
 	rc::Rc,
+	sync::Arc,
 };
 
 use x11rb::{
@@ -38,6 +39,7 @@ use x11rb::{
 		},
 	},
 	wrapper::ConnectionExt as _,
+	xcb_ffi::XCBConnection,
 };
 
 use super::{Conn, raw};
@@ -78,12 +80,26 @@ const fn direction(edge: Edge) -> u32 {
 	}
 }
 
+/// Owns the X window until both the host and the graphics driver let go.
+struct WindowOwner {
+	xcb:    &'static XCBConnection,
+	window: Window,
+}
+
+impl Drop for WindowOwner {
+	fn drop(&mut self) {
+		let _ = self.xcb.destroy_window(self.window);
+		let _ = self.xcb.flush();
+	}
+}
+
 /// A window's top-level X window and its state.
 pub struct Toplevel {
 	/// The connection.
 	pub x:        Rc<Conn>,
 	/// The X window.
 	pub window:   Window,
+	owner:        Arc<WindowOwner>,
 	/// What the chrome asked for at open.
 	chrome:       Chrome,
 	/// The window manager is asked to frame it.
@@ -319,6 +335,7 @@ impl Toplevel {
 		let toplevel = Self {
 			x: Rc::clone(x),
 			window,
+			owner: Arc::new(WindowOwner { xcb, window }),
 			chrome: options.chrome,
 			decorated: Cell::new(decorated),
 			material,
@@ -377,10 +394,11 @@ impl Toplevel {
 			connection: raw(self.x.xcb),
 			screen:     self.x.screen as i32,
 			window:     NonZeroU32::new(self.window).expect("X window ids are never 0"),
+			owner:      self.owner.clone(),
 		}
 	}
 
-	/// Destroys the window (after the app dropped its GPU surface).
+	/// Closes the window; its XID stays valid until the GPU lets go.
 	pub fn destroy(&self) {
 		let xcb = self.x.xcb;
 		if self.awake.replace(false) {
@@ -390,7 +408,7 @@ impl Toplevel {
 			let _ = xcb.sync_destroy_counter(counter);
 		}
 		self.x.ime.forget(&self.x, self.window);
-		let _ = xcb.destroy_window(self.window);
+		let _ = xcb.unmap_window(self.window);
 		let _ = xcb.flush();
 	}
 
