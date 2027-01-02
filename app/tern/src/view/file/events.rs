@@ -297,7 +297,7 @@ pub(super) fn apply(app: &mut Tern, event: FileEvent, now: f64) -> bool {
 					return crate::view::profiler::piece(app, block, ticket, &bytes, size, last);
 				}
 				// A download writes each piece as it comes.
-				#[cfg(desktop)]
+				#[cfg(native)]
 				if let Fetching::Download(job) = fetch.what {
 					if last {
 						app.files.fetches.remove(at);
@@ -785,7 +785,7 @@ pub(super) fn apply(app: &mut Tern, event: FileEvent, now: f64) -> bool {
 					Fetching::Profile(block) => {
 						crate::view::profiler::unread(app, block, ticket, &error);
 					},
-					#[cfg(desktop)]
+					#[cfg(native)]
 					Fetching::Download(job) => crate::view::transfer::unread(app, job, ticket, &error),
 					#[cfg(wasm)]
 					Fetching::WebDownload(read) => read.finish(app, Err(error.to_string())),

@@ -14,8 +14,11 @@
 
 use std::{
 	cell::{Cell, RefCell},
+	future::{Future, pending, poll_fn},
+	pin::pin,
 	rc::Rc,
 	sync::{Arc, Weak},
+	task::Poll,
 	time::Duration,
 };
 
@@ -109,6 +112,10 @@ impl Transport for Socket {
 
 	fn close(&self) {
 		let _ = self.0.close();
+	}
+
+	fn is_open(&self) -> bool {
+		self.0.ready_state() == WebSocket::OPEN
 	}
 
 	fn rtt(&self) -> Option<Duration> {
@@ -422,13 +429,40 @@ pub(crate) fn redial(wake: Wake) -> Receiver<(Client, Welcome)> {
 /// Resolves after `delay` (a page timer).
 #[expect(clippy::future_not_send, reason = "the timer is a JS object of the page's thread")]
 async fn sleep(delay: Duration) {
-	let timer = Promise::new(&mut |resolve, _reject| {
-		if let Some(window) = web_sys::window() {
-			let _ =
-				window.set_timeout_with_callback_and_timeout_and_arguments_0(&resolve, millis(delay));
+	let _ = within(delay, pending::<()>()).await;
+}
+
+/// Waits for `work` without blocking the page, canceling its deadline
+/// when the answer comes or the wait is dropped.
+#[expect(clippy::future_not_send, reason = "the timer is a JS object of the page's thread")]
+pub(super) async fn within<T>(delay: Duration, work: impl Future<Output = T>) -> Option<T> {
+	struct Timer(web_sys::Window, i32);
+	impl Drop for Timer {
+		fn drop(&mut self) {
+			self.0.clear_timeout_with_handle(self.1);
 		}
+	}
+
+	let window = web_sys::window()?;
+	let mut handle = None;
+	let elapsed = Promise::new(&mut |resolve, _reject| {
+		handle = window
+			.set_timeout_with_callback_and_timeout_and_arguments_0(&resolve, millis(delay))
+			.ok();
 	});
-	let _ = JsFuture::from(timer).await;
+	let _timer = Timer(window, handle?);
+	let mut elapsed = pin!(JsFuture::from(elapsed));
+	let mut work = pin!(work);
+	poll_fn(|cx| {
+		if let Poll::Ready(value) = work.as_mut().poll(cx) {
+			Poll::Ready(Some(value))
+		} else if elapsed.as_mut().poll(cx).is_ready() {
+			Poll::Ready(None)
+		} else {
+			Poll::Pending
+		}
+	})
+	.await
 }
 
 /// `delay` in whole milliseconds, as page timers take it.

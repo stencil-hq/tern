@@ -29,8 +29,8 @@ use crate::{
 enum Purpose {
 	/// Choosing files or folders to open.
 	Open,
-	/// Exporting the temporary file at this path (removed afterwards).
-	Export(PathBuf),
+	/// Exporting a file, with its path only if the dialog owns the copy.
+	Export(Option<PathBuf>),
 }
 
 /// Instance variables of [`PickerDelegate`].
@@ -78,12 +78,7 @@ define_class!(
 						.collect();
 					DialogResult::Open { files, blobs: Vec::new() }
 				},
-				Purpose::Export(temp) => {
-					if let Err(e) = std::fs::remove_file(temp) {
-						tracing::debug!(error = %e, "cannot remove the export file");
-					}
-					DialogResult::Written(Ok(true))
-				},
+				Purpose::Export(_) => DialogResult::Written(Ok(true)),
 			};
 			self.answer(result);
 		}
@@ -92,12 +87,7 @@ define_class!(
 		fn was_canceled(&self, _picker: &AnyObject) {
 			let result = match &self.ivars().purpose {
 				Purpose::Open => DialogResult::Open { files: Vec::new(), blobs: Vec::new() },
-				Purpose::Export(temp) => {
-					if let Err(e) = std::fs::remove_file(temp) {
-						tracing::debug!(error = %e, "cannot remove the export file");
-					}
-					DialogResult::Written(Ok(false))
-				},
+				Purpose::Export(_) => DialogResult::Written(Ok(false)),
 			};
 			self.answer(result);
 		}
@@ -122,6 +112,11 @@ impl PickerDelegate {
 
 	/// Delivers `result` and lets the delegate go.
 	fn answer(&self, result: DialogResult) {
+		if let Purpose::Export(Some(temp)) = &self.ivars().purpose
+			&& let Err(error) = std::fs::remove_file(temp)
+		{
+			tracing::debug!(%error, "cannot remove the export file");
+		}
 		let id = self.ivars().id;
 		PICKERS.with_borrow_mut(|pickers| pickers.retain(|p| p.ivars().id != id));
 		if let Some(view) = self.ivars().target.load() {
@@ -173,6 +168,8 @@ pub fn open(
 	let folders = dialog.pick == Pick::Directories;
 	let types = NSArray::from_retained_slice(&[content_type(if folders {
 		"public.folder"
+	} else if dialog.file_backed {
+		"public.data"
 	} else {
 		"public.item"
 	})]);
@@ -226,17 +223,48 @@ pub fn save_file(
 	}
 	let dir = std::env::temp_dir().join(format!("stencil-export-{}", id.0));
 	let path = dir.join(&name);
-	let written = std::fs::create_dir_all(&dir).and_then(|()| std::fs::write(&path, &*contents));
-	let url = written.map_err(|e| e.to_string()).and_then(|()| {
-		NSURL::from_file_path(&path).ok_or_else(|| format!("{}: not a file URL", path.display()))
-	});
-	let url = match url {
-		Ok(url) => url,
-		Err(error) => {
-			tracing::warn!(error = %error, "cannot prepare the export file");
-			view.dispatch(Event::Dialog { id, result: DialogResult::Written(Err(error)) });
-			return id;
-		},
+	if let Err(error) =
+		std::fs::create_dir_all(&dir).and_then(|()| std::fs::write(&path, &*contents))
+	{
+		tracing::warn!(%error, "cannot prepare the export file");
+		view.dispatch(Event::Dialog { id, result: DialogResult::Written(Err(error.to_string())) });
+		return id;
+	}
+	show_export(view, controller, id, &path, Some(path.clone()));
+	id
+}
+
+/// Exports an already staged file without reading it back into memory.
+pub(super) fn export(
+	view: &StencilView,
+	controller: &StencilViewController,
+	path: &std::path::Path,
+) -> DialogId {
+	let id = DialogId::next();
+	// SAFETY: UIKit returns the controller currently presented by this
+	// controller, if any.
+	let presented: Option<Retained<AnyObject>> =
+		unsafe { msg_send![controller, presentedViewController] };
+	if presented.is_some() {
+		let error = String::from("Another picker is already open");
+		view.dispatch(Event::Dialog { id, result: DialogResult::Written(Err(error)) });
+	} else {
+		show_export(view, controller, id, path, None);
+	}
+	id
+}
+
+fn show_export(
+	view: &StencilView,
+	controller: &StencilViewController,
+	id: DialogId,
+	path: &std::path::Path,
+	owned: Option<PathBuf>,
+) {
+	let Some(url) = NSURL::from_file_path(path) else {
+		let error = format!("{}: not a file URL", path.display());
+		view.dispatch(Event::Dialog { id, result: DialogResult::Written(Err(error)) });
+		return;
 	};
 	let mtm = view.mtm();
 	let urls = NSArray::from_retained_slice(&[url]);
@@ -246,9 +274,8 @@ pub fn save_file(
 		msg_send![UIDocumentPickerViewController::alloc(mtm), initForExportingURLs: &*urls, asCopy: true]
 	};
 	tracing::debug!(id = id.0, "export dialog shown");
-	let delegate = PickerDelegate::new(mtm, id, view, Purpose::Export(path));
+	let delegate = PickerDelegate::new(mtm, id, view, Purpose::Export(owned));
 	present(controller, &picker, &delegate);
-	id
 }
 
 /// Shows `message` as an alert.

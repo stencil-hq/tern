@@ -458,6 +458,8 @@ pub use associations::{
 pub use conventions::edits_text;
 #[cfg(any(target_os = "macos", target_os = "linux", windows))]
 pub use custom_cursor::{image as cursor_image, set_cursor_rasterizer};
+#[cfg(target_os = "android")]
+pub use dialog::StagedFiles;
 pub use dialog::{
 	Contents, DialogId, DialogResponse, DialogResult, FileFilter, MessageBox, MessageKind,
 	OpenDialog, Pick, PickSource, SaveDialog,

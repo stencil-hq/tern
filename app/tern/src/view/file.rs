@@ -233,7 +233,7 @@ pub use disk::subtitle as disk_subtitle;
 #[cfg(native)]
 pub(super) use editor_host::mode;
 pub use events::{hold_loads, poll};
-#[cfg(desktop)]
+#[cfg(native)]
 pub(crate) use fetch::fetch_download;
 #[cfg(wasm)]
 pub(super) use fetch::fetch_web_download;
@@ -665,7 +665,7 @@ enum Fetching {
 	Profile(u64),
 	/// A file of download `job`, written where it goes as its pieces come
 	/// ([`fetch_download`]).
-	#[cfg(desktop)]
+	#[cfg(native)]
 	Download(u64),
 	/// A file the browser collects in a Blob for Download.
 	#[cfg(wasm)]
@@ -686,6 +686,9 @@ type IoPoll = Box<dyn FnMut() -> Option<IoDone>>;
 pub(crate) enum ReadOwner {
 	Document(u64),
 	Viewer(u64),
+	/// A file on its way to the system save picker.
+	#[cfg(any(target_os = "ios", target_os = "android"))]
+	Export,
 }
 
 /// Where the platform's reader or player (`stencil_editor::Media::External`:
@@ -749,9 +752,12 @@ impl LocalCopy {
 	fn create(key: u64, file: &FileRef) -> std::io::Result<(std::fs::File, Self)> {
 		let name = file
 			.path
-			.file_name()
-			.map_or_else(|| std::ffi::OsString::from("file"), ToOwned::to_owned);
-		Self::open(key, &name)
+			.to_str()
+			.and_then(crate::pathlink::windows_split)
+			.map(|(_, name)| std::ffi::OsStr::new(name))
+			.or_else(|| file.path.file_name())
+			.unwrap_or_else(|| std::ffi::OsStr::new("file"));
+		Self::open(key, name)
 	}
 
 	/// A copy of `bytes` named `name` (its extension tells the reader the

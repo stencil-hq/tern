@@ -98,7 +98,7 @@ fn local(app: &Tern) -> bool {
 	app.session
 		.files
 		.root()
-		.is_some_and(|r| r.key.host == hosts::LOCAL)
+		.is_some_and(|r| hosts::on_this_machine(r.key.host))
 }
 
 /// Whether ⌘V has something to paste into this root.
@@ -293,27 +293,20 @@ pub fn rows(app: &mut Tern, x: f32, y: f32) {
 	if local {
 		hand.push(reveal_row());
 	}
-	#[cfg(desktop)]
 	if !local && target == Target::Folder {
 		hand.push(row(
 			&stencil_i18n::tr!("files_carly.files_menu.upload_files"),
 			Icon::ArrowUp,
 			"",
-			|app| ops::upload_files(app, true),
+			|app| ops::upload_files(app, ops::Destination::Cursor),
 		));
 	}
 	#[cfg(desktop)]
 	let download = !local;
-	#[cfg(wasm)]
+	#[cfg(not(desktop))]
 	let download = ops::can_download(app);
-	#[cfg(any(desktop, wasm))]
 	if download {
-		hand.push(row(
-			&stencil_i18n::tr!("files_carly.files_menu.download"),
-			Icon::Download,
-			"",
-			ops::download,
-		));
+		hand.push(row(&ops::download_label(), Icon::Download, "", ops::download));
 	}
 	let mut edit = Vec::new();
 	if super::order::manual(app) {
@@ -510,12 +503,11 @@ fn general(app: &Tern, dest: ops::Destination) -> Vec<MenuItem> {
 			reveal_root,
 		));
 	} else if has_root {
-		#[cfg(desktop)]
 		place.push(row(
 			&stencil_i18n::tr!("files_carly.files_menu.upload_files"),
 			Icon::ArrowUp,
 			"",
-			|app| ops::upload_files(app, false),
+			|app| ops::upload_files(app, ops::Destination::Root),
 		));
 	}
 	super::file::groups([make, tree, view, place])
@@ -610,7 +602,7 @@ fn reveal_root(app: &mut Tern) {
 		.session
 		.files
 		.root()
-		.filter(|r| r.key.host == hosts::LOCAL)
+		.filter(|r| hosts::on_this_machine(r.key.host))
 		.map(|r| r.key.path.clone());
 	if let Some(path) = root {
 		app.system.reveal_path(path);

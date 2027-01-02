@@ -10,11 +10,12 @@
 //! (`nativePicked`); the native loop answers the dialog with it as blobs. A
 //! photo of a type programs don't read (HEIC) comes re-encoded as JPEG, the
 //! camera's picture as a JPEG with its pixels upright, and documents as
-//! they are. One request is open at a time: opening another answers the
-//! one still open with nothing.
+//! they are. File-backed document picks and exports instead stream through
+//! files on a worker, without bringing their contents across JNI.
 
 use std::{
 	ffi::c_void,
+	path::{Path, PathBuf},
 	sync::{Arc, OnceLock},
 };
 
@@ -24,16 +25,16 @@ use jni::{
 	errors::ThrowRuntimeExAndDefault,
 	jni_sig, jni_str,
 	objects::{JByteArray, JClass, JObject, JObjectArray, JString, JValue},
-	sys::{jlong, jstring},
+	sys::{jboolean, jlong, jstring},
 };
 use stencil_filetype::clipboard::{PICTURE_HEAD, sniff_picture};
 
 use super::ime::on_ui_thread;
-use crate::{Blob, DialogId, OpenDialog, PickSource};
+use crate::{Blob, DialogId, DialogResult, OpenDialog, PickSource, StagedFiles};
 
 /// Java callbacks only enqueue what was picked; the native loop delivers it.
 struct Bridge {
-	picked: flume::Sender<(DialogId, Vec<Blob>)>,
+	picked: flume::Sender<(DialogId, DialogResult)>,
 	wake:   AndroidAppWaker,
 }
 
@@ -41,7 +42,7 @@ static BRIDGE: OnceLock<Bridge> = OnceLock::new();
 
 /// What the system pickers answered with, by request.
 pub(super) struct Picker {
-	receiver: flume::Receiver<(DialogId, Vec<Blob>)>,
+	receiver: flume::Receiver<(DialogId, DialogResult)>,
 }
 
 impl Picker {
@@ -65,6 +66,16 @@ impl Picker {
 						native_picked as *mut c_void,
 					),
 					NativeMethod::from_raw_parts(
+						jni_str!("nativeStagedOpen"),
+						jni_str!("(JLjava/lang/String;[Ljava/lang/String;Ljava/lang/String;)V"),
+						native_staged_open as *mut c_void,
+					),
+					NativeMethod::from_raw_parts(
+						jni_str!("nativeExported"),
+						jni_str!("(JZLjava/lang/String;)V"),
+						native_exported as *mut c_void,
+					),
+					NativeMethod::from_raw_parts(
 						jni_str!("nativePictureType"),
 						jni_str!("([B)Ljava/lang/String;"),
 						native_picture_type as *mut c_void,
@@ -83,7 +94,7 @@ impl Picker {
 	}
 
 	/// The next request answered, with what was picked (nothing: canceled).
-	pub fn next(&self) -> Option<(DialogId, Vec<Blob>)> {
+	pub fn next(&self) -> Option<(DialogId, DialogResult)> {
 		self.receiver.try_recv().ok()
 	}
 }
@@ -130,30 +141,123 @@ pub(super) fn open(activity: &AndroidApp, id: DialogId, dialog: &OpenDialog) {
 				.flat_map(|filter| filter.extensions.iter().cloned())
 				.collect();
 			let name = stencil_i18n::tr!("dialog.android_document");
+			let file_backed = dialog.file_backed;
 			on_ui_thread(activity, "show the document picker", move |env, activity| {
-				let name = env.new_string(name.as_ref())?;
-				let length = i32::try_from(extensions.len()).unwrap_or(i32::MAX);
-				let types =
-					env.new_object_array(length, jni_str!("java/lang/String"), JObject::null())?;
-				for (index, extension) in extensions.iter().enumerate() {
-					let extension = env.new_string(extension)?;
-					types.set_element(env, index, &extension)?;
+				let opened = (|| -> jni::errors::Result<()> {
+					let name = env.new_string(name.as_ref())?;
+					let length = i32::try_from(extensions.len()).unwrap_or(i32::MAX);
+					let types =
+						env.new_object_array(length, jni_str!("java/lang/String"), JObject::null())?;
+					for (index, extension) in extensions.iter().enumerate() {
+						let extension = env.new_string(extension)?;
+						types.set_element(env, index, &extension)?;
+					}
+					env.call_method(
+						activity,
+						jni_str!("pickDocuments"),
+						jni_sig!("(JZZ[Ljava/lang/String;Ljava/lang/String;)V"),
+						&[
+							JValue::Long(request),
+							JValue::Bool(multiple),
+							JValue::Bool(file_backed),
+							JValue::Object(&types),
+							JValue::Object(&name),
+						],
+					)?;
+					Ok(())
+				})();
+				if let Err(error) = &opened
+					&& file_backed
+				{
+					answer(id, DialogResult::StagedOpen(Err(error.to_string())));
 				}
-				env.call_method(
-					activity,
-					jni_str!("pickDocuments"),
-					jni_sig!("(JZ[Ljava/lang/String;Ljava/lang/String;)V"),
-					&[
-						JValue::Long(request),
-						JValue::Bool(multiple),
-						JValue::Object(&types),
-						JValue::Object(&name),
-					],
-				)?;
-				Ok(())
+				opened
 			});
 		},
 	}
+}
+
+/// Shows the document creator for a source file retained by the caller.
+pub(super) fn export(activity: &AndroidApp, id: DialogId, path: &Path) {
+	let Ok(request) = jlong::try_from(id.0) else {
+		return;
+	};
+	let Some(path) = path.to_str().map(str::to_owned) else {
+		answer(id, DialogResult::Written(Err("The source path is not valid UTF-8".into())));
+		return;
+	};
+	on_ui_thread(activity, "show the document creator", move |env, activity| {
+		let opened = (|| -> jni::errors::Result<()> {
+			let path = env.new_string(path)?;
+			env.call_method(activity, jni_str!("exportFile"), jni_sig!("(JLjava/lang/String;)V"), &[
+				JValue::Long(request),
+				JValue::Object(&path),
+			])?;
+			Ok(())
+		})();
+		if let Err(error) = &opened {
+			answer(id, DialogResult::Written(Err(error.to_string())));
+		}
+		opened
+	});
+}
+
+fn answer(id: DialogId, result: DialogResult) {
+	if let Some(bridge) = BRIDGE.get()
+		&& bridge.picked.send((id, result)).is_ok()
+	{
+		bridge.wake.wake();
+	}
+}
+
+extern "system" fn native_staged_open<'local>(
+	mut env: EnvUnowned<'local>,
+	_class: JClass<'local>,
+	id: jlong,
+	dir: JString<'local>,
+	paths: JObjectArray<'local, JString<'local>>,
+	error: JString<'local>,
+) {
+	env.with_env(|env| -> jni::errors::Result<()> {
+		let result = if !error.is_null() {
+			DialogResult::StagedOpen(Err(error.mutf8_chars(env)?.to_str().into_owned()))
+		} else if dir.is_null() {
+			DialogResult::Open { files: Vec::new(), blobs: Vec::new() }
+		} else {
+			let dir = PathBuf::from(&*dir.mutf8_chars(env)?.to_str());
+			let count = paths.len(env)?;
+			let mut files = Vec::with_capacity(count);
+			for at in 0..count {
+				files.push(env.with_local_frame(4, |env| -> jni::errors::Result<PathBuf> {
+					let path = paths.get_element(env, at)?;
+					Ok(PathBuf::from(&*path.mutf8_chars(env)?.to_str()))
+				})?);
+			}
+			DialogResult::StagedOpen(Ok(StagedFiles::new(dir, files)))
+		};
+		answer(DialogId(u64::try_from(id).unwrap_or_default()), result);
+		Ok(())
+	})
+	.resolve::<ThrowRuntimeExAndDefault>();
+}
+
+extern "system" fn native_exported<'local>(
+	mut env: EnvUnowned<'local>,
+	_class: JClass<'local>,
+	id: jlong,
+	written: jboolean,
+	error: JString<'local>,
+) {
+	env.with_env(|env| -> jni::errors::Result<()> {
+		let result = if error.is_null() {
+			Ok(written)
+		} else {
+			Err(error.mutf8_chars(env)?.to_str().into_owned())
+		};
+		answer(DialogId(u64::try_from(id).unwrap_or_default()), DialogResult::Written(result));
+		Ok(())
+	})
+	.resolve::<ThrowRuntimeExAndDefault>();
 }
 
 /// The picked picture's original encoding when chat can take it as-is.
@@ -187,9 +291,6 @@ extern "system" fn native_picked<'local>(
 	data: JObjectArray<'local, JByteArray<'local>>,
 ) {
 	env.with_env(|env| -> jni::errors::Result<()> {
-		let Some(bridge) = BRIDGE.get() else {
-			return Ok(());
-		};
 		let count = data.len(env)?;
 		let mut blobs = Vec::with_capacity(count);
 		for at in 0..count {
@@ -203,9 +304,7 @@ extern "system" fn native_picked<'local>(
 		}
 		let id = DialogId(u64::try_from(id).unwrap_or_default());
 		tracing::debug!(id = id.0, chosen = blobs.len(), "system picker answered");
-		if bridge.picked.send((id, blobs)).is_ok() {
-			bridge.wake.wake();
-		}
+		answer(id, DialogResult::Open { files: Vec::new(), blobs });
 		Ok(())
 	})
 	.resolve::<ThrowRuntimeExAndDefault>();

@@ -502,6 +502,11 @@ impl Host {
 		dialog::save_file(&self.view, &self.controller, dialog, contents)
 	}
 
+	/// Exports a staged file through the system's document picker.
+	pub fn export_file(&mut self, path: &std::path::Path) -> DialogId {
+		dialog::export(&self.view, &self.controller, path)
+	}
+
 	/// Shows an alert (`UIAlertController`): the message as its title, the
 	/// detail as its message, the buttons in order (the cancel button in the
 	/// cancel style). A checkbox is not shown (its initial state is

@@ -538,6 +538,59 @@ fn a_host_reached_by_endpoint_id_logs_in_through_the_relay_and_hears_a_restart()
 	client.detach();
 }
 
+#[test]
+fn files_transfer_over_an_authenticated_relay_connection() {
+	use tern::{
+		daemon::wire::PUT_CHUNK,
+		files::client::{FileEvent, Files},
+		session::file::FileRef,
+	};
+
+	let (_tmp, dir) = scratch();
+	let identity = dir.join("id_me");
+	authorize(&dir, &[&key(&identity)]);
+	let relayed = serve_relayed(&dir, 0, &[]);
+	let spec: HostSpec = relayed.endpoint_id.parse().unwrap();
+	let (client, welcome) = connect_with(&spec, &options(&dir, &identity)).unwrap();
+	assert_eq!(welcome.identity.acting().from, "relay");
+
+	let path = dir.join("résumé 1.bin");
+	let payload = [b"\0", b"tail".as_slice()].concat();
+	let mut bytes = vec![42; PUT_CHUNK];
+	bytes.extend_from_slice(&payload);
+	let mut progress = Vec::new();
+	let sent = client
+		.upload(&path.display().to_string(), None, &mut bytes.as_slice(), &mut |at| progress.push(at))
+		.unwrap();
+	assert_eq!(progress, [PUT_CHUNK as u64, sent]);
+	assert_eq!(sent, bytes.len() as u64);
+	assert_eq!(std::fs::read(&path).unwrap(), bytes);
+
+	let host = 1;
+	let mut files = Files::new();
+	files.connect(host, &client);
+	let ticket = files.bytes(&FileRef { host, path }, 0..sent);
+	let mut read = Vec::new();
+	let deadline = Instant::now() + WAIT;
+	'read: loop {
+		assert!(Instant::now() < deadline, "file hub never finished the relayed read");
+		for event in files.poll() {
+			if let FileEvent::Bytes { ticket: id, offset, bytes, size, last } = event
+				&& id == ticket
+			{
+				assert_eq!(offset, read.len() as u64);
+				assert_eq!(size, sent);
+				read.extend_from_slice(&bytes);
+				if last {
+					break 'read;
+				}
+			}
+		}
+		thread::sleep(Duration::from_millis(10));
+	}
+	assert_eq!(read, bytes);
+}
+
 /// Whether this machine has an address other than loopback to reach
 /// itself by (a host on a network): what a direct path between two of its
 /// processes needs, as loopback is advertised by neither.

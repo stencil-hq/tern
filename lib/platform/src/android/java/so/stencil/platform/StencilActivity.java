@@ -63,9 +63,13 @@ import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileInputStream;
+import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.OutputStream;
 import java.nio.ByteBuffer;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.text.BreakIterator;
 import java.util.ArrayList;
 import java.util.HashSet;
@@ -217,6 +221,11 @@ public final class StencilActivity extends NativeActivity {
     private static native void nativePicked(
             long id, String[] names, String[] mimes, byte[][] data);
 
+    private static native void nativeStagedOpen(
+            long id, String directory, String[] paths, String error);
+
+    private static native void nativeExported(long id, boolean written, String error);
+
     private static native String nativePictureType(byte[] bytes);
 
     private static native void nativeShared(String target);
@@ -226,6 +235,8 @@ public final class StencilActivity extends NativeActivity {
     private static final int PICK_PHOTOS = 0x5701;
     private static final int TAKE_PHOTO = 0x5702;
     private static final int PICK_DOCUMENTS = 0x5703;
+    private static final int PICK_STAGED_DOCUMENTS = 0x5705;
+    private static final int CREATE_DOCUMENT = 0x5706;
     // The share sheet's request code, and the broadcast its chooser sends with the
     // target picked (share.rs).
     private static final int SHARE = 0x5704;
@@ -250,6 +261,10 @@ public final class StencilActivity extends NativeActivity {
     private int pickAwaits;
     // The localized name for a result with no name from its provider.
     private String pickName;
+    // A transfer dialog awaiting a system result (UI thread only). Unlike the
+    // blob picker, it cannot be replaced while its result is outstanding.
+    private long fileDialog;
+    private String exportPath;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -624,11 +639,11 @@ public final class StencilActivity extends NativeActivity {
      * Called by native code on the UI thread: shows the system's document picker for
      * native request {@code id}, listing the documents of {@code extensions}' types
      * when there are some and each has a MIME type (any document otherwise). The
-     * documents chosen come back through nativePicked as they are once read; a
-     * request still open is answered with none first.
+     * documents chosen come back through nativePicked as blobs or nativeStagedOpen
+     * as app-owned cache files.
      */
-    public void pickDocuments(long id, boolean multiple, String[] extensions, String name) {
-        beginPick(id, PICK_DOCUMENTS, name);
+    public void pickDocuments(
+            long id, boolean multiple, boolean fileBacked, String[] extensions, String name) {
         Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
         intent.addCategory(Intent.CATEGORY_OPENABLE);
         intent.setType("*/*");
@@ -637,7 +652,179 @@ public final class StencilActivity extends NativeActivity {
         if (types != null) {
             intent.putExtra(Intent.EXTRA_MIME_TYPES, types);
         }
-        startPicker(intent, PICK_DOCUMENTS);
+        if (fileBacked) {
+            startFileDialog(id, intent, PICK_STAGED_DOCUMENTS, null);
+        } else {
+            beginPick(id, PICK_DOCUMENTS, name);
+            startPicker(intent, PICK_DOCUMENTS);
+        }
+    }
+
+    /** Opens the system document creator for an app-owned source file. */
+    public void exportFile(long id, String path) {
+        Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT)
+                .addCategory(Intent.CATEGORY_OPENABLE)
+                .setType(FileMedia.forPath(path))
+                .putExtra(Intent.EXTRA_TITLE, new File(path).getName());
+        startFileDialog(id, intent, CREATE_DOCUMENT, path);
+    }
+
+    private void startFileDialog(long id, Intent intent, int request, String path) {
+        if (fileDialog != 0 || pickRequest != 0) {
+            finishFileDialog(id, request, "Another picker is already open");
+            return;
+        }
+        try {
+            startActivityForResult(intent, request);
+            fileDialog = id;
+            exportPath = path;
+        } catch (RuntimeException e) {
+            finishFileDialog(id, request, fileDialogError(e));
+        }
+    }
+
+    /** Answers a canceled or failed transfer dialog without any files. */
+    private static void finishFileDialog(long id, int request, String error) {
+        if (request == CREATE_DOCUMENT) {
+            nativeExported(id, false, error);
+        } else {
+            nativeStagedOpen(id, null, null, error);
+        }
+    }
+
+    private static String fileDialogError(Exception e) {
+        String message = e.getLocalizedMessage();
+        return message == null || message.isEmpty() ? e.getClass().getSimpleName() : message;
+    }
+
+    private void fileDialogResult(int request, int result, Intent data) {
+        if (fileDialog == 0 || (request == CREATE_DOCUMENT) != (exportPath != null)) {
+            return;
+        }
+        final long id = fileDialog;
+        final String path = exportPath;
+        fileDialog = 0;
+        exportPath = null;
+        if (result == RESULT_CANCELED) {
+            finishFileDialog(id, request, null);
+            return;
+        }
+        if (result != RESULT_OK || data == null) {
+            finishFileDialog(id, request, "The document picker returned no result");
+            return;
+        }
+        try {
+            Runnable copy = request == CREATE_DOCUMENT
+                    ? () -> writeExport(id, path, data.getData())
+                    : () -> stageDocuments(id, data);
+            new Thread(copy, "stencil-file-dialog").start();
+        } catch (RuntimeException e) {
+            finishFileDialog(id, request, fileDialogError(e));
+        }
+    }
+
+    /** Stages the entire selection, or removes it and reports the first failure. */
+    private void stageDocuments(long id, Intent data) {
+        File batch = null;
+        try {
+            ClipData clip = data.getClipData();
+            int count = clip == null ? 1 : clip.getItemCount();
+            if (count == 0) {
+                throw new IOException("The document picker returned no files");
+            }
+            ContentResolver resolver = getContentResolver();
+            batch = Files.createTempDirectory(getCacheDir().toPath(), "stencil-picker-").toFile();
+            String[] paths = new String[count];
+            byte[] buffer = new byte[64 * 1024];
+            for (int i = 0; i < count; i++) {
+                Uri uri = documentUri(clip == null ? data.getData() : clip.getItemAt(i).getUri());
+                String name = requiredDocumentName(resolver, uri);
+                // Each item gets its own directory, so duplicate names stay intact.
+                File item = new File(batch, Integer.toString(i));
+                Files.createDirectory(item.toPath());
+                File target = new File(item, name);
+                try (InputStream input = resolver.openInputStream(uri)) {
+                    if (input == null) {
+                        throw new IOException("The provider could not open " + name);
+                    }
+                    try (OutputStream output = new FileOutputStream(target)) {
+                        copyDocument(input, output, buffer);
+                    }
+                }
+                paths[i] = target.getAbsolutePath();
+            }
+            nativeStagedOpen(id, batch.getAbsolutePath(), paths, null);
+            batch = null; // Rust owns the batch, even when the answer is no longer needed.
+        } catch (IOException | RuntimeException e) {
+            nativeStagedOpen(id, null, null, fileDialogError(e));
+        } finally {
+            if (batch != null) {
+                deleteStagedBatch(batch);
+            }
+        }
+    }
+
+    private static Uri documentUri(Uri uri) throws IOException {
+        if (uri == null || !ContentResolver.SCHEME_CONTENT.equals(uri.getScheme())) {
+            throw new IOException("The document picker returned an invalid document URI");
+        }
+        return uri;
+    }
+
+    private static String requiredDocumentName(ContentResolver resolver, Uri uri) throws IOException {
+        try (Cursor cursor = resolver.query(
+                uri, new String[] {OpenableColumns.DISPLAY_NAME}, null, null, null)) {
+            if (cursor != null && cursor.moveToFirst()) {
+                String name = cursor.getString(0);
+                if (name != null && !name.isEmpty() && !name.equals(".") && !name.equals("..")
+                        && name.indexOf('/') < 0 && name.indexOf('\\') < 0 && name.indexOf('\0') < 0
+                        && StandardCharsets.UTF_8.newEncoder().canEncode(name)) {
+                    return name;
+                }
+            }
+        }
+        throw new IOException("The provider did not return a valid document name");
+    }
+
+    private static void deleteStagedBatch(File batch) {
+        File[] items = batch.listFiles();
+        if (items != null) {
+            for (File item : items) {
+                File[] files = item.listFiles();
+                if (files != null) {
+                    for (File file : files) {
+                        file.delete();
+                    }
+                }
+                item.delete();
+            }
+        }
+        if (!batch.delete()) {
+            Log.w(TAG, "could not remove the failed document staging batch");
+        }
+    }
+
+    private void writeExport(long id, String path, Uri uri) {
+        try (InputStream input = new FileInputStream(path)) {
+            try (OutputStream output = getContentResolver().openOutputStream(documentUri(uri), "wt")) {
+                if (output == null) {
+                    throw new IOException("The provider could not open the destination");
+                }
+                copyDocument(input, output, new byte[64 * 1024]);
+            }
+        } catch (IOException | RuntimeException e) {
+            nativeExported(id, false, fileDialogError(e));
+            return;
+        }
+        nativeExported(id, true, null);
+    }
+
+    private static void copyDocument(InputStream input, OutputStream output, byte[] buffer)
+            throws IOException {
+        int count;
+        while ((count = input.read(buffer)) != -1) {
+            output.write(buffer, 0, count);
+        }
     }
 
     /**
@@ -772,6 +959,10 @@ public final class StencilActivity extends NativeActivity {
         super.onActivityResult(request, result, data);
         if (request == SHARE) {
             finishShare();
+            return;
+        }
+        if (request == PICK_STAGED_DOCUMENTS || request == CREATE_DOCUMENT) {
+            fileDialogResult(request, result, data);
             return;
         }
         if (pickRequest == 0 || request != pickAwaits) {
@@ -1768,6 +1959,12 @@ public final class StencilActivity extends NativeActivity {
 
     @Override
     protected void onDestroy() {
+        if (fileDialog != 0) {
+            finishFileDialog(fileDialog, exportPath == null ? PICK_STAGED_DOCUMENTS : CREATE_DOCUMENT,
+                    null);
+            fileDialog = 0;
+            exportPath = null;
+        }
         webViews.destroyAll();
         if (editor != null) {
             editor.cancelConnection();

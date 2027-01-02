@@ -19,7 +19,10 @@ use stencil_ui::Shortcut;
 use tern_icons::Icon;
 use tern_surface::Chat;
 
-use super::{Tern, find, hosts, keymap, menus, palette, picker, prefs, theme_picker, vtabs};
+use super::{
+	Tern, files::ops::Destination, find, hosts, keymap, menus, palette, picker, prefs, theme_picker,
+	vtabs,
+};
 use crate::{
 	layout::{Axis, Corner, Dir, Share},
 	session::{Pane, Scroll},
@@ -67,6 +70,16 @@ pub(super) fn copy_working_directory(app: &mut Tern, id: u64) {
 		&path,
 	);
 	app.ui.copy(path);
+}
+
+/// On desktop, the palette follows the cursor; other clients use the shown
+/// folder.
+const fn uploads_destination() -> Destination {
+	if cfg!(desktop) {
+		Destination::Cursor
+	} else {
+		Destination::Root
+	}
 }
 
 /// An app command.
@@ -2147,14 +2160,8 @@ impl Command {
 			Self::ReportPerformance => super::report::performance_available(app),
 			#[cfg(wasm)]
 			Self::ReportPerformance | Self::ReportIssue => false,
-			#[cfg(desktop)]
-			Self::FilesUpload => super::files::ops::upload_dir(app, true).is_some(),
-			#[cfg(not(desktop))]
-			Self::FilesUpload => false,
-			#[cfg(any(desktop, wasm))]
+			Self::FilesUpload => super::files::ops::upload_dir(app, uploads_destination()).is_some(),
 			Self::FilesDownload => super::files::ops::can_download(app),
-			#[cfg(not(any(desktop, wasm)))]
-			Self::FilesDownload => false,
 			_ => true,
 		}
 	}
@@ -2922,13 +2929,11 @@ impl Command {
 			},
 			Self::FilesUpload => {
 				palette::close(app);
-				#[cfg(desktop)]
-				super::files::ops::upload_files(app, true);
+				super::files::ops::upload_files(app, uploads_destination());
 				return;
 			},
 			Self::FilesDownload => {
 				palette::close(app);
-				#[cfg(any(desktop, wasm))]
 				super::files::ops::download(app);
 				return;
 			},

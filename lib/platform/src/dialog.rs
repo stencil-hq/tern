@@ -94,6 +94,8 @@ pub struct OpenDialog {
 	pub show_hidden: bool,
 	/// Where it picks from.
 	pub source:      PickSource,
+	/// Keep documents file-backed on platforms that otherwise return bytes.
+	pub file_backed: bool,
 }
 
 /// A save-file dialog.
@@ -166,6 +168,12 @@ pub enum DialogResult {
 		/// Chosen files' contents (the web).
 		blobs: Vec<Blob>,
 	},
+	/// Browser-owned files from a file-backed picker, not yet read.
+	#[cfg(target_arch = "wasm32")]
+	BrowserFiles(Vec<web_sys::File>),
+	/// Android documents copied from their providers into a private directory.
+	#[cfg(target_os = "android")]
+	StagedOpen(Result<StagedFiles, String>),
 	/// A [`SaveDialog`] closed: the chosen path, `None` when canceled (always
 	/// `None` on the web, which cannot name paths: use
 	/// [`Host::save_file`](crate::Host::save_file)).
@@ -182,6 +190,43 @@ pub enum DialogResult {
 	},
 	/// The host could not show the [`MessageBox`]; no button was chosen.
 	Unshown,
+}
+
+/// Owns Android's staged documents until the last consumer finishes reading
+/// them.
+#[cfg(target_os = "android")]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StagedFiles(Arc<Stage>);
+
+#[cfg(target_os = "android")]
+#[derive(Debug, PartialEq, Eq)]
+struct Stage {
+	dir:   PathBuf,
+	files: Vec<PathBuf>,
+}
+
+#[cfg(target_os = "android")]
+impl StagedFiles {
+	pub(crate) fn new(dir: PathBuf, files: Vec<PathBuf>) -> Self {
+		Self(Arc::new(Stage { dir, files }))
+	}
+
+	/// The staged files, under their original names.
+	pub fn paths(&self) -> &[PathBuf] {
+		&self.0.files
+	}
+}
+
+#[cfg(target_os = "android")]
+impl Drop for Stage {
+	fn drop(&mut self) {
+		let dir = std::mem::take(&mut self.dir);
+		let _ = stencil_thread::blocking::run(stencil_thread::Qos::Utility, move || {
+			if let Err(error) = std::fs::remove_dir_all(&dir) {
+				tracing::debug!(%error, "cannot remove staged documents");
+			}
+		});
+	}
 }
 
 /// A programmatic response to a native dialog, delivered by its normal

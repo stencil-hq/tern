@@ -13,6 +13,10 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Added
+
+- **Files transfers**: upload files from the web client, and upload or save regular files on iOS and Android
+
 ## 1.1.0
 
 ### Added

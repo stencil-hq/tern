@@ -97,15 +97,17 @@ pub struct Dialogs {
 /// An open file chooser.
 struct Picker {
 	/// Its request.
-	id:        DialogId,
+	id:          DialogId,
+	/// Whether the caller takes browser-owned files instead of bytes.
+	file_backed: bool,
 	/// The hidden file input.
-	input:     HtmlInputElement,
+	input:       HtmlInputElement,
 	/// Its `change` and `cancel` listeners and the window's `focus`.
-	listeners: Vec<Listener>,
+	listeners:   Vec<Listener>,
 	/// The pending cancel timeout.
-	timer:     Option<i32>,
+	timer:       Option<i32>,
 	/// The cancel timeout's callback.
-	on_timer:  Closure<dyn FnMut()>,
+	on_timer:    Closure<dyn FnMut()>,
 }
 
 /// An open message box.
@@ -132,9 +134,10 @@ struct Alert {
 
 impl Host {
 	/// Shows the browser's file chooser (a hidden `<input type=file>`
-	/// clicked now) for `dialog`'s files; the chosen files' contents arrive
-	/// in [`DialogResult::Open`]'s `blobs` once read (pages see no paths, so
-	/// `files` is empty). Filters combine into one `accept` list of
+	/// clicked now) for `dialog`'s files. They arrive as browser-owned
+	/// [`DialogResult::BrowserFiles`] when `file_backed`, otherwise as
+	/// [`DialogResult::Open`]'s `blobs` once read (pages see no paths).
+	/// Filters combine into one `accept` list of
 	/// extensions (none with a `*`); title, message, button, directory and
 	/// hidden files do not apply.
 	///
@@ -205,9 +208,13 @@ fn answer(shared: &Shared, id: DialogId, result: DialogResult) {
 	shared.dispatch(Event::Dialog { id, result });
 }
 
-/// An empty [`DialogResult::Open`] (canceled).
-const fn nothing_opened() -> DialogResult {
-	DialogResult::Open { files: Vec::new(), blobs: Vec::new() }
+/// An empty file selection (canceled).
+const fn nothing_opened(file_backed: bool) -> DialogResult {
+	if file_backed {
+		DialogResult::BrowserFiles(Vec::new())
+	} else {
+		DialogResult::Open { files: Vec::new(), blobs: Vec::new() }
+	}
 }
 
 /// Whether the page may open a chooser now: `navigator.userActivation`'s
@@ -232,7 +239,7 @@ fn open(shared: &Shared, dialog: &OpenDialog) -> DialogId {
 		.map(JsCast::unchecked_into::<HtmlInputElement>);
 	let (Some(body), Some(input)) = (body, input) else {
 		tracing::debug!(directories = dialog.pick == Pick::Directories, "no file chooser opened");
-		answer(shared, id, nothing_opened());
+		answer(shared, id, nothing_opened(dialog.file_backed));
 		return id;
 	};
 	input.set_type("file");
@@ -279,6 +286,7 @@ fn open(shared: &Shared, dialog: &OpenDialog) -> DialogId {
 	});
 	shared.dialogs.picker.replace(Some(Picker {
 		id,
+		file_backed: dialog.file_backed,
 		input: input.clone(),
 		listeners,
 		timer: None,
@@ -318,18 +326,28 @@ impl Picker {
 fn cancel_picker(shared: &Shared) {
 	let picker = shared.dialogs.picker.take();
 	if let Some(picker) = picker {
-		let id = picker.id;
+		let (id, file_backed) = (picker.id, picker.file_backed);
 		picker.remove(shared);
-		answer(shared, id, nothing_opened());
+		answer(shared, id, nothing_opened(file_backed));
 	}
 }
 
-/// Files were chosen: reads them, then answers with their contents.
+/// Files were chosen: returns them, or reads their contents for byte callers.
 fn picked(shared: &Shared, _event: &web_sys::Event) {
 	let Some(picker) = shared.dialogs.picker.take() else {
 		return;
 	};
 	let id = picker.id;
+	if picker.file_backed {
+		let files = picker.input.files().map_or_default(|files| {
+			(0..files.length())
+				.filter_map(|index| files.get(index))
+				.collect()
+		});
+		picker.remove(shared);
+		answer(shared, id, DialogResult::BrowserFiles(files));
+		return;
+	}
 	// Reads start now, while the input holds the files.
 	let reads: Vec<(File, Promise)> = picker.input.files().map_or_default(|files| {
 		(0..files.length())
@@ -342,7 +360,7 @@ fn picked(shared: &Shared, _event: &web_sys::Event) {
 	});
 	picker.remove(shared);
 	if reads.is_empty() {
-		answer(shared, id, nothing_opened());
+		answer(shared, id, nothing_opened(false));
 		return;
 	}
 	let weak = shared.weak();

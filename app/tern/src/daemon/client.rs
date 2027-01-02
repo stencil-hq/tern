@@ -2422,6 +2422,52 @@ impl Client {
 		}
 	}
 
+	/// Writes one browser upload chunk, awaiting acknowledgement before
+	/// the caller reads the next chunk.
+	#[cfg(wasm)]
+	#[expect(clippy::future_not_send, reason = "the timeout belongs to the page")]
+	pub(crate) async fn put_web(
+		&self,
+		path: &str,
+		offset: u64,
+		bytes: Bytes,
+		done: bool,
+	) -> io::Result<()> {
+		self.require_web_link()?;
+		let (tx, rx) = flume::bounded(1);
+		let id = self.shared.subsystems().answers.insert(tx);
+		self.shared.send(&Request::Put {
+			id,
+			path: path.to_owned(),
+			offset,
+			bytes,
+			done,
+			mode: None,
+		});
+		let answer = super::websocket::within(PUT_WAIT, rx.recv_async()).await;
+		self.shared.subsystems().answers.remove(id);
+		match answer {
+			Some(Ok(Reply::Put { .. })) => Ok(()),
+			Some(Ok(Reply::Error { error, .. })) => Err(io::Error::other(error)),
+			Some(Ok(_)) => Err(unexpected()),
+			Some(Err(_)) => Err(web_link_lost()),
+			None => Err(io::Error::new(
+				io::ErrorKind::TimedOut,
+				stencil_i18n::tr!("daemon.client.session_did_answer_2").into_owned(),
+			)),
+		}
+	}
+
+	/// Rejects work bound to a browser connection that no longer exists.
+	#[cfg(wasm)]
+	fn require_web_link(&self) -> io::Result<()> {
+		if self.shared.transport.is_open() {
+			Ok(())
+		} else {
+			Err(web_link_lost())
+		}
+	}
+
 	/// Copies `source` to `path` on the daemon's host in [`wire::PUT_CHUNK`]
 	/// pieces ([`Client::put`]; `mode`: the file's permission bits, `None`
 	/// the user's alone), telling `progress` the bytes sent so far after
@@ -3597,6 +3643,14 @@ pub fn wait_timed_out(pane: u64, until: Until, after: Duration) -> io::Error {
 	io::Error::new(
 		io::ErrorKind::TimedOut,
 		format!("timed out after {after:?} waiting for block {pane} to {what}"),
+	)
+}
+
+#[cfg(wasm)]
+fn web_link_lost() -> io::Error {
+	io::Error::new(
+		io::ErrorKind::ConnectionAborted,
+		stencil_i18n::tr!("daemon.client.session_went_away").into_owned(),
 	)
 }
 

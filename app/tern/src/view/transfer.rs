@@ -40,7 +40,11 @@ use flume::{Receiver, Sender};
 use stencil_i18n::tr;
 use stencil_kit::ToastLevel;
 
-use super::{Tern, upload};
+use super::{
+	Tern,
+	transfer_names::{free_names, remote_path, upload_names, validate_leaf},
+	upload,
+};
 use crate::{
 	daemon::{
 		client::Client,
@@ -210,7 +214,7 @@ fn add(
 	reply: Option<Replier>,
 	fetch: Option<Fetch>,
 ) -> u64 {
-	let t = &mut app.desktop.transfers;
+	let t = &mut app.transfers;
 	t.last += 1;
 	t.jobs.insert(t.last, Job { label, host, reply, fetch });
 	t.last
@@ -231,8 +235,8 @@ fn what(names: &[String]) -> String {
 	}
 }
 
-/// Asks this machine's user for files and folders to upload into folder
-/// `dir` (absolute) on host `host`; a cancel tells `reply` so.
+/// Asks for files (and on desktop, folders) to upload into `dir` on `host`.
+/// A canceled picker tells `reply` when a command is waiting.
 pub fn pick_upload(app: &mut Tern, host: HostId, dir: String, reply: Option<Replier>) {
 	let to = upload::host_name(app, host);
 	let dialog = stencil_window::system::OpenDialog {
@@ -243,14 +247,27 @@ pub fn pick_upload(app: &mut Tern, host: HostId, dir: String, reply: Option<Repl
 			to = AsRef::<str>::as_ref(&to),
 		)),
 		button: Some(tr!("stage.transfer.upload").into_owned()),
-		pick: stencil_window::system::Pick::Both,
+		pick: if cfg!(desktop) {
+			stencil_window::system::Pick::Both
+		} else {
+			stencil_window::system::Pick::Files
+		},
 		multiple: true,
+		file_backed: !cfg!(desktop),
 		..stencil_window::system::OpenDialog::default()
 	};
 	app.system
 		.open_dialog_then(dialog, move |app: &mut Tern, result| match result {
 			stencil_window::system::DialogResult::Open { files, .. } if !files.is_empty() => {
-				upload(app, host, files, dir, reply);
+				upload_sources(app, host, Sources::Paths(files), dir, reply);
+			},
+			#[cfg(target_os = "android")]
+			stencil_window::system::DialogResult::StagedOpen(Ok(files)) => {
+				upload_sources(app, host, Sources::Staged(files), dir, reply);
+			},
+			#[cfg(target_os = "android")]
+			stencil_window::system::DialogResult::StagedOpen(Err(error)) => {
+				refuse_upload(app, host, &error, reply);
 			},
 			_ => refuse(reply, &tr!("stage.transfer.no_files_were_picked")),
 		});
@@ -266,7 +283,40 @@ pub fn upload(
 	into: String,
 	reply: Option<Replier>,
 ) {
-	if files.is_empty() {
+	upload_sources(app, host, Sources::Paths(files), into, reply);
+}
+
+enum Sources {
+	Paths(Vec<PathBuf>),
+	#[cfg(target_os = "android")]
+	Staged(stencil_platform::StagedFiles),
+}
+
+impl Sources {
+	fn paths(&self) -> &[PathBuf] {
+		match self {
+			Self::Paths(paths) => paths,
+			#[cfg(target_os = "android")]
+			Self::Staged(files) => files.paths(),
+		}
+	}
+}
+
+fn refuse_upload(app: &mut Tern, host: HostId, why: &str, reply: Option<Replier>) {
+	let name = upload::host_name(app, host);
+	let what = tr!("stage.transfer.couldn_t_upload_files_to", name = name.as_str());
+	stencil_kit::toast_level(&mut app.ui, ToastLevel::Error, &what, why);
+	refuse(reply, why);
+}
+
+fn upload_sources(
+	app: &mut Tern,
+	host: HostId,
+	files: Sources,
+	into: String,
+	reply: Option<Replier>,
+) {
+	if files.paths().is_empty() {
 		refuse(reply, &tr!("stage.transfer.no_files_to_upload"));
 		return;
 	}
@@ -274,14 +324,11 @@ pub fn upload(
 	let client = match upload::client(app, host, "upload") {
 		Ok(client) => client,
 		Err(why) => {
-			let what =
-				tr!("stage.transfer.couldn_t_upload_files_to", name = AsRef::<str>::as_ref(&name),);
-			stencil_kit::toast_level(&mut app.ui, ToastLevel::Error, &what, &why);
-			refuse(reply, &why);
+			refuse_upload(app, host, &why, reply);
 			return;
 		},
 	};
-	let names: Vec<String> = files.iter().map(|p| upload::name_of(p)).collect();
+	let names: Vec<String> = files.paths().iter().map(|p| upload::name_of(p)).collect();
 	let label = tr!(
 		"stage.transfer.to",
 		what_names = stencil_i18n::Arg::display(&(what(&names))),
@@ -294,7 +341,7 @@ pub fn upload(
 		"",
 	);
 	let job = add(app, label, name, reply, None);
-	let tx = app.desktop.transfers.tx.clone();
+	let tx = app.transfers.tx.clone();
 	let wake = app.service_wake(super::services::Capability::Upload);
 	let spawned =
 		stencil_thread::Builder::new("tern-transfer", stencil_thread::Qos::User).spawn(move || {
@@ -303,7 +350,7 @@ pub fn upload(
 				wake.wake();
 			};
 			let mut last = Instant::now();
-			let sent = send(&client, &files, &into, &mut |sent, total| {
+			let sent = send(&client, files.paths(), &into, &mut |sent, total| {
 				// Progress at most every 100 ms, and the last.
 				if sent == total || last.elapsed() >= Duration::from_millis(100) {
 					last = Instant::now();
@@ -361,7 +408,7 @@ pub fn download(app: &mut Tern, host: HostId, files: Vec<Remote>, reply: Option<
 		open: false,
 	};
 	let job = add(app, label, name, reply, Some(fetch));
-	let tx = app.desktop.transfers.tx.clone();
+	let tx = app.transfers.tx.clone();
 	let wake = app.service_wake(super::services::Capability::Upload);
 	let spawned =
 		stencil_thread::Builder::new("tern-transfer", stencil_thread::Qos::User).spawn(move || {
@@ -394,7 +441,7 @@ pub fn open_copy(app: &mut Tern, file: &FileRef) {
 			.as_ref()
 			.is_some_and(|f| f.open && to.as_ref().is_some_and(|to| f.tops.contains(to)))
 	};
-	if app.desktop.transfers.jobs.values().any(busy) {
+	if app.transfers.jobs.values().any(busy) {
 		// Under way: it opens once here.
 		return;
 	}
@@ -433,7 +480,6 @@ pub fn open_copy(app: &mut Tern, file: &FileRef) {
 					return;
 				}
 				if let Some(fetch) = app
-					.desktop
 					.transfers
 					.jobs
 					.get_mut(&job)
@@ -495,10 +541,10 @@ fn mirror(root: &Path, address: &str, path: &str) -> PathBuf {
 /// Shows what the workers report and goes on with the downloads they
 /// listed.
 pub fn poll(app: &mut Tern) {
-	while let Ok(news) = app.desktop.transfers.rx.try_recv() {
+	while let Ok(news) = app.transfers.rx.try_recv() {
 		match news {
 			News::Sent { job, sent, total } => {
-				let Some(j) = app.desktop.transfers.jobs.get(&job) else {
+				let Some(j) = app.transfers.jobs.get(&job) else {
 					continue;
 				};
 				let text = tr!("stage.transfer.uploading_2", j_label = j.label.as_str());
@@ -511,7 +557,7 @@ pub fn poll(app: &mut Tern) {
 				stencil_kit::toast_level(&mut app.ui, ToastLevel::Info, &text, &sub);
 			},
 			News::Uploaded { job, paths } => {
-				let Some(mut j) = app.desktop.transfers.jobs.remove(&job) else {
+				let Some(mut j) = app.transfers.jobs.remove(&job) else {
 					continue;
 				};
 				let into = paths
@@ -543,7 +589,6 @@ fn planned(app: &mut Tern, job: u64, tops: &[Top]) {
 	}
 	let steps = plan(&downloads, tops, |p| p.symlink_metadata().is_ok());
 	let Some(fetch) = app
-		.desktop
 		.transfers
 		.jobs
 		.get_mut(&job)
@@ -578,7 +623,6 @@ fn planned(app: &mut Tern, job: u64, tops: &[Top]) {
 /// Starts download `job`'s next file, or finishes it.
 fn next(app: &mut Tern, job: u64) {
 	let Some(fetch) = app
-		.desktop
 		.transfers
 		.jobs
 		.get_mut(&job)
@@ -607,7 +651,6 @@ fn next(app: &mut Tern, job: u64) {
 	let source = FileRef { host, path: PathBuf::from(&from) };
 	let ticket = super::file::fetch_download(app, job, &source);
 	if let Some(fetch) = app
-		.desktop
 		.transfers
 		.jobs
 		.get_mut(&job)
@@ -621,7 +664,7 @@ fn next(app: &mut Tern, job: u64) {
 /// of its `size`, `last` or not. Whether the window should render.
 pub fn piece(app: &mut Tern, job: u64, ticket: u64, bytes: &[u8], size: u64, last: bool) -> bool {
 	let now = app.ui.now;
-	let Some(j) = app.desktop.transfers.jobs.get_mut(&job) else {
+	let Some(j) = app.transfers.jobs.get_mut(&job) else {
 		return false;
 	};
 	let Some(fetch) = j.fetch.as_mut() else {
@@ -672,7 +715,6 @@ pub fn piece(app: &mut Tern, job: u64, ticket: u64, bytes: &[u8], size: u64, las
 /// Download `job`'s file (the hub's ticket `ticket`) could not be read.
 pub fn unread(app: &mut Tern, job: u64, ticket: u64, error: &Error) {
 	let current = app
-		.desktop
 		.transfers
 		.jobs
 		.get(&job)
@@ -687,7 +729,7 @@ pub fn unread(app: &mut Tern, job: u64, ticket: u64, error: &Error) {
 
 /// Download `job` has every file: says so, offering to show them.
 fn finished(app: &mut Tern, job: u64) {
-	let Some(mut j) = app.desktop.transfers.jobs.remove(&job) else {
+	let Some(mut j) = app.transfers.jobs.remove(&job) else {
 		return;
 	};
 	let (tops, open) = j.fetch.take().map_or_default(|f| (f.tops, f.open));
@@ -740,7 +782,7 @@ fn finished(app: &mut Tern, job: u64) {
 /// Job `job` failed on `failure`: an error toast says so, its command
 /// hears why, and a download's half-written file goes.
 fn failed(app: &mut Tern, job: u64, failure: Failure) {
-	let Some(mut j) = app.desktop.transfers.jobs.remove(&job) else {
+	let Some(mut j) = app.transfers.jobs.remove(&job) else {
 		return;
 	};
 	let Failure { name, error } = failure;
@@ -789,7 +831,10 @@ fn send(
 		.iter()
 		.map(|p| (upload::name_of(p), p.is_dir()))
 		.collect();
-	let names = free_names(&tops, |n| there.iter().any(|e| e.rel.eq_ignore_ascii_case(n)));
+	for (name, _) in &tops {
+		validate_leaf(name, &root).map_err(|error| Failure::new(name, error))?;
+	}
+	let names = upload_names(&tops, |n| there.iter().any(|e| e.rel.eq_ignore_ascii_case(n)));
 	let mut local = Vec::new();
 	for (path, name) in files.iter().zip(&names) {
 		walk(path, name, 0, &mut local).map_err(|(at, e)| Failure::new(&upload::name_of(&at), e))?;
@@ -802,7 +847,7 @@ fn send(
 	for item in local {
 		let name = upload::name_of(&item.path);
 		let mut file = fs::File::open(&item.path).map_err(|e| Failure::new(&name, e))?;
-		let target = upload::remote_path(&root, &item.rel);
+		let target = remote_path(&root, &item.rel);
 		client
 			.upload(&target.to_string_lossy(), item.mode, &mut file, &mut |sent| {
 				progress(done + sent, total);
@@ -813,7 +858,7 @@ fn send(
 	}
 	Ok(names
 		.iter()
-		.map(|n| upload::remote_path(&root, n).to_string_lossy().into_owned())
+		.map(|n| remote_path(&root, n).to_string_lossy().into_owned())
 		.collect())
 }
 
@@ -899,7 +944,7 @@ fn list(client: &Client, files: &[Remote]) -> Result<Vec<Top>, Failure> {
 				} else {
 					format!("{rel}/{}", entry.rel)
 				};
-				let at = upload::remote_path(&root, &entry.rel)
+				let at = remote_path(&root, &entry.rel)
 					.to_string_lossy()
 					.into_owned();
 				if entry.dir {
@@ -980,30 +1025,6 @@ fn sanitized(name: &str) -> String {
 	} else {
 		String::from("download")
 	}
-}
-
-/// A name for each of `wanted` (a name, a folder or not) that `taken` says
-/// is free and no name before it took: the name itself, else
-/// `stem (1).ext`, `stem (2).ext`, … (a folder's dots are its name's).
-fn free_names(wanted: &[(String, bool)], taken: impl Fn(&str) -> bool) -> Vec<String> {
-	let mut names: Vec<String> = Vec::with_capacity(wanted.len());
-	for (name, dir) in wanted {
-		let busy = |n: &str| taken(n) || names.iter().any(|p| p.eq_ignore_ascii_case(n));
-		let free = if busy(name) {
-			let (stem, ext) = match name.rsplit_once('.') {
-				Some((stem, ext)) if !dir && !stem.is_empty() => (stem, format!(".{ext}")),
-				_ => (name.as_str(), String::new()),
-			};
-			(1..u32::MAX)
-				.map(|n| format!("{stem} ({n}){ext}"))
-				.find(|n| !busy(n))
-				.unwrap_or_else(|| name.clone())
-		} else {
-			name.clone()
-		};
-		names.push(free);
-	}
-	names
 }
 
 /// The last part of host path `path` (`/` or `\` separated).

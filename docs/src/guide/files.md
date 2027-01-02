@@ -75,6 +75,11 @@ The Files pane also has Changes and Refs tabs for the repository; see
 On a remote host, **Files: Upload files to remote folder…** and **Files:
 Download to this machine** move files between the host and your computer.
 
+On iOS and Android, tap **+** in Files and choose **Upload Files…** to copy
+files into the folder shown. Hold a file and choose **Download to this
+device…** to save it with the system's file picker, one file at a time.
+Folders cannot be transferred on a phone or tablet.
+
 ## Files blocks
 
 **New files block** opens a folder in its own block. Choose **Grid**, **List**,
@@ -83,9 +88,11 @@ block view**. In `settings.json`, set `files.default_block_view` to `"grid"`,
 `"list"`, `"columns"`, or `"gallery"`. Grid is the default when the setting is
 omitted. Existing and restored blocks keep their views; the Files pane stays
 a tree.
-In the web client, select one or more files and choose **Download** from
+In the web client, choose **Upload Files…** from a folder's menu or the Files
+pane's **More** menu to copy files from your device into that folder. To save
+files to your device, select one or more and choose **Download** from
 the file menu or **Files: Download to this machine** from the palette.
-Folders cannot be downloaded. Your browser may ask you to allow multiple
+Folders cannot be transferred. Your browser may ask you to allow multiple
 downloads.
 
 ## File blocks
