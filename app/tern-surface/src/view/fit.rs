@@ -192,36 +192,66 @@ pub(super) fn reveal(cx: &mut Cx<'_>) -> bool {
 	unfolded
 }
 
-/// Brings the node the focus moved to into view, after the fits so heights
-/// are current, as a `reveal` to `nearest` would: a field the program
-/// focuses below the fold of a form or a sheet scrolls into it. Only inside
-/// a scroll view of `dock` or `layer`, so the composer and what sits beside
-/// it never move, and the pane stays put; a node in `main` is the host's to
-/// scroll.
+/// Brings the focused node into view, after the fits so heights are current,
+/// as a `reveal` to `nearest` would, and with it the line its caret is on:
+/// when the focus moves to it (a field the program focuses below the fold of
+/// a form or a sheet), and when layout pushes it out of sight (the keyboard
+/// shortens its sheet, its text grows). One the user scrolled out of sight
+/// stays there, and nothing moves under a press. Only inside a scroll view
+/// of `dock` or `layer`, so the composer and what sits beside it never move,
+/// and the pane stays put; a node in `main` is the host's to scroll.
 pub(super) fn reveal_focus(cx: &mut Cx<'_>) {
-	if !std::mem::take(&mut cx.st.editing.focus_moved) {
-		return;
-	}
-	let focused = cx
-		.st
-		.editing
-		.focus
-		.as_ref()
-		.and_then(|id| cx.st.nodes.get(id));
-	let Some(el) = focused.map(|m| m.el) else {
+	let moved = std::mem::take(&mut cx.st.editing.focus_moved);
+	let focus = cx.st.editing.focus.as_ref();
+	let Some(m) = focus.and_then(|id| cx.st.nodes.get(id)) else {
+		cx.st.editing.place = None;
 		return;
 	};
+	// A collapsed sheet keeps its scroll offset for when it opens again.
+	if !moved && (cx.ui.input().pressed().is_some() || !cx.ui.node(m.el).layout().has_box) {
+		return;
+	}
 	let regions = cx.st.regions;
-	let mut scrolls = false;
-	let region = cx.ui.inclusive_ancestors(el).skip(1).find(|&at| {
+	let mut sheet = None;
+	let region = cx.ui.inclusive_ancestors(m.el).skip(1).find(|&at| {
 		if regions.contains(&at) {
 			return true;
 		}
-		scrolls |= cx.ui.user_scrollable(at)[1];
+		if sheet.is_none() && cx.ui.user_scrollable(at)[1] {
+			sheet = Some(at);
+		}
 		false
 	});
-	if scrolls && region.is_some_and(|region| region != regions[0]) {
-		cx.ui.scroll_into_view(el, ScrollBlock::Nearest);
+	let Some(sheet) = sheet.filter(|_| region.is_some_and(|region| region != regions[0])) else {
+		cx.st.editing.place = None;
+		return;
+	};
+	let place = FocusPlace {
+		sheet,
+		room: cx.ui.client_size(sheet).h,
+		top: cx.ui.offset_in(m.el, sheet).y,
+		height: cx.ui.box_size(m.el).h,
+		caret: kinds::editor::caret_top(m),
+	};
+	let scrolled = cx.ui.node(sheet).scroll.y;
+	let pushed = match cx.st.editing.place.replace(place) {
+		Some(was) if was.sheet == sheet => was != place && was.shows_at(scrolled),
+		// Nothing scrolled, so all of it showed.
+		_ => true,
+	};
+	if !moved && !pushed {
+		return;
+	}
+	cx.ui.scroll_into_view(m.el, ScrollBlock::Nearest);
+	// A field taller than its sheet shows the part being typed in.
+	if let Some([top, bottom]) = kinds::editor::caret_line(cx.ui, m) {
+		let view = cx.ui.rect_now(sheet).raw();
+		let off = (bottom - view.bottom()).max(0.0) + (top - view.y).min(0.0);
+		if off.abs() > 0.5 {
+			let at = cx.ui.node(sheet).scroll;
+			cx.ui
+				.scroll_to(sheet, at.x, at.y + off, ScrollBehavior::Instant);
+		}
 	}
 }
 

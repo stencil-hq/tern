@@ -13,6 +13,12 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Fixed
+
+#### iOS & Android
+
+- The answer you type into a question could slide out of sight when the keyboard opened
+
 ## 1.1.0
 
 ### Added

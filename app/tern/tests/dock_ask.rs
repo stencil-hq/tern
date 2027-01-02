@@ -20,7 +20,9 @@
 //!
 //! omp's ask over the composer (`omp-ask.jsonl`) collapses to a line that
 //! gives its room to the transcript, and on a phone a finger on its grabber
-//! moves the sheet alone, not the transcript behind it.
+//! moves the sheet alone, not the transcript behind it. Over a phone's
+//! keyboard the field typed in stays above its buttons, where it used to
+//! slide behind them.
 //!
 //! An extension's yes/no question with 80 lines under its title
 //! (`omp-panel-confirm-long.jsonl`) used to put its answers below the
@@ -339,6 +341,33 @@ fn a_form_ask_keeps_what_the_user_is_on_in_sight() {
 	for r in rects(&mut session, &format!("{ANSWERS} .sf-kv-v")) {
 		let answer = r.w;
 		assert!(answer >= room / 2.0, "an answer is {answer} px wide in a review {room} px wide");
+	}
+}
+
+#[test]
+fn the_keyboard_leaves_a_questions_focused_field_over_its_buttons() {
+	const DIALOG: &str = "[data-role='omp.dock.dialog']";
+	let mut session = boot("dock-ask-keyboard");
+	for line in ["size 390 844 2", "phone", "ready", &play("omp-ask.jsonl", 110), "wait 800"] {
+		run(&mut session, line);
+	}
+	for style in ["Reader", "Spine", "Console"] {
+		run(&mut session, "size 390 844 2");
+		run(&mut session, &format!("palette \"Chat style: {style}\""));
+		for line in ["key Enter", "wait 800", "size 390 450 2", "wait 1000"] {
+			run(&mut session, line);
+		}
+		let body = spans(&mut session, "[data-role='omp.ask.card.body']")[0];
+		let field = spans(&mut session, &format!("{DIALOG} .sf-editor"))[0];
+		let submit = spans(&mut session, &format!("{DIALOG} [data-id$='/submit']"))[0];
+		assert!(
+			field.0 >= body.0 - 0.5 && field.1 <= body.1 + 0.5,
+			"{style}: the field spans {field:?}, outside the question's view at {body:?}"
+		);
+		assert!(
+			submit.0 >= field.1 && submit.1 <= 450.0,
+			"{style}: Submit spans {submit:?}, not between the field at {field:?} and the keyboard"
+		);
 	}
 }
 

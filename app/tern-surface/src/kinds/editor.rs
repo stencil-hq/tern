@@ -4234,6 +4234,29 @@ fn place_caret(ui: &mut Document, ed: &mut Ed) {
 	}
 }
 
+/// The top of field `m`'s caret in its text as laid out, whatever the field
+/// is scrolled to; `None` for other kinds.
+pub fn caret_top(m: &Mounted) -> Option<f32> {
+	m.get::<Ed>()
+		.filter(|ed| ed.caret.is_some())
+		.map(|ed| ed.at.y)
+}
+
+/// The top and bottom (viewport px) of the line field `m`'s caret is on;
+/// `None` for other kinds, and while the field's own scrolling hides it.
+pub fn caret_line(ui: &mut Document, m: &Mounted) -> Option<[f32; 2]> {
+	let ed = m.get::<Ed>()?;
+	let (flow, caret) = (ed.text?, ed.caret?);
+	if ui.parent(caret) != Some(flow) {
+		return None;
+	}
+	let inset = beam_inset(ui, flow, caret);
+	let beam = ui.rect_now(caret).raw();
+	let field = ui.rect_now(m.el).raw();
+	(beam.y >= field.y && beam.bottom() <= field.bottom())
+		.then(|| [beam.y - inset, beam.bottom() + inset])
+}
+
 /// How far caret `caret` stops short of each edge of a line of its flow
 /// `flow`: the leading a beam as tall as the font leaves (`input.css`),
 /// none for a caret that fills its cell, negative where the font outgrows

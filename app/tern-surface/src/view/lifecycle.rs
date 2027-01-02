@@ -719,8 +719,8 @@ impl View {
 	/// The frame's fits, once the host laid out what [`View::sync`] wrote
 	/// (see the module docs): follows `main`'s width and spacing, mounts the
 	/// blocks its clip viewport now wants ([`mount_main`]), handles a new
-	/// `reveal`, runs the fits due deepest first, a `scroll` request, brings
-	/// a newly focused node into view ([`reveal_focus`]), drops evicted
+	/// `reveal`, runs the fits due deepest first, a `scroll` request, keeps
+	/// the focused node in view ([`reveal_focus`]), drops evicted
 	/// image uploads and keeps a pinned `reveal` in view.
 	/// Local pointer actions resolve here too, without waiting for a later tick.
 	/// Returns whether the DOM changed: the host lays out again before it
