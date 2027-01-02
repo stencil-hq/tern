@@ -34,9 +34,10 @@
 use std::{
 	collections::{HashMap, HashSet, VecDeque},
 	panic::AssertUnwindSafe,
+	sync::{Arc, OnceLock},
 };
 #[cfg(native)]
-use std::{sync::Arc, thread, time::Duration};
+use std::{path::Path, thread, time::Duration};
 
 use bytes::Bytes;
 use flume::Receiver;
@@ -107,39 +108,89 @@ const RESTORE_BUDGET: std::time::Duration = std::time::Duration::from_millis(4);
 /// At most this many windows (including the first) open without a user action.
 const MAX_STARTUP_WINDOWS: usize = 8;
 
+/// A launch only uses this order to sort keys from the daemon. Missing or
+/// unreadable state leaves the daemon's order alone.
+#[cfg(native)]
+fn window_order(path: &Path) -> Vec<String> {
+	std::fs::read(path)
+		.ok()
+		.and_then(|bytes| serde_json::from_slice(&bytes).ok())
+		.unwrap_or_default()
+}
+
+/// The quit worker saves one stack independently of layout revisions: a
+/// concurrent edit from another client cannot reject it as a stale layout.
+#[cfg(desktop)]
+pub(crate) fn save_window_order(path: &Path, order: &[String]) -> std::io::Result<()> {
+	if !(2..=MAX_STARTUP_WINDOWS).contains(&order.len()) {
+		return match std::fs::remove_file(path) {
+			Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+			result => result,
+		};
+	}
+	let dir = path.parent().unwrap_or_else(|| Path::new("."));
+	stencil_os::fs::private_dirs().recursive(true).create(dir)?;
+	let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
+	serde_json::to_writer(&mut tmp, order)?;
+	tmp.as_file().sync_all()?;
+	tmp.persist(path)?;
+	Ok(())
+}
+
+/// Filled on the first handshake worker, even if a silent daemon sends
+/// the launch through a redial before it receives its welcome.
+type WindowOrder = Arc<OnceLock<Vec<String>>>;
+
 /// Only the launch window plans a restore, once, after the daemon assigns its
 /// key.
 #[derive(Default)]
 enum StartupWindows {
 	#[default]
 	Inactive,
-	/// Keys passed by the predecessor, to combine with the first welcome.
+	/// Order from the last quit, never a source of keys to open.
+	#[cfg_attr(wasm, expect(dead_code, reason = "only a native launch restores windows"))]
+	Launch(WindowOrder),
+	/// Live keys passed by the predecessor, to combine with the first welcome.
 	#[cfg_attr(wasm, expect(dead_code, reason = "only a native launch has a predecessor"))]
-	Awaiting(Vec<String>),
+	Restart(Vec<String>),
 	Ready(Vec<String>),
 	/// The rest stay in the daemon for explicit reopening.
 	Deferred,
 }
 
 impl StartupWindows {
-	/// Merges both sources, ignoring the window already open. Returns true
-	/// when the launch is too large and only that window should open.
+	/// Merge the restart and daemon keys. Only distinct siblings count
+	/// toward the limit; on overflow the launch window opens alone.
 	fn welcome(&mut self, own: &str, kept: Vec<String>) -> bool {
-		let Self::Awaiting(previous) = self else {
-			return false;
+		let (order, previous) = match self {
+			Self::Launch(order) => (order.get().map_or(&[][..], Vec::as_slice), &[][..]),
+			Self::Restart(keys) => (keys.as_slice(), keys.as_slice()),
+			_ => return false,
 		};
-		let mut next = Vec::new();
-		for key in std::mem::take(previous).into_iter().chain(kept) {
-			if key == own || next.contains(&key) {
+		let mut keys = Vec::new();
+		for key in previous.iter().cloned().chain(kept) {
+			if key == own || keys.contains(&key) {
 				continue;
 			}
-			if next.len() == MAX_STARTUP_WINDOWS - 1 {
+			if keys.len() == MAX_STARTUP_WINDOWS - 1 {
 				*self = Self::Deferred;
 				return true;
 			}
-			next.push(key);
+			keys.push(key);
 		}
-		*self = Self::Ready(next);
+		// Unlisted windows go behind the stack, never in front of the active one.
+		if !keys.is_empty() && !order.is_empty() {
+			let rank = |key: &String| order.iter().position(|known| known == key);
+			keys.sort_by_key(rank);
+			// A launch key absent from the saved stack is already behind
+			// its siblings. They still have an order relative to each other.
+			let at = order.iter().position(|key| key == own);
+			let behind = keys.partition_point(|key| rank(key) < at);
+			if behind > 0 {
+				keys.insert(behind, own.to_owned());
+			}
+		}
+		*self = Self::Ready(keys);
 		false
 	}
 
@@ -154,9 +205,10 @@ impl StartupWindows {
 	#[cfg(native)]
 	const fn has_others(&self) -> bool {
 		match self {
-			Self::Awaiting(keys) | Self::Ready(keys) => !keys.is_empty(),
+			Self::Restart(keys) => keys.len() > 1,
+			Self::Ready(keys) => !keys.is_empty(),
 			Self::Deferred => true,
-			Self::Inactive => false,
+			Self::Launch(_) | Self::Inactive => false,
 		}
 	}
 }
@@ -517,9 +569,18 @@ impl Dial {
 		window: String,
 		attach: Attach,
 		mode: DialMode,
+		order: Option<WindowOrder>,
 	) -> Result<Self, ConnectError> {
 		Self::start(wake, move || {
 			let _span = tracing::debug_span!("daemon_handshake", ?mode).entered();
+			if let Some(order) = order {
+				order.get_or_init(|| {
+					crate::daemon::window_order_path()
+						.as_deref()
+						.map(window_order)
+						.unwrap_or_default()
+				});
+			}
 			let (client, welcome) = match Client::connect_running(&window, attach) {
 				Err(ConnectError::Stale(stale)) if mode == DialMode::Replace => {
 					Client::replace_local(&stale, &window, attach).map_err(ConnectError::Failed)
@@ -1234,7 +1295,11 @@ impl Session {
 		} else {
 			Wake::Later(self.daemon.starting.get_or_insert_default().clone())
 		};
-		match Dial::connect(wake, self.window_key.clone(), self.boot_attach(), mode) {
+		let order = match &self.attached.reopen {
+			StartupWindows::Launch(order) => Some(Arc::clone(order)),
+			_ => None,
+		};
+		match Dial::connect(wake, self.window_key.clone(), self.boot_attach(), mode, order) {
 			Ok(worker) => self.attached.connecting = Some(worker),
 			Err(error) => {
 				self.no_daemon(&error.to_string());
@@ -2016,21 +2081,21 @@ impl Session {
 	}
 
 	/// Lets this launch's first window reopen its siblings after attaching.
-	/// On restart it takes its predecessor's first key as-is. The other
-	/// keys and the daemon's detached windows share one startup limit.
+	/// On restart the empty key still carries the account and updater,
+	/// regardless of where its window sits in the stack.
 	#[cfg(native)]
-	pub fn restore_windows(&mut self, mut keys: Vec<String>) {
-		// The first window's key first: that window carries the account and
-		// the updater.
-		if let Some(at) = keys.iter().position(String::is_empty) {
-			keys[..=at].rotate_right(1);
-		}
-		let mut keys = keys.into_iter();
-		if let Some(first) = keys.next() {
-			self.window_key = first;
+	pub fn restore_windows(&mut self, keys: Vec<String>) {
+		if let Some(first) = keys
+			.iter()
+			.find(|key| key.is_empty())
+			.or_else(|| keys.first())
+		{
+			first.clone_into(&mut self.window_key);
 			self.attached.restore = true;
+			self.attached.reopen = StartupWindows::Restart(keys);
+		} else {
+			self.attached.reopen = StartupWindows::Launch(WindowOrder::default());
 		}
-		self.attached.reopen = StartupWindows::Awaiting(keys.collect());
 	}
 
 	/// How this window takes its key as it attaches at launch: as it is for
@@ -2048,7 +2113,8 @@ impl Session {
 	/// The keys of the other windows whose sessions this machine's daemon
 	/// keeps but no window shows, as the first window learned them at
 	/// launch, and those of the windows a restart restores
-	/// ([`Session::restore_windows`]): once, for the view to open each.
+	/// ([`Session::restore_windows`]): once, back to front. The launch
+	/// window's own key asks the view to raise it, not open it again.
 	pub fn take_reopen(&mut self) -> Vec<String> {
 		self.attached.reopen.take()
 	}

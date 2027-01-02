@@ -26,6 +26,8 @@ use crate::view::{Tern, ask, git::dialog as git, guard, notebook, sqlite};
 
 /// A quit whose windows are being asked.
 pub(super) struct Review {
+	/// The stack before other windows come forward with questions.
+	stack:   Vec<u64>,
 	/// The window that was asked to quit: it alone asks about busy programs,
 	/// and it quits last.
 	asker:   u64,
@@ -54,8 +56,20 @@ enum Stage {
 
 impl Review {
 	/// A quit window `asker` was asked for, its turn begun.
-	const fn new(asker: u64) -> Self {
-		Self { asker, turn: asker, stage: Stage::Asking, agreed: BTreeMap::new(), opt_out: false }
+	fn new(asker: u64, stack: &[u64]) -> Self {
+		Self {
+			stack: stack.to_vec(),
+			asker,
+			turn: asker,
+			stage: Stage::Asking,
+			agreed: BTreeMap::new(),
+			opt_out: false,
+		}
+	}
+
+	/// A new window still joins the stack while questions are open.
+	pub(super) fn opened(&mut self, slot: u64) {
+		self.stack.insert(0, slot);
 	}
 
 	/// Whether the quit goes on without window `slot`, which closed.
@@ -64,9 +78,9 @@ impl Review {
 		self.turn != slot && self.asker != slot
 	}
 
-	/// The window that quits last, once every window agreed.
-	pub(super) fn last(&self) -> Option<u64> {
-		(self.stage == Stage::Done).then_some(self.asker)
+	/// Who quits last and the stack to restore, once every window agreed.
+	pub(super) fn accepted(&self) -> Option<(u64, &[u64])> {
+		(self.stage == Stage::Done).then_some((self.asker, &self.stack))
 	}
 }
 
@@ -104,7 +118,7 @@ pub fn ask(app: &mut Tern) {
 			// Under way: every window agreed already.
 			let goes_on = r.quitting.is_some() || asking;
 			if !goes_on {
-				r.review = Some(Review::new(id));
+				r.review = Some(Review::new(id, &r.stack));
 			}
 			goes_on
 		});
@@ -344,7 +358,7 @@ pub fn instead_of_closing(app: &mut Tern) -> bool {
 	let quits = REGISTRY.with_borrow_mut(|r| {
 		let quits = r.quick_slot().is_some() && r.quitting.is_none();
 		if quits {
-			r.review.get_or_insert_with(|| Review::new(id));
+			r.review.get_or_insert_with(|| Review::new(id, &r.stack));
 		}
 		quits
 	});
@@ -430,6 +444,42 @@ mod tests {
 		answer(&mut beside, DONT_SAVE);
 		assert_eq!(sync(&mut beside), (Turn::Idle, Quit::Own));
 		assert_eq!(sync(&mut asked), (Turn::Idle, Quit::Last));
+	}
+
+	#[test]
+	fn quit_questions_do_not_replace_the_users_window_order() {
+		use crate::view::windows::{focus, open_keys};
+
+		let dir = tempfile::tempdir().expect("tmp");
+		let open = |key: &str| {
+			let mut app = unopened(&dir, ConfirmClose::Never);
+			app.session.set_window_key(key.to_owned());
+			attach(&mut app, stencil_thread::Wake::Noop);
+			app
+		};
+		let mut first = open("");
+		let mut second = open("2");
+		let mut third = open("3");
+		draft(&mut third);
+		requested(&mut first);
+		assert_eq!(sync(&mut second), (Turn::Idle, Quit::No));
+		assert_eq!(sync(&mut third), (Turn::Asks, Quit::No));
+		answer(&mut third, CANCEL);
+		assert_eq!(sync(&mut third), (Turn::Declined, Quit::No));
+
+		focus(&mut second, true);
+		focus(&mut first, true);
+		requested(&mut first);
+		assert_eq!(sync(&mut second), (Turn::Idle, Quit::No));
+		assert_eq!(sync(&mut third), (Turn::Asks, Quit::No));
+		focus(&mut third, true);
+		let mut background = open("4");
+		answer(&mut third, DONT_SAVE);
+		assert_eq!(sync(&mut background), (Turn::Idle, Quit::Own));
+		assert_eq!(sync(&mut third), (Turn::Idle, Quit::Own));
+		assert_eq!(sync(&mut second), (Turn::Idle, Quit::Own));
+		assert_eq!(sync(&mut first), (Turn::Idle, Quit::Last));
+		assert_eq!(open_keys(), ["4", "3", "2", ""]);
 	}
 
 	/// A notebook edited after Don't Save, while another window asks, is

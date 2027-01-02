@@ -892,6 +892,13 @@ pub fn socket_path() -> Option<PathBuf> {
 	Env::current().path(SOCKET_ENV).or_else(own_socket_path)
 }
 
+/// A local hint for the desktop's next launch, beside this daemon's state.
+/// A different socket (including an elevated Windows daemon) has its own.
+#[cfg(native)]
+pub(crate) fn window_order_path() -> Option<PathBuf> {
+	state::path(&socket_path()?).map(|path| path.with_added_extension("windows"))
+}
+
 /// Where the user's own daemon listens: [`socket_path`] unmoved by
 /// [`SOCKET_ENV`].
 fn own_socket_path() -> Option<PathBuf> {

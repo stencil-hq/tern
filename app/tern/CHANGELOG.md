@@ -13,6 +13,10 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Fixed
+
+- Quitting or restarting Tern could bring the wrong window to the front on macOS and Windows; on Linux, the window manager controls focus
+
 ## 1.1.0
 
 ### Added

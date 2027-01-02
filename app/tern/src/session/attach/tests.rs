@@ -2550,9 +2550,56 @@ fn a_window_waits_for_a_silent_daemon_before_running_programs_itself() {
 	assert!(started(&s), "the window runs them itself");
 }
 
+fn launch_with_order(keys: Vec<String>) -> StartupWindows {
+	StartupWindows::Launch(Arc::new(OnceLock::from(keys)))
+}
+
+#[test]
+fn a_launch_restores_the_stack_without_resurrecting_missing_windows() {
+	let mut legacy = launch_with_order(Vec::new());
+	assert!(!legacy.welcome("", ["2", "3"].map(String::from).into()));
+	assert_eq!(legacy.take(), ["2", "3"]);
+
+	let order = || ["3", "4", "2", ""].map(String::from).into();
+	let mut launch = launch_with_order(order());
+	assert!(!launch.welcome("", ["2", "3", "5"].map(String::from).into()));
+	assert_eq!(launch.take(), ["5", "3", "2", ""], "the launch window ends up in front");
+
+	let mut restart = StartupWindows::Restart(["3", "", "2"].map(String::from).into());
+	assert!(!restart.welcome("", vec![String::from("2")]));
+	assert_eq!(restart.take(), ["3", "", "2"], "the live stack takes precedence");
+
+	let mut other = launch_with_order(["3", "2"].map(String::from).into());
+	assert!(!other.welcome("", ["2", "3"].map(String::from).into()));
+	assert_eq!(other.take(), ["3", "2"], "another process saved only the siblings");
+
+	let mut numbered = launch_with_order(order());
+	assert!(!numbered.welcome("2", ["3", "4"].map(String::from).into()));
+	assert_eq!(numbered.take(), ["3", "4", "2"], "the original primary is gone");
+}
+
+#[cfg(desktop)]
+#[test]
+fn quit_order_survives_a_replaced_layout_but_not_a_single_window_quit() {
+	let dir = tempfile::tempdir().expect("tmp");
+	let path = dir.path().join("windows");
+	save_window_order(&path, &["3", "2", ""].map(String::from)).unwrap();
+	// The daemon kept another client's newer layout, without our quit-time
+	// edits.
+	let remote: Structure = serde_json::from_str(r#"{"windows":["2","3"]}"#).unwrap();
+	let mut launch = launch_with_order(window_order(&path));
+	assert!(!launch.welcome("", remote.windows));
+	assert_eq!(launch.take(), ["3", "2", ""]);
+
+	save_window_order(&path, &[String::new()]).unwrap();
+	let mut next = launch_with_order(window_order(&path));
+	assert!(!next.welcome("", vec![String::from("2")]));
+	assert_eq!(next.take(), ["2"], "no stale rank when a window key is reused");
+}
+
 #[test]
 fn startup_windows_share_one_limit_across_restart_and_daemon_state() {
-	let previous = || (2..=5).map(|n| n.to_string()).collect();
+	let previous = || ["2", "3", "4", "5", ""].map(String::from).into();
 	let kept = |end| {
 		(4..=end)
 			.map(|n| n.to_string())
@@ -2560,11 +2607,11 @@ fn startup_windows_share_one_limit_across_restart_and_daemon_state() {
 			.collect()
 	};
 
-	let mut normal = StartupWindows::Awaiting(previous());
+	let mut normal = StartupWindows::Restart(previous());
 	assert!(!normal.welcome("", kept(8)));
-	assert_eq!(normal.take(), ["2", "3", "4", "5", "6", "7", "8"]);
+	assert_eq!(normal.take(), ["6", "7", "8", "2", "3", "4", "5", ""]);
 
-	let mut large = StartupWindows::Awaiting(previous());
+	let mut large = StartupWindows::Restart(previous());
 	assert!(large.welcome("", kept(9)));
 	assert!(large.take().is_empty(), "only the launch window should open");
 	assert!(large.has_others(), "the unseen sessions must survive a daemon upgrade");
@@ -2623,7 +2670,7 @@ fn a_restart_takes_the_windows_that_quit_even_before_they_left() {
 	let (client, welcome) =
 		Client::connect_window(&socket, s.window_key(), s.boot_attach()).expect("main attaches");
 	s.attach(client, welcome);
-	assert_eq!(s.take_reopen(), ["2", "4"]);
+	assert_eq!(s.take_reopen(), ["2", "", "4"], "raise the launch window between its siblings");
 	assert!(s.take_reopen().is_empty(), "the restore is consumed once");
 	// The Tern that quit still shows window 2.
 	let (_, fresh) =

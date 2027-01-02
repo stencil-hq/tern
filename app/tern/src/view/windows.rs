@@ -121,9 +121,9 @@ struct Registry {
 	hotkeys:    Hotkeys,
 	/// The window with focus.
 	focused:    Option<u64>,
-	/// The window other than the quick terminal that had the focus last:
-	/// panes the quick terminal hands over open there.
-	main:       Option<u64>,
+	/// Ordinary windows, back to front. Keep `open` in registration order:
+	/// the oldest window holds the global hotkeys and inherits the updater.
+	stack:      Vec<u64>,
 	/// The quick terminal.
 	quick:      Quick,
 	/// Panes on their way to another window ([`hand_over`], [`move_to`]),
@@ -209,6 +209,8 @@ enum QuickWindow {
 /// update's install or relaunch) last, after every other window ran its
 /// own.
 struct Quitting {
+	/// Frozen before quit questions or teardown can raise another window.
+	order:    Vec<String>,
 	/// The window that asked (`None` once it ran its quit, or closed).
 	asker:    Option<u64>,
 	/// The other windows that have not run their quit yet.
@@ -227,35 +229,38 @@ thread_local! {
 pub struct Window {
 	/// One hello at a time, preserving the order of restored windows.
 	#[cfg(any(target_os = "macos", target_os = "linux", windows))]
-	opening:  Option<Opening>,
+	opening:               Option<Opening>,
+	/// A queued foreground request must run before another sibling opens.
+	#[cfg(windows)]
+	pub(super) activating: bool,
 	/// ⌘N asked for a new window; [`sync`] opens it.
-	new:      bool,
+	new:                   bool,
 	/// Panes moved to the new window [`sync`] opens next ([`move_to`]).
 	#[cfg(any(target_os = "macos", target_os = "linux", windows))]
-	carried:  Vec<Handoff>,
+	carried:               Vec<Handoff>,
 	/// Launches handed over to this Tern that open windows of their own
 	/// ([`launch`]); [`sync`] opens them.
 	#[cfg(target_os = "linux")]
-	launches: Vec<Launched>,
+	launches:              Vec<Launched>,
 	/// Window keys the tray asked to reopen ([`tray_asked`]); [`sync`]
 	/// opens them.
 	#[cfg(any(target_os = "macos", target_os = "linux", windows))]
-	reopens:  Vec<String>,
+	reopens:               Vec<String>,
 	/// The quick terminal's hotkey asked for it while none was open:
 	/// [`sync`] opens it.
 	#[cfg(any(target_os = "macos", target_os = "linux", windows))]
-	quick:    bool,
+	quick:                 bool,
 	/// Its entry among the open windows, once it can be woken.
-	slot:     Option<Slot>,
+	slot:                  Option<Slot>,
 	/// Quitting despite the busy programs was confirmed here ([`quit`]).
-	certain:  bool,
+	certain:               bool,
 	/// The process-wide settings as this window last saw them.
-	seen:     Common,
+	seen:                  Common,
 	/// The process's window saves of settings as this window last counted
 	/// them ([`follow_saves`]).
-	saves:    u64,
+	saves:                 u64,
 	/// The global hotkeys this window holds for the process.
-	held:     Hotkeys,
+	held:                  Hotkeys,
 }
 
 #[cfg(any(target_os = "macos", target_os = "linux", windows))]
@@ -328,9 +333,6 @@ impl Drop for Slot {
 				r.closed(id);
 				if r.focused == Some(id) {
 					r.focused = None;
-				}
-				if r.main == Some(id) {
-					r.main = None;
 				}
 				if r.quick.window == QuickWindow::Open(id) {
 					r.quick.window = QuickWindow::Closed;
@@ -428,6 +430,7 @@ impl Registry {
 	/// free again unless another open window shows it.
 	fn closed(&mut self, slot: u64) {
 		self.open.retain(|(open, _)| *open != slot);
+		self.stack.retain(|&open| open != slot);
 		self.titles.remove(&slot);
 		self.opened_for.remove(&slot);
 		if let Some(key) = self.open_keys.remove(&slot)
@@ -482,14 +485,18 @@ impl Registry {
 			.is_some_and(|carrier| !self.open.iter().any(|(open, _)| *open == carrier))
 	}
 
-	/// The window a pane the quick terminal hands over opens in: the one
-	/// other than the quick terminal that had the focus last, else the
-	/// [`Registry::holder`].
+	/// The last focused ordinary window, or the first registered until
+	/// one gains focus, takes panes from the quick terminal.
 	fn main_window(&self) -> Option<u64> {
-		self
-			.main
-			.filter(|main| self.open.iter().any(|(slot, _)| slot == main))
-			.or_else(|| self.holder())
+		self.stack.last().copied()
+	}
+
+	/// Resolve slots only once the daemon has assigned their final keys.
+	fn ordered_keys(&self, stack: &[u64]) -> Vec<String> {
+		stack
+			.iter()
+			.filter_map(|slot| self.open_keys.get(slot).cloned())
+			.collect()
 	}
 
 	/// The wake of open window `slot`.
@@ -526,6 +533,13 @@ pub fn attach(app: &mut Tern, wake: stencil_thread::Wake) {
 		r.open.push((id, wake));
 		if quick {
 			r.quick.window = QuickWindow::Open(id);
+		} else {
+			// Registration is not a focus event. A compositor may open
+			// this window behind the one that takes Quick Terminal panes.
+			r.stack.insert(0, id);
+			if let Some(review) = &mut r.review {
+				review.opened(id);
+			}
 		}
 		id
 	});
@@ -803,8 +817,8 @@ pub fn focus(app: &mut Tern, focused: bool) {
 	REGISTRY.with_borrow_mut(|r| {
 		if focused {
 			r.focused = Some(id);
-			if r.quick_slot() != Some(id) {
-				r.main = Some(id);
+			if let Some(at) = r.stack.iter().position(|&slot| slot == id) {
+				r.stack[at..].rotate_left(1);
 			}
 		} else if r.focused == Some(id) {
 			r.focused = None;
@@ -1123,16 +1137,12 @@ pub fn is_open_key(key: &str) -> bool {
 	REGISTRY.with_borrow(|r| r.open_keys.values().any(|open| open == key))
 }
 
-/// The window keys of the process's open windows, in the order they opened
-/// (a restart's replacement shows them: [`crate::update::relaunch`]); not
-/// the quick terminal's, which opens again on its hotkey.
+/// The windows a restart's replacement shows, back to front. The quick
+/// terminal opens separately on its hotkey.
 pub fn open_keys() -> Vec<String> {
-	REGISTRY.with_borrow(|r| {
-		r.open_keys
-			.values()
-			.filter(|key| *key != crate::daemon::QUICK_WINDOW)
-			.cloned()
-			.collect()
+	REGISTRY.with_borrow(|r| match &r.quitting {
+		Some(quit) => quit.order.clone(),
+		None => r.ordered_keys(&r.stack),
 	})
 }
 
@@ -1436,6 +1446,10 @@ pub(super) const fn restoring(app: &Tern) -> bool {
 /// the daemon accepted it. Don't race the launch window's own upgrade.
 #[cfg(any(target_os = "macos", target_os = "linux", windows))]
 fn open_windows(app: &mut Tern, host: &mut Host) {
+	#[cfg(windows)]
+	if app.windows.activating {
+		return;
+	}
 	if super::update::recovering(app) {
 		return;
 	}
@@ -1472,13 +1486,13 @@ fn open_windows(app: &mut Tern, host: &mut Host) {
 	if app.launch.services_due {
 		return;
 	}
-	while let Some((key, action)) = next_open(app) {
+	while let Some((key, action)) = next_open(app, host) {
 		let attach = match action {
 			Open::Restore | Open::Quick => Attach::Restore,
 			_ => Attach::Fresh,
 		};
 		REGISTRY.with_borrow_mut(|r| r.keys.insert(key.clone()));
-		match Dial::connect(app.session.waker(), key.clone(), attach, DialMode::Join) {
+		match Dial::connect(app.session.waker(), key.clone(), attach, DialMode::Join, None) {
 			Ok(dial) => {
 				app.windows.opening = Some(Opening { key, action, dial });
 				break;
@@ -1489,10 +1503,25 @@ fn open_windows(app: &mut Tern, host: &mut Host) {
 }
 
 #[cfg(any(target_os = "macos", target_os = "linux", windows))]
-fn next_open(app: &mut Tern) -> Option<(String, Open)> {
+fn next_open(app: &mut Tern, host: &Host) -> Option<(String, Open)> {
 	while !app.windows.reopens.is_empty() {
 		let key = app.windows.reopens.remove(0);
-		if !REGISTRY.with_borrow(|r| r.keys.contains(&key)) {
+		// Request activation between the siblings behind and ahead of the
+		// existing launch window. On Wayland this is best effort: the
+		// compositor can decline the request or lack xdg_activation.
+		if key == app.session.window_key() {
+			host.window().show(true);
+			// Win32 delivers some input batches in one callback. A later
+			// event in this same batch can run sync again, but show(true)
+			// only runs when the host releases the batch. Continue on a
+			// posted wake, not merely the next sync.
+			#[cfg(windows)]
+			{
+				app.windows.activating = true;
+				app.session.waker().wake();
+				return None;
+			}
+		} else if !REGISTRY.with_borrow(|r| r.keys.contains(&key)) {
 			return Some((key, Open::Restore));
 		}
 	}
@@ -1623,11 +1652,12 @@ pub fn quitting(app: &Tern, asked: bool) -> Quit {
 	let (quit, wakes) = REGISTRY.with_borrow_mut(|r| {
 		let mut wakes: Vec<stencil_thread::Wake> = Vec::new();
 		if asked && r.quitting.is_none() {
-			let asker = r
-				.review
-				.take()
-				.and_then(|review| review.last())
-				.unwrap_or(id);
+			let review = r.review.take();
+			let (asker, stack) = review
+				.as_ref()
+				.and_then(quit::Review::accepted)
+				.unwrap_or((id, &r.stack));
+			let order = r.ordered_keys(stack);
 			wakes.extend(
 				r.open
 					.iter()
@@ -1640,7 +1670,7 @@ pub fn quitting(app: &Tern, asked: bool) -> Quit {
 				.map(|(slot, _)| *slot)
 				.filter(|&slot| slot != asker)
 				.collect();
-			r.quitting = Some(Quitting { asker: Some(asker), due, finished: false });
+			r.quitting = Some(Quitting { order, asker: Some(asker), due, finished: false });
 		}
 		let Registry { open, quitting, .. } = r;
 		let Some(q) = quitting else {
@@ -1684,6 +1714,28 @@ pub fn quitting(app: &Tern, asked: bool) -> Quit {
 mod tests {
 	use super::*;
 	use crate::session::{Alert, Session};
+
+	#[test]
+	fn an_unfocused_window_does_not_take_quick_terminal_handoffs() {
+		let open = |key: &str| {
+			let mut session =
+				Session::new(crate::settings::Settings::default(), std::env::temp_dir(), true);
+			session.set_window_key(key.to_owned());
+			let mut app = Tern::new(session);
+			attach(&mut app, stencil_thread::Wake::Noop);
+			app
+		};
+		let mut first = open("");
+		focus(&mut first, true);
+		focus(&mut first, false);
+		let mut second = open("2");
+		let target = || REGISTRY.with_borrow(Registry::main_window);
+		assert_eq!(target(), slot_of(&first));
+		focus(&mut second, true);
+		assert_eq!(target(), slot_of(&second));
+		drop(second);
+		assert_eq!(target(), slot_of(&first));
+	}
 
 	#[test]
 	fn dock_badge_follows_unread_agent_panes_not_notifications() {

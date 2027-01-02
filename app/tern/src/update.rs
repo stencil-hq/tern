@@ -166,7 +166,7 @@ const RESTARTED_ENV: &str = "TERN_RESTARTED_TO_UPDATE";
 const RESTART_FROM_ENV: &str = "TERN_RESTARTED_FROM";
 
 /// Set on the Tern [`relaunch`] starts: the window keys of the windows that
-/// quit to start it, the first window's first, comma-separated (keys are
+/// quit to start it, back to front, comma-separated (keys are
 /// numbers, the first window's empty), for [`restored_windows`].
 const RESTART_WINDOWS_ENV: &str = "TERN_RESTARTED_WINDOWS";
 
@@ -2560,7 +2560,7 @@ impl Place {
 ///
 /// Once this process has exited ([`await_predecessor`]), its windows
 /// attach to the session daemon as `windows` (this process's window keys,
-/// the first window's first: [`restored_windows`]) and show what it keeps
+/// back to front: [`restored_windows`]) and show what it keeps
 /// for them, beside every window whose sessions it keeps with no window
 /// showing them (the first window hears of those whatever its key). A
 /// packaged Tern starts from where it is installed (the path
@@ -2701,8 +2701,8 @@ pub fn take_restart_marker() {
 	}
 }
 
-/// The window keys of the windows whose restart started this process, the
-/// first window's first ([`relaunch`]).
+/// The window keys of the windows whose restart started this process,
+/// back to front ([`relaunch`]).
 ///
 /// Its windows show them, taking each
 /// as it is at the session daemon

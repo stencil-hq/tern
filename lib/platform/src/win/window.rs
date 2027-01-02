@@ -1825,6 +1825,17 @@ impl Shared {
 			for work in queued {
 				match work {
 					Queued::Event(event) => {
+						// Opening a sibling can queue WM_KILLFOCUS, then a
+						// deferred activation can restore focus before this
+						// queue drains. Never replay a superseded transition.
+						if let Event::WindowFocus(on) = &event {
+							// SAFETY: GetFocus queries this UI thread's current
+							// window.
+							let focus = unsafe { GetFocus() };
+							if *on != (focus == self.hwnd() || self.owns(focus)) {
+								continue;
+							}
+						}
 						self.dispatch(event);
 					},
 					Queued::Resize => self.notify_resize(),

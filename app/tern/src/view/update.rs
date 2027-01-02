@@ -572,20 +572,18 @@ pub fn relaunch(app: &mut Tern) {
 pub fn quitting(app: &Tern) {
 	let finish = Finish {
 		auto:     !app.desktop.update.recovering && app.session.settings.auto_update,
-		relaunch: app.desktop.update.relaunch.map(|why| {
-			if app.desktop.update.recovering {
-				// This window has no saved key of its own to pass on.
-				return (why, update::restored_windows().unwrap_or_default(), update::Place::current());
-			}
-			// The windows the new Tern shows: every window of this process
-			// still open as it quits, or this one alone when none could be
-			// woken.
+		windows:  (!app.desktop.update.recovering).then(|| {
 			let mut windows = super::windows::open_keys();
 			if windows.is_empty() {
 				windows.push(app.session.window_key().to_owned());
 			}
-			(why, windows, update::Place::current())
+			windows
 		}),
+		relaunch: app
+			.desktop
+			.update
+			.relaunch
+			.map(|why| (why, update::Place::current())),
 	};
 	let job = finish.clone();
 	match stencil_thread::Builder::new("tern-update-quit", stencil_thread::Qos::User)
@@ -606,21 +604,33 @@ pub fn quitting(app: &Tern) {
 struct Finish {
 	/// Update automatically: the ready build installs.
 	auto:     bool,
-	/// Restart Tern or Restart to Update: why, the windows the new Tern
-	/// shows, and where.
-	relaunch: Option<(Relaunch, Vec<String>, update::Place)>,
+	/// The stack at quit. A recovery window has no saved key of its own
+	/// and must leave the previous stack alone.
+	windows:  Option<Vec<String>>,
+	/// Restart Tern or Restart to Update: why and where.
+	relaunch: Option<(Relaunch, update::Place)>,
 }
 
 impl Finish {
 	/// Installs, then starts Tern again: the new Tern is the build installed.
 	fn run(self) {
+		if let Some(windows) = &self.windows
+			&& let Some(path) = crate::daemon::window_order_path()
+			&& let Err(error) = crate::session::attach::save_window_order(&path, windows)
+		{
+			tracing::warn!(%error, "cannot save window order");
+		}
 		if let Err(message) = update::install_on_quit(self.auto) {
 			tracing::error!(error = %message, "cannot install update");
 		}
-		if let Some((why, windows, place)) = self.relaunch
-			&& let Err(message) = update::relaunch(why, &windows, &place)
-		{
-			tracing::error!(error = %message, "cannot relaunch application");
+		if let Some((why, place)) = self.relaunch {
+			let windows = self
+				.windows
+				.or_else(update::restored_windows)
+				.unwrap_or_default();
+			if let Err(message) = update::relaunch(why, &windows, &place) {
+				tracing::error!(error = %message, "cannot relaunch application");
+			}
 		}
 	}
 }

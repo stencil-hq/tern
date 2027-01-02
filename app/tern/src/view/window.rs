@@ -2043,6 +2043,10 @@ impl Doc for Tern {
 
 	/// Apply receiver effects even while occluded. Screens draw once at tick.
 	fn refresh(&mut self) {
+		#[cfg(windows)]
+		{
+			self.windows.activating = false;
+		}
 		// Before what the deliveries run, which may need them.
 		#[cfg(desktop)]
 		start_services(self);
