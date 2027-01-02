@@ -2,14 +2,18 @@ use std::{
 	fs,
 	path::{Path, PathBuf},
 	process,
-	sync::atomic::{AtomicU32, Ordering},
+	sync::{
+		Arc,
+		atomic::{AtomicU32, Ordering},
+	},
 	thread,
 	time::{Duration, Instant},
 };
 
 use flume::{Receiver, TryRecvError};
+use stencil_thread::{Builder, Qos};
 
-use super::{Event, Kind, Pump, files, tree};
+use super::{Event, Kind, Pump, files, regular_files, tree};
 
 /// Latency of the watches under test.
 const LATENCY: Duration = Duration::from_millis(50);
@@ -170,4 +174,174 @@ fn pump_dedupes_and_keeps_a_files_last_state() {
 		Event::Rescan(dir.into())
 	]);
 	drop(pump);
+}
+
+#[test]
+fn file_watch_flush_delivers_an_observed_change_without_the_latency() {
+	let scratch = Scratch::new();
+	let path = scratch.0.join("flush.txt");
+	fs::write(&path, "one").unwrap();
+	let long = Duration::from_secs(10);
+	let (sink, events) = channel();
+	let watch = files(long, sink).unwrap();
+	watch.add(&path);
+	watch.flush();
+	while events.try_recv().is_ok() {}
+	let started = Instant::now();
+	fs::write(&path, "two").unwrap();
+	let deadline = started + Duration::from_secs(5);
+	loop {
+		watch.flush();
+		if let Ok((at, batch)) = events.recv_timeout(Duration::from_millis(20)) {
+			assert!(
+				batch
+					.iter()
+					.any(|event| matches!(event, Event::File(found) if found == &path)),
+				"{batch:?}"
+			);
+			assert!(at.duration_since(started) < Duration::from_secs(5), "waited out the latency");
+			return;
+		}
+		assert!(Instant::now() < deadline, "flush did not deliver the observed change");
+	}
+}
+
+#[test]
+fn file_watch_flush_with_nothing_pending_returns() {
+	let (sink, _events) = channel();
+	let watch = files(Duration::from_secs(10), sink).unwrap();
+	let started = Instant::now();
+	watch.flush();
+	assert!(started.elapsed() < Duration::from_secs(1), "flush waited with nothing pending");
+}
+
+#[test]
+fn flush_waits_for_a_running_sink() {
+	let (started, started_rx) = flume::bounded(1);
+	let (release, release_rx) = flume::bounded(1);
+	let (pump, feed) = Pump::start(Duration::from_secs(10), move |_| {
+		started.send(()).unwrap();
+		release_rx.recv().unwrap();
+	})
+	.unwrap();
+	let pump = Arc::new(pump);
+	feed.push(Path::new("/w/file"), Kind::File);
+	let (first_done, first_rx) = flume::bounded(1);
+	let (second_done, second_rx) = flume::bounded(1);
+	let first_pump = Arc::clone(&pump);
+	let first = Builder::new("flush-test-first", Qos::User)
+		.spawn(move || {
+			first_pump.flush();
+			first_done.send(()).unwrap();
+		})
+		.unwrap();
+	started_rx.recv_timeout(SLACK).unwrap();
+	// A second flush waits for the batch already in the sink too.
+	let second_pump = Arc::clone(&pump);
+	let second = Builder::new("flush-test-second", Qos::User)
+		.spawn(move || {
+			second_pump.flush();
+			second_done.send(()).unwrap();
+		})
+		.unwrap();
+	assert!(
+		first_rx.recv_timeout(Duration::from_millis(100)).is_err(),
+		"flush returned during the sink"
+	);
+	assert!(
+		second_rx.recv_timeout(Duration::from_millis(100)).is_err(),
+		"flush returned during the sink"
+	);
+	release.send(()).unwrap();
+	first_rx.recv_timeout(SLACK).unwrap();
+	second_rx.recv_timeout(SLACK).unwrap();
+	first.join().unwrap();
+	second.join().unwrap();
+	drop(pump);
+}
+
+/// Waits until `wanted` arrives, returning every event seen up to it.
+fn collect_until(events: &Batches, wanted: &Event) -> Vec<Event> {
+	let deadline = Instant::now() + LATENCY + SLACK;
+	let mut seen = Vec::new();
+	while let Some(left) = deadline.checked_duration_since(Instant::now()) {
+		match events.recv_timeout(left) {
+			Ok((_, batch)) => {
+				let done = batch.contains(wanted);
+				seen.extend(batch);
+				if done {
+					return seen;
+				}
+			},
+			Err(_) => break,
+		}
+	}
+	panic!("no {wanted:?}; saw {seen:?}");
+}
+
+#[test]
+fn regular_file_watch_ignores_a_directory_until_it_is_a_file() {
+	let scratch = Scratch::new();
+	let path = scratch.0.join("becomes");
+	let sentinel = scratch.0.join("sentinel.txt");
+	fs::write(&sentinel, "a").unwrap();
+	let (sink, events) = channel();
+	let watch = regular_files(LATENCY, sink).unwrap();
+	watch.add(&path);
+	watch.add(&sentinel);
+	settle(&events);
+
+	// A missing path becoming a directory is no event.
+	fs::create_dir(&path).unwrap();
+	fs::write(&sentinel, "b").unwrap();
+	let seen = collect_until(&events, &Event::File(sentinel));
+	assert!(
+		seen
+			.iter()
+			.all(|event| !matches!(event, Event::File(p) | Event::Removed(p) if *p == path)),
+		"directory reported: {seen:?}"
+	);
+
+	// A directory replaced by a file is a File event.
+	fs::remove_dir(&path).unwrap();
+	fs::write(&path, "x").unwrap();
+	expect(&events, &Event::File(path));
+}
+
+#[test]
+fn regular_file_watch_reports_a_file_replaced_by_a_directory_as_removed() {
+	let scratch = Scratch::new();
+	let path = scratch.0.join("gone.txt");
+	let sentinel = scratch.0.join("sentinel.txt");
+	fs::write(&path, "x").unwrap();
+	fs::write(&sentinel, "a").unwrap();
+	let (sink, events) = channel();
+	let watch = regular_files(LATENCY, sink).unwrap();
+	watch.add(&path);
+	watch.add(&sentinel);
+	settle(&events);
+
+	fs::remove_file(&path).unwrap();
+	fs::create_dir(&path).unwrap();
+	fs::write(&sentinel, "b").unwrap();
+	let seen = collect_until(&events, &Event::File(sentinel));
+	assert!(seen.contains(&Event::Removed(path.clone())), "no removal: {seen:?}");
+	assert!(
+		seen
+			.iter()
+			.all(|event| !matches!(event, Event::File(p) if *p == path)),
+		"directory reported as a file: {seen:?}"
+	);
+}
+
+#[test]
+fn files_watch_reports_a_created_directory() {
+	let scratch = Scratch::new();
+	let path = scratch.0.join("themes");
+	let (sink, events) = channel();
+	let watch = files(LATENCY, sink).unwrap();
+	watch.add(&path);
+	settle(&events);
+	fs::create_dir(&path).unwrap();
+	expect(&events, &Event::File(path));
 }

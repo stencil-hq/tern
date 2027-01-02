@@ -45,6 +45,8 @@ not be a regular file.
 | `tern.fs.exists(path) -> boolean` | Whether the path exists. Never raises. |
 | `tern.fs.mkdir(path)` | Creates a directory and its parents. |
 | `tern.fs.remove(path) -> Awaitable<nil>` | Removes a file, a symbolic link itself, or a directory with everything in it off-thread. |
+| `tern.fs.watch(path) -> Awaitable<nil>` | Watches a file for [`file_changed`](../reference/events.md#file_changed) events; the watch is active when the awaitable settles. |
+| `tern.fs.unwatch(path) -> ()` | Stops watching the path at once. |
 
 Relative paths resolve against the plugin's directory (`tern.plugin.dir`), so
 `tern.fs.read("templates/row.txt")` reads a file shipped with the plugin.
@@ -58,6 +60,39 @@ do any work that depends on them there. In Carly's Lua, use `await`, as in
 Don't write into the plugin directory. Tern watches it and reloads the
 plugin on every change there, and `tern plugin install --force` replaces it.
 Write state to `tern.plugin.data` instead.
+
+Watch a file with `tern.fs.watch(path)`. It returns an awaitable that settles
+once the watch is active. Stop it with `tern.fs.unwatch(path)`. Changes arrive
+as `file_changed` events ([Events](../reference/events.md#file_changed)). A watch
+belongs to the plugin half that made it: the host half watches files on its own
+machine, so a window plugin wanting a remote file sends its host half a message
+with `cx.hosts:send`. [Shared API](../reference/api-shared.md#ternfs) covers
+paths, the watch limit and errors.
+
+```lua
+local path = tern.plugin.data .. "/config.json"
+local config
+
+local function load()
+	if tern.fs.exists(path) then
+		config = tern.json.decode(tern.fs.read(path))
+	end
+end
+
+tern.fs.watch(path):next(function(_, err, cx)
+	if err then
+		tern.log.warn("watch failed: " .. err)
+		return
+	end
+	load()
+end)
+
+tern.on("file_changed", function(ev)
+	if ev.path == path then
+		load()
+	end
+end)
+```
 
 ## Storage: `tern.kv`
 

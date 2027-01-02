@@ -402,6 +402,8 @@ tern.fs.list: (path: string) -> { string }
 tern.fs.exists: (path: string) -> boolean
 tern.fs.mkdir: (path: string) -> ()
 tern.fs.remove: (path: string) -> Awaitable<nil>
+tern.fs.watch: (path: string) -> Awaitable<nil>
+tern.fs.unwatch: (path: string) -> ()
 ```
 
 File access on the machine this context runs on. A relative path
@@ -416,10 +418,33 @@ working directory; `~` is not expanded.
 | `exists(path)` | Whether the path exists (follows symlinks) | never |
 | `mkdir(path)` | Creates the directory and missing parents; an existing directory is fine | `tern.fs.mkdir <path>: <error>` |
 | `remove(path)` | Removes a file or symlink, or a directory with everything in it, without blocking the caller | `tern.fs.remove <path>: <error>` (in the awaitable) |
+| `watch(path)` | Watches a file for [`file_changed`](events.md#file_changed), off-thread; the watch is active when the awaitable settles | Awaitable fails with `tern.fs.watch <path>: not a file`, or `tern.fs.watch <path>: <error>` |
+| `unwatch(path)` | Stops watching the path at once; its watch gives no more events | never |
 
 The path in the error is the resolved absolute path. `remove` raises if the
 caller lacks permission to start it. Handle completion and filesystem errors
 in `:next(function(_, err, cx) … end)`, or use `await` in Carly Lua.
+
+`watch` returns at once with an awaitable; its disk work runs off-thread, and
+the watch is active when the awaitable settles. Changes before that may go
+unreported, so read the file in `:next` (handle `err` there). A directory or
+other non-file fails the awaitable with `tern.fs.watch <path>: not a file`;
+other disk errors fail it with `tern.fs.watch <path>: <error>`. More than 64
+watched paths raises at once, and so does `watch` on iOS. A repeated watch
+settles once the first is active. `unwatch(path)` returns at once, with no
+value; its watch gives no more events, and unwatching an unwatched path does
+nothing.
+Changes Tern has already seen before you watch a path again are not reported to
+the new watch.
+
+`watch` and `unwatch` exist in both halves (not in Carly's VM). A watch belongs
+to the VM that made it: only that plugin's half hears its `file_changed` events.
+The host half watches files on its own machine, and a window half wanting a
+remote file sends its host half a message (`cx.hosts:send`). `ev.path` is the
+absolute watched path, never a symlink's target. A plugin may watch at most 64
+paths per running half: the host half, and each window's window half, count
+separately. Reading the file still needs the user's permission.
+[Events](events.md#file_changed) covers what fires and when.
 
 Use `tern.fs.read(path, 64 * 1024)` for untrusted small files. With a bound,
 directories, FIFOs, devices, and final-component symlinks/reparse points

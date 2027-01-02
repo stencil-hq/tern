@@ -585,13 +585,14 @@ different plugins run concurrently and in no defined order.
 | `title` | `(ev, cx: EffectCx)` | `{pane, title}` |
 | `pane_exited` | `(ev, cx: EffectCx)` | `{pane, status}` |
 | `process_exit` | `(ev, cx: EffectCx)` | `{pid, status, stdout, stderr, timed_out}` |
+| `file_changed` | `(ev, cx: EffectCx)` | `{path}`: a watched file on this machine changed (`tern.fs.watch`); see [`file_changed`](events.md#file_changed) |
 | `widget_action` | `(ev, cx: EffectCx)` | `{widget, row, act, value?, window?, client?}`: a click on a button of one of this plugin's widget cards, or the value a row's slider was let go at ([`tern.chrome.widget`](#ternchromewidget)) |
 | `message` | `(ev, cx: EffectCx) -> any` | `{data, window?, client?}` and `ev:reply(value)`: a message from this plugin's window half ([below](#messages-from-the-window-half)) |
 | `unload` | `(cx: EffectCx)` | None |
 
 Raises `tern.on: unknown host event "<name>" (spawn, reopen,
 command_started, command_finished, cwd, title, pane_exited, process_exit,
-widget_action, message, unload, locale)`.
+file_changed, widget_action, message, unload, locale)`.
 
 The hook name of each handler is the event name. [Events](events.md#host-events)
 gives each event's fields and when it fires.

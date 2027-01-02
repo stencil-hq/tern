@@ -417,10 +417,10 @@ pub struct Files {
 
 impl Files {
 	/// Starts the inotify instance and its thread.
-	pub fn new(feed: Feed) -> io::Result<Self> {
+	pub fn new(feed: Feed, regular: bool) -> io::Result<Self> {
 		let channel = Arc::new(Channel::new()?);
 		let os = Inotify { inotify: channel.inotify.as_raw_fd(), wake: channel.wake.as_raw_fd() };
-		let set = Arc::new(Mutex::new(FileSet::new(os, feed)));
+		let set = Arc::new(Mutex::new(FileSet::new(os, feed, regular)));
 		let thread = {
 			let (set, channel) = (Arc::clone(&set), Arc::clone(&channel));
 			Builder::new("stencil-watch-inotify", Qos::User)

@@ -2459,6 +2459,13 @@ export type GitChangedEvent = {
 --- current values with `cx.settings:get`.
 export type SettingsChangedEvent = {}
 
+--- Both: `file_changed` payload: at least one change happened to `path` (no count, kind, order or
+--- contents); read the file to see what changed.
+export type FileChangedEvent = {
+	--- The absolute watched path, not a symlink's target.
+	path: string,
+}
+
 --- Window only: `float_moved` payload: a drag or throw let a floating block go. Keyboard moves and plugin calls
 --- don't fire it.
 export type FloatMovedEvent = {
@@ -3473,6 +3480,16 @@ declare tern: {
 		mkdir: (path: string) -> (),
 		--- Removes a file, symlink, or directory recursively off-thread. Wait for settlement before dependent I/O.
 		remove: (path: string) -> Awaitable<nil>,
+		--- Watches `path` for `file_changed` events; relative paths resolve against the plugin dir.
+		--- Returns at once; the watch is active when the awaitable settles, so read the file in `:next`.
+		--- A missing file may be watched, also in a missing folder; a directory fails the awaitable.
+		--- At most 64 paths per running half; more raises at once, and so does iOS. A repeated
+		--- watch settles once the first is active.
+		watch: (path: string) -> Awaitable<nil>,
+		--- Stops watching `path` at once; its watch gives no more events. Changes Tern has already
+		--- seen before you watch a path again are not reported to the new watch. Does nothing when
+		--- `path` is not watched.
+		unwatch: (path: string) -> (),
 	},
 
 	--- Child processes on this context's machine.
@@ -3612,6 +3629,7 @@ declare tern: {
 	--- `command_finished`, `cwd`, `title`, `pane_exited`, `widget_action` (WidgetActionEvent), and
 	--- `message(ev: HostMessage, cx: EffectCx) -> any` (a window half's `cx.hosts:send`; a non-nil return answers it).
 	--- Both deliver `locale(ev: LocaleEvent)` when their locale changes; window handlers also receive `cx`.
+	--- Both: `file_changed(ev: FileChangedEvent, cx)` when a watched path changed (`tern.fs.watch`).
 	--- Window: `window_start(cx: WindowCx)` and `(ev, cx: WindowCx)`
 	--- for `focus`, `pane_created`, `pane_closed` (PaneLifecycleEvent), `pane_exited` (PaneExitedEvent),
 	--- `pane_alert_changed` (PaneAlertChangedEvent),
@@ -3631,6 +3649,8 @@ declare tern: {
 	--- request is queued.
 	on: ((name: "locale", fn: (ev: LocaleEvent, cx: WindowCx) -> ()) -> ())
 		& ((name: "locale", fn: (ev: LocaleEvent) -> ()) -> ())
+		& ((name: "file_changed", fn: (ev: FileChangedEvent, cx: WindowCx) -> ()) -> ())
+		& ((name: "file_changed", fn: (ev: FileChangedEvent, cx: EffectCx) -> ()) -> ())
 		& ((name: "window_start" | "unload", fn: (cx: WindowCx) -> ()) -> ())
 		& ((name: "unload", fn: (cx: EffectCx) -> ()) -> ())
 		& ((name: "process_exit", fn: (ev: ProcessExitEvent, cx: WindowCx) -> ()) -> ())

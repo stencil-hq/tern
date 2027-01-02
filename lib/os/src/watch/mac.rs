@@ -318,7 +318,7 @@ pub struct Files {
 
 impl Files {
 	/// Starts the kqueue and its thread.
-	pub fn new(feed: Feed) -> io::Result<Self> {
+	pub fn new(feed: Feed, regular: bool) -> io::Result<Self> {
 		// SAFETY: creates a descriptor this takes ownership of.
 		let raw = unsafe { libc::kqueue() };
 		if raw < 0 {
@@ -328,7 +328,7 @@ impl Files {
 		let kq = Arc::new(unsafe { OwnedFd::from_raw_fd(raw) });
 		crate::fd::set_on_exec(&*kq, crate::fd::OnExec::Close)?;
 		register(raw, &user_event(libc::EV_ADD | libc::EV_CLEAR, 0))?;
-		let set = Arc::new(Mutex::new(FileSet::new(Kq { kq: raw }, feed)));
+		let set = Arc::new(Mutex::new(FileSet::new(Kq { kq: raw }, feed, regular)));
 		let stop = Arc::new(AtomicBool::new(false));
 		let thread = {
 			let (set, stop, kq) = (Arc::clone(&set), Arc::clone(&stop), Arc::clone(&kq));

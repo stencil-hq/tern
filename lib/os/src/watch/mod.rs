@@ -130,10 +130,11 @@ pub struct FileWatch {
 	/// The OS watch (stopped first on drop).
 	inner: imp::Files,
 	/// The delivery thread (stopped after the OS watch).
-	_pump: Pump,
+	pump:  Pump,
 }
 
-/// Watches individual files (added with [`FileWatch::add`]).
+/// Watches individual files (added with [`FileWatch::add`]), directories
+/// included.
 ///
 /// kqueue `EVFILT_VNODE` on macOS, inotify on Linux,
 /// `ReadDirectoryChangesW` on the parent folder on Windows; each file's
@@ -148,8 +149,30 @@ pub fn files(
 	latency: Duration,
 	sink: impl FnMut(Vec<Event>) + Send + 'static,
 ) -> io::Result<FileWatch> {
+	watch_files(latency, sink, false)
+}
+
+/// Like [`files`], but only regular files count as present.
+///
+/// A directory at a watched path is missing: creating one reports nothing,
+/// and replacing a file with a directory reports [`Event::Removed`].
+///
+/// # Errors
+/// When the OS watch or its threads cannot start.
+pub fn regular_files(
+	latency: Duration,
+	sink: impl FnMut(Vec<Event>) + Send + 'static,
+) -> io::Result<FileWatch> {
+	watch_files(latency, sink, true)
+}
+
+fn watch_files(
+	latency: Duration,
+	sink: impl FnMut(Vec<Event>) + Send + 'static,
+	regular: bool,
+) -> io::Result<FileWatch> {
 	let (pump, feed) = Pump::start(latency, sink)?;
-	let inner = match imp::Files::new(feed) {
+	let inner = match imp::Files::new(feed, regular) {
 		Ok(inner) => inner,
 		Err(error) => {
 			tracing::warn!(error = %error, "cannot start the file watch");
@@ -157,7 +180,7 @@ pub fn files(
 		},
 	};
 	tracing::debug!("file watch started");
-	Ok(FileWatch { inner, _pump: pump })
+	Ok(FileWatch { inner, pump })
 }
 
 impl FileWatch {
@@ -174,6 +197,13 @@ impl FileWatch {
 		if let Ok(path) = path::absolute(path) {
 			self.inner.set.lock().remove(&path);
 		}
+	}
+
+	/// Delivers what is pending now, without waiting out `latency`, and
+	/// returns once the sink has handled it, including a batch already in the
+	/// sink. Returns at once when called from inside the sink.
+	pub fn flush(&self) {
+		self.pump.flush();
 	}
 }
 
@@ -194,11 +224,15 @@ enum Kind {
 #[derive(Default)]
 struct Pending {
 	/// Each path's [`Kind`] bits.
-	paths: HashMap<PathBuf, u8>,
+	paths:     HashMap<PathBuf, u8>,
 	/// When the oldest pending event arrived.
-	since: Option<Instant>,
+	since:     Option<Instant>,
+	/// Flush requests made so far.
+	requested: u64,
+	/// Flush requests whose pending events the sink has handled.
+	done:      u64,
 	/// The watch was dropped.
-	stop:  bool,
+	stop:      bool,
 }
 
 /// The queue between the OS watch and the delivery thread.
@@ -226,7 +260,7 @@ impl Feed {
 		let result = fill(&mut Batch(&mut state));
 		if state.since.is_none() && !state.paths.is_empty() {
 			state.since = Some(Instant::now());
-			self.0.wake.notify_one();
+			self.0.wake.notify_all();
 		}
 		result
 	}
@@ -275,6 +309,28 @@ impl Pump {
 		let feed = Feed(Arc::clone(&queue));
 		Ok((Self { queue, thread: Some(thread) }, feed))
 	}
+
+	/// Delivers pending events now and waits for the sink to handle them.
+	/// Returns at once when called from the delivery thread (inside the sink).
+	fn flush(&self) {
+		if self
+			.thread
+			.as_ref()
+			.is_some_and(|thread| thread.thread().id() == thread::current().id())
+		{
+			return;
+		}
+		let mut state = self.queue.state.lock();
+		if state.stop {
+			return;
+		}
+		state.requested += 1;
+		let requested = state.requested;
+		self.queue.wake.notify_all();
+		while state.done < requested && !state.stop {
+			self.queue.wake.wait(&mut state);
+		}
+	}
 }
 
 impl Drop for Pump {
@@ -297,6 +353,18 @@ fn deliver(queue: &Queue, latency: Duration, mut sink: impl FnMut(Vec<Event>)) {
 		if state.stop {
 			tracing::debug!("watch delivery thread exiting");
 			return;
+		}
+		if state.done < state.requested {
+			if state.paths.is_empty() {
+				state.done = state.requested;
+				queue.wake.notify_all();
+			} else {
+				let batch = drain(&mut state.paths);
+				state.since = None;
+				tracing::trace!(count = batch.len(), "watch batch delivered");
+				MutexGuard::unlocked(&mut state, || sink(batch));
+			}
+			continue;
 		}
 		let Some(since) = state.since else {
 			queue.wake.wait(&mut state);

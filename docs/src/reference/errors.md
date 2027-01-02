@@ -159,6 +159,9 @@ Raised by `tern` members; the member pages give each in context.
 | `tern.kv.set: <io error>` | `tern.kv.set` in the host half | `kv.json` cannot be written |
 | `timed out` | `tern.kv.get`, `set` in the window half | The first read of `kv.json` took over a second |
 | `tern.fs.<verb> <path>: <io error>` | `tern.fs.read`, `list`, `mkdir`; `write` and `remove` fail their awaitable | The operation failed |
+| `tern.fs.watch <path>: not a file` | `tern.fs.watch` (the awaitable fails) | The path is a directory or other non-file |
+| `tern.fs.watch <path>: <error>` | `tern.fs.watch` (the awaitable fails) | Another disk error |
+| `tern.fs.watch <path>: <error>` | `tern.fs.watch` (raises at once) | More than 64 watched paths, or file watching is not supported on this platform (iOS) |
 | `tern.process.run: argv is empty` | `tern.process.run` | |
 | `tern.process.run <program>: <io error>` | `tern.process.run` | The program could not start (not found, not executable) |
 | `tern.process.run(argv, opts?, cb): bad arguments` | `tern.process.run` | The arguments after `argv` are not `cb` or `opts, cb` |

@@ -1050,6 +1050,22 @@ fn remove_result(vm: &Vm, path: &str) -> Result<Value, String> {
 	}
 }
 
+fn watch_result(vm: &Vm, path: &str) -> Result<(), String> {
+	let fs: Table = vm.api().get("fs").unwrap();
+	let watch: Function = fs.get("watch").unwrap();
+	let value: AnyUserData = watch.call(path).unwrap();
+	let id = value.borrow::<Awaitable>().unwrap().id;
+	let deadline = Instant::now() + Duration::from_secs(10);
+	loop {
+		let _ = vm.ready();
+		if let Some(result) = vm.outcome(id) {
+			return result.map(|value| assert!(value.is_nil()));
+		}
+		assert!(Instant::now() < deadline, "file watch never settled");
+		thread::sleep(Duration::from_millis(5));
+	}
+}
+
 fn write_result(vm: &Vm, path: &str, bytes: &str) -> Result<(), String> {
 	let fs: Table = vm.api().get("fs").unwrap();
 	let write: Function = fs.get("write").unwrap();
@@ -1668,4 +1684,31 @@ fn runtime_reports_jit() {
 		eval::<Option<String>>(&f.vm, "return tern.getenv('TERN_NO_SUCH_VAR_X')").unwrap(),
 		None
 	);
+}
+
+#[test]
+fn a_paused_file_changed_hook_keeps_changes_queued() {
+	let f = fixture(&[]);
+	let path = f.dir.join("watched.txt");
+	fs::write(&path, "a").unwrap();
+	watch_result(&f.vm, "watched.txt").unwrap();
+	fs::write(&path, "b").unwrap();
+	let deadline = Instant::now() + Duration::from_secs(10);
+	while f.vm.changed_files() == 0 {
+		assert!(Instant::now() < deadline, "no file change arrived");
+		thread::sleep(Duration::from_millis(10));
+	}
+	f.vm.pause("file_changed", Duration::from_millis(100));
+	assert_eq!(f.vm.changed_files(), 1);
+	assert_eq!(f.vm.next_changed_file(), None);
+	assert_eq!(f.vm.changed_files(), 1, "a paused hook consumed a change");
+	f.vm
+		.state
+		.paused
+		.borrow_mut()
+		.get_mut("file_changed")
+		.expect("paused")
+		.until = Instant::now();
+	let changed = f.vm.next_changed_file().expect("change after the pause");
+	assert_eq!(PathBuf::from(changed), path);
 }

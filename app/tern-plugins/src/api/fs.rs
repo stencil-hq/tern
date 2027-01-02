@@ -13,7 +13,7 @@ use mlua::{Lua, LuaSerdeExt, Table};
 use stencil_i18n::{active_locale, with_locale};
 use stencil_thread::{Qos, blocking};
 
-use crate::vm::State;
+use crate::vm::{Profile, State};
 
 /// Bounded reads never open a FIFO in blocking mode or follow a final symlink.
 /// Check the opened handle too: the path may have been replaced after the stat.
@@ -104,7 +104,7 @@ pub fn read_bounded_checked(
 	Ok(bytes)
 }
 
-fn io_error(verb: &str, path: &Path, error: io::Error) -> String {
+pub(super) fn io_error(verb: &str, path: &Path, error: io::Error) -> String {
 	stencil_i18n::tr!("fs.io", verb = verb, path = path.to_string_lossy(), error = error.to_string())
 }
 
@@ -212,6 +212,21 @@ pub(super) fn install(lua: &Lua, tern: &Table, state: &Rc<State>) -> mlua::Resul
 			)
 		})?,
 	)?;
+	if state.profile != Profile::Carly {
+		let target = Rc::clone(state);
+		t.set(
+			"watch",
+			lua.create_function(move |lua, p: String| super::file_watch::watch(lua, &target, &p))?,
+		)?;
+		let target = Rc::clone(state);
+		t.set(
+			"unwatch",
+			lua.create_function(move |_, p: String| -> mlua::Result<()> {
+				super::file_watch::unwatch(&target, &p);
+				Ok(())
+			})?,
+		)?;
+	}
 	tern.set("fs", t)
 }
 

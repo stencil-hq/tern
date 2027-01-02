@@ -113,6 +113,7 @@ truncate, so cap long views yourself.
 | `tern.json.encode` nesting | 128 levels | Raises `cannot encode tables nested this deep (or cyclic) as JSON` |
 | Integers in JSON | Exact up to 2^53 | Larger integral numbers encode as floats |
 | `tern.process` on iOS | Not available | Raises `tern.process is not available on iOS` |
+| Watched paths (`tern.fs.watch`) | 64 per running half: the host half, and each window's window half, count separately | Raises at once: `tern.fs.watch <path>: <error>` |
 
 Timers, processes, requests in flight, `tern.kv` keys and `tern.fs` reads
 have no count or size caps of their own; the VM's memory limit and the call

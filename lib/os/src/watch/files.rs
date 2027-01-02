@@ -58,9 +58,13 @@ struct Sig {
 }
 
 impl Sig {
-	/// `path`'s signature, if it exists.
-	fn of(path: &Path) -> Option<Self> {
+	/// `path`'s signature, if it exists (and is a regular file when
+	/// `regular` is set).
+	fn of(path: &Path, regular: bool) -> Option<Self> {
 		let meta = fs::metadata(path).ok()?;
+		if regular && !meta.is_file() {
+			return None;
+		}
 		#[cfg(unix)]
 		let ino = std::os::unix::fs::MetadataExt::ino(&meta);
 		#[cfg(not(unix))]
@@ -114,11 +118,13 @@ pub struct FileSet<O: Os> {
 	next_poll: Instant,
 	/// Paths to check, reused between events.
 	scratch:   Vec<PathBuf>,
+	/// Whether non-regular files count as missing.
+	regular:   bool,
 }
 
 impl<O: Os> FileSet<O> {
 	/// No files yet.
-	pub fn new(os: O, feed: Feed) -> Self {
+	pub fn new(os: O, feed: Feed, regular: bool) -> Self {
 		Self {
 			os,
 			files: HashMap::new(),
@@ -128,6 +134,7 @@ impl<O: Os> FileSet<O> {
 			polled: 0,
 			next_poll: Instant::now(),
 			scratch: Vec::new(),
+			regular,
 		}
 	}
 
@@ -153,7 +160,7 @@ impl<O: Os> FileSet<O> {
 				self.dirs.insert(dir.to_path_buf(), Folder { id, refs: 1 });
 			}
 		}
-		let sig = Sig::of(path);
+		let sig = Sig::of(path, self.regular);
 		let file = if sig.is_some() && !O::DIR_SEES_WRITES {
 			self.open(path)
 		} else {
@@ -315,7 +322,7 @@ impl<O: Os> FileSet<O> {
 	/// (`force`: report a change even when size and time look the same);
 	/// re-opens its OS watch on a new file.
 	fn check(&mut self, path: &Path, force: bool) {
-		let now = Sig::of(path);
+		let now = Sig::of(path, self.regular);
 		let Some(watched) = self.files.get_mut(path) else {
 			return;
 		};

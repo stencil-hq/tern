@@ -34,6 +34,7 @@ pub(crate) mod awaitable;
 mod backlog;
 mod base64;
 pub(crate) mod fetch;
+pub(crate) mod file_watch;
 pub(crate) mod fs;
 pub(crate) mod i18n;
 pub mod json;

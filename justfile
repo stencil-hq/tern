@@ -231,6 +231,18 @@ test-plugin-types:
     tern.on("canvas_action", function(_ev: CanvasAction, _cx: WindowCx) return true end)
     tern.on("spawn", function(spec: SpawnSpec) return spec end)
     tern.on("spawn", function(_spec: SpawnSpec): SpawnResult? return { program = "fish" } end)
+    tern.fs.watch("watched.txt"):next(function(_, err, _cx)
+        if err then error(err) end
+    end)
+    tern.fs.unwatch("watched.txt")
+    tern.on("file_changed", function(ev, cx: EffectCx)
+        local _path: string = ev.path
+        cx:toast("info", ev.path)
+    end)
+    tern.on("file_changed", function(ev, cx)
+        local _focused = cx.session:focused()
+        local _path: string = ev.path
+    end)
     LUA
     analyze "$dir/valid.luau"
     reject() {

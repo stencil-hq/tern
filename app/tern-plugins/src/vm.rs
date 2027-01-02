@@ -561,6 +561,8 @@ pub(crate) struct State {
 	/// `kv.json` as this host VM last read or wrote it; window VMs share a
 	/// copy per process (`api::kv`).
 	pub(crate) kv: RefCell<crate::api::kv::Cache>,
+	/// Watched files and the changes waiting for `file_changed`.
+	pub(crate) file_watches: RefCell<Option<crate::api::file_watch::FileWatches>>,
 }
 
 impl State {
@@ -735,6 +737,7 @@ impl Vm {
 			finished,
 			children: RefCell::new((children, serial)),
 			kv: RefCell::default(),
+			file_watches: RefCell::default(),
 		});
 
 		let lua = Lua::new();
@@ -1159,6 +1162,31 @@ impl Vm {
 			.collect()
 	}
 
+	/// How many changed files wait for `file_changed` now.
+	#[must_use]
+	pub fn changed_files(&self) -> usize {
+		crate::api::file_watch::changed_files(&self.state)
+	}
+
+	/// Takes the oldest one still watched; None when none waits or hook
+	/// `file_changed` is paused (they then stay queued until the pause ends).
+	pub fn next_changed_file(&self) -> Option<String> {
+		crate::api::file_watch::next_changed_file(&self.state)
+	}
+
+	/// Stops every file watch and forgets what waits (the owner retires the
+	/// plugin).
+	pub fn stop_file_watches(&self) {
+		crate::api::file_watch::stop(&self.state);
+	}
+
+	/// Parks the file watch worker (tests stand in for a hung mount).
+	#[cfg(test)]
+	#[must_use]
+	pub(crate) fn park_file_watches(&self) -> Option<(flume::Receiver<()>, flume::Sender<()>)> {
+		crate::api::file_watch::park(&self.state)
+	}
+
 	/// Settles due async results and returns queued callbacks, oldest first.
 	/// The owner passes each through [`Vm::unpaused`] right before calling
 	/// it under [`Vm::call`]. Those of a paused hook wait for its pause to
@@ -1259,6 +1287,7 @@ impl Drop for Vm {
 	fn drop(&mut self) {
 		let (children, serial) = &*self.state.children.borrow();
 		children.leave(*serial, &self.state.finished);
+		self.stop_file_watches();
 		// Release callbacks while the VM is still open.
 		self.state.timers.borrow_mut().clear();
 		self.state.callbacks.borrow_mut().clear();

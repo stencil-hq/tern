@@ -477,7 +477,7 @@ pub struct Files {
 
 impl Files {
 	/// Starts the port and its thread.
-	pub fn new(feed: Feed) -> io::Result<Self> {
+	pub fn new(feed: Feed, regular: bool) -> io::Result<Self> {
 		let port = Arc::new(Port::new()?);
 		let os = Rdcw {
 			port:    port.0,
@@ -485,7 +485,7 @@ impl Files {
 			closing: HashMap::new(),
 			next:    ROOT + 1,
 		};
-		let set = Arc::new(Mutex::new(FileSet::new(os, feed)));
+		let set = Arc::new(Mutex::new(FileSet::new(os, feed, regular)));
 		let stop = Arc::new(AtomicBool::new(false));
 		let thread = {
 			let (set, port, stop) = (Arc::clone(&set), Arc::clone(&port), Arc::clone(&stop));
@@ -675,7 +675,7 @@ mod tests {
 			closing: HashMap::new(),
 			next:    ROOT + 1,
 		};
-		let set = Mutex::new(FileSet::new(os, feed));
+		let set = Mutex::new(FileSet::new(os, feed, false));
 		let file = dir.path().join("new.txt");
 		set.lock().add(&file);
 		fs::write(&file, "x").unwrap();

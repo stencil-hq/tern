@@ -13,6 +13,12 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Added
+
+#### Plugins
+
+- Plugins can watch files with `tern.fs.watch` and hear `file_changed` when they change, in either half
+
 ## 1.1.0
 
 ### Added

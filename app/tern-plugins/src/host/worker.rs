@@ -69,7 +69,7 @@ const RENDER: Duration = Duration::from_millis(4);
 /// calling `cx:render` would loop forever).
 const QUEUE_ROUNDS: usize = 8;
 /// Hooks `tern.on` accepts in the host context.
-const HOOKS: [&str; 12] = [
+const HOOKS: [&str; 13] = [
 	"spawn",
 	"reopen",
 	"command_started",
@@ -78,6 +78,7 @@ const HOOKS: [&str; 12] = [
 	"title",
 	"pane_exited",
 	"process_exit",
+	"file_changed",
 	"widget_action",
 	"message",
 	"unload",
@@ -1075,6 +1076,7 @@ impl Worker {
 				}
 				self.host.queue.borrow_mut().clear();
 				self.unload();
+				self.vm.stop_file_watches();
 				self.flush();
 				let _ = ack.send(());
 			},
@@ -1094,6 +1096,7 @@ impl Worker {
 		for exit in self.vm.exits() {
 			self.process_exit(&exit);
 		}
+		self.files_changed();
 		self.tick_lenses();
 		self.flush();
 		if let Some(ack) = synced {
@@ -1179,6 +1182,37 @@ impl Worker {
 		for f in handlers {
 			let _: Option<()> =
 				self.call("process_exit", Target::All, &f, (table.clone(), cx.clone()));
+		}
+	}
+
+	/// Runs the `file_changed` handlers on each watched file that changed.
+	fn files_changed(&self) {
+		if self.retired {
+			return;
+		}
+		for _ in 0..self.vm.changed_files() {
+			let Some(path) = self.vm.next_changed_file() else {
+				break;
+			};
+			let handlers = self.host.handlers("file_changed");
+			if handlers.is_empty() {
+				continue;
+			}
+			let lua = self.vm.lua();
+			let made = (|| {
+				let table = lua.create_table()?;
+				table.set("path", path)?;
+				let cx = lua
+					.create_userdata(EffectCx { target: Target::All, host: Rc::clone(&self.host) })?;
+				Ok::<_, mlua::Error>((table, cx))
+			})();
+			let Ok((table, cx)) = made else {
+				continue;
+			};
+			for f in handlers {
+				let _: Option<()> =
+					self.call("file_changed", Target::All, &f, (table.clone(), cx.clone()));
+			}
 		}
 	}
 

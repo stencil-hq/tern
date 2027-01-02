@@ -1151,6 +1151,7 @@ a fresh `cx`, except `window_start`, which receives only `cx`.
 | `status_changed` | `({pane, state, outcome?}, cx)`: what a pane's program reports it is doing (OSC 7501) changed, in any pane, local or remote: `state` is `working`, `waiting_input` or `idle`, `outcome` `done` or `error` once it said how its work ended; `cx.session:panes()` gives the same as `status` ([Events](events.md#status_changed)) |
 | `review_changed` | `({pane}, cx)`: a review of a local repository opened, or shows another source, side or file, or other files marked reviewed; read it with `cx.git:review(ev.pane)` |
 | `git_changed` | `({repo}, cx)`: the refs, working tree or running operation of a local repository Tern follows for a git view changed; read it with `cx.git:repo(ev.repo)` or `cx.git:status(ev.repo)` |
+| `file_changed` | `({path}, cx)`: a file this window half watches changed (`tern.fs.watch`); read it with `tern.fs.read` ([Events](events.md#file_changed)) |
 | `settings_changed` | `({}, cx)`: a preference changed in this window, whatever changed it; read the current values with `cx.settings:get(key)` |
 | `agent_finished` | `({pane, result}, cx)`: an agent's turn ended (`result` is `done` or `failed` as it reported) or the agent did (`exited`, or `closed` with its block) |
 | `float_moved` | `({pane, tab, over, corner?, stashed?, docked?}, cx)`: the user let go of a float they dragged or threw; it snapped to `corner` of `over`, slid off the `stashed` edge, or docked on the `docked` side of `over` |

@@ -38,6 +38,7 @@ window half with two windows open hears each window event once per window.
 | `title` | `(ev, cx)` | `{pane: number, title: string}` |
 | `pane_exited` | `(ev, cx)` | `{pane: number, status: number}` |
 | `process_exit` | `(ev, cx)` | See [`unload` and `process_exit`](#unload-and-process_exit) |
+| `file_changed` | `(ev, cx)` | `{path: string}` |
 | `widget_action` | `(ev, cx)` | `{widget: string, row: string, act: string, value: number?, window: string?, client: number?}`; see [`widget_action`](#widget_action) |
 | `message` | `(ev, cx) -> any` | `{data: any, window: string?, client: number?}` with `ev:reply(value)`: a message from the plugin's window half (`cx.hosts:send`); see [Messages from the window half](api-host.md#messages-from-the-window-half) |
 | `unload` | `(cx)` | None |
@@ -47,7 +48,7 @@ window half with two windows open hears each window event once per window.
 
 Any other name raises `tern.on: unknown host event "<name>" (spawn, reopen,
 command_started, command_finished, cwd, title, pane_exited, process_exit,
-widget_action, message, unload, locale)`.
+file_changed, widget_action, message, unload, locale)`.
 
 ### `command_started`
 
@@ -294,6 +295,42 @@ ends that happened meanwhile (at most 64 per plugin). The payload:
 | `stderr` | The last 64 KiB it wrote to standard error |
 | `timed_out` | `true` when its `timeout_ms` killed it |
 
+## `file_changed`
+
+A watched file changed, in either context. The payload is:
+
+| Field | Meaning |
+| --- | --- |
+| `path` | The watched path |
+
+It fires for writes, metadata changes, creation, atomic replacement (the watch
+follows the new file) and removal. The OS watch reports metadata changes; the
+once-a-second fallback compares only size, modification time and whether the
+file was replaced, so a permission-only change is missed there. It means
+"something changed": no count, kind, order or contents, so read the file to see
+what. Changes within about 100 ms merge into one event. A missing file, or one
+in a missing folder, may be watched and fires when a file is created there; a
+directory that appears at a watched missing path is not reported, and a
+watched file replaced by a directory reports as removed. Changes to a symlink's
+target report the link's path; pointing the link elsewhere is not promised to
+be followed, so unwatch and watch again. A watch fires no initial event;
+changes before its awaitable settles may go unreported, so read the file in
+`:next`. Changes Tern has already seen before you watch a path again are not
+reported to the new watch; rarely, when another watch of the plugin covers the
+same file or folder, a change from just before can still arrive as one extra
+event. Watches end on unwatch, reload, disable and window close (the window
+half). While the `file_changed` hook is paused for going over budget, changes
+wait and merge.
+
+```lua
+tern.on("file_changed", function(ev, cx: EffectCx)
+	cx:toast("info", ev.path)
+end)
+```
+
+Annotate the host handler's `cx` as `EffectCx`: without it, the type checker
+cannot pick the host overload.
+
 ## Window events
 
 | Event | Handler | Payload |
@@ -314,6 +351,7 @@ ends that happened meanwhile (at most 64 per plugin). The payload:
 | `status_changed` | `(ev, cx)` | `{pane: number, state: string, outcome: string?}` |
 | `review_changed` | `(ev, cx)` | `{pane: number}` |
 | `git_changed` | `(ev, cx)` | `{repo: string}` |
+| `file_changed` | `(ev, cx)` | `{path: string}` |
 | `settings_changed` | `(ev, cx)` | `{}` |
 | `agent_finished` | `(ev, cx)` | `{pane: number, result: "done" \| "failed" \| "exited" \| "closed"}` |
 | `float_moved` | `(ev, cx)` | `{pane: number, tab: number, over: number, corner: string?, stashed: string?, docked: string?}` |

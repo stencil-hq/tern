@@ -1896,3 +1896,206 @@ end)
 		"{got:?}"
 	);
 }
+
+/// `id`'s `kv.json`, or JSON null before it wrote one.
+fn kv_value(data: &Path, id: &str) -> Value {
+	fs::read_to_string(data.join(id).join("kv.json"))
+		.ok()
+		.and_then(|text| serde_json::from_str(&text).ok())
+		.unwrap_or(Value::Null)
+}
+
+/// Waits for `done` on `id`'s `kv.json`, then returns it.
+fn wait_kv(data: &Path, id: &str, what: &str, done: impl Fn(&Value) -> bool) -> Value {
+	let until = Instant::now() + Duration::from_secs(5);
+	loop {
+		let value = kv_value(data, id);
+		if done(&value) {
+			return value;
+		}
+		assert!(Instant::now() < until, "timed out waiting for {what}: {value}");
+		thread::sleep(Duration::from_millis(10));
+	}
+}
+
+/// A host plugin's `file_changed` hook hears a change to its watched relative
+/// path with the resolved absolute path and a usable `cx`; another plugin's
+/// hook with no watch hears nothing.
+#[test]
+fn file_changed_reaches_the_watcher_with_the_absolute_path() {
+	const WATCHED: &str = r#"local tern = require("tern")
+tern.fs.watch("notes.txt"):next(function(_, err)
+	if err then
+		tern.kv.set("watch_error", err)
+	else
+		tern.kv.set("ready", true)
+	end
+end)
+tern.on("file_changed", function(ev, cx)
+	local count = (tern.kv.get("count") or 0) + 1
+	tern.kv.set("count", count)
+	tern.kv.set("path", ev.path)
+	cx:toast("info", "changed " .. count)
+end)
+"#;
+	const DEAF: &str = r#"local tern = require("tern")
+tern.on("file_changed", function(ev)
+	tern.kv.set("count", (tern.kv.get("count") or 0) + 1)
+	tern.kv.set("path", ev.path)
+end)
+"#;
+	let tmp = tempfile::tempdir().unwrap();
+	let plugins = tmp.path().join("plugins");
+	let data = tmp.path().join("data");
+	plugin(&plugins, "watched", "", WATCHED);
+	plugin(&plugins, "deaf", "", DEAF);
+	let notes = plugins.join("watched/notes.txt");
+	fs::write(&notes, "zero").unwrap();
+	let rt = runtime(&plugins, &data);
+	ready(&rt, "watched");
+	ready(&rt, "deaf");
+	wait_kv(&data, "watched", "the settled watch", |v| v["ready"] == true);
+	fs::write(&notes, "one").unwrap();
+	let outs = collect(&rt, Duration::from_secs(5), |o| !toasts(o).is_empty());
+	assert!(!toasts(&outs).is_empty(), "{outs:?}");
+	let stored = wait_kv(&data, "watched", "the file_changed event", |v| {
+		v["count"].as_u64().is_some_and(|n| n >= 1)
+	});
+	let path = stored["path"].as_str().expect("ev.path");
+	assert!(Path::new(path).is_absolute(), "{path}");
+	assert_eq!(
+		path,
+		notes.to_string_lossy().as_ref(),
+		"the relative watch resolved against the plugin directory"
+	);
+	collect(&rt, Duration::from_millis(400), |_| false);
+	assert_eq!(kv_value(&data, "deaf"), Value::Null, "a plugin with no watch heard nothing");
+}
+
+/// Once a reload's new entry watches nothing, a change to the old watch
+/// reaches no handler, while another plugin's watch still reports its own.
+#[test]
+fn a_reload_that_stops_watching_hears_nothing() {
+	const WATCHED: &str = r#"local tern = require("tern")
+tern.fs.watch("watched.txt"):next(function(_, err)
+	if err then
+		tern.kv.set("watch_error", err)
+	else
+		tern.kv.set("ready", true)
+	end
+end)
+tern.on("file_changed", function()
+	tern.kv.set("count", (tern.kv.get("count") or 0) + 1)
+end)
+"#;
+	const UNWATCHED: &str = r#"local tern = require("tern")
+tern.kv.set("loaded", true)
+tern.on("file_changed", function()
+	tern.kv.set("count", (tern.kv.get("count") or 0) + 1)
+end)
+"#;
+	const SENTINEL: &str = r#"local tern = require("tern")
+tern.fs.watch("sentinel.txt"):next(function(_, err)
+	if err then
+		tern.kv.set("watch_error", err)
+	else
+		tern.kv.set("ready", true)
+	end
+end)
+tern.on("file_changed", function()
+	tern.kv.set("count", (tern.kv.get("count") or 0) + 1)
+end)
+"#;
+	let tmp = tempfile::tempdir().unwrap();
+	let plugins = tmp.path().join("plugins");
+	let data = tmp.path().join("data");
+	plugin(&plugins, "watched", "", WATCHED);
+	plugin(&plugins, "sentinel", "", SENTINEL);
+	let watched = plugins.join("watched/watched.txt");
+	let sentinel = plugins.join("sentinel/sentinel.txt");
+	fs::write(&watched, "zero").unwrap();
+	fs::write(&sentinel, "zero").unwrap();
+	let mut rt = runtime(&plugins, &data);
+	ready(&rt, "watched");
+	ready(&rt, "sentinel");
+	wait_kv(&data, "watched", "the watched watch", |v| v["ready"] == true);
+	wait_kv(&data, "sentinel", "the sentinel watch", |v| v["ready"] == true);
+	fs::write(&sentinel, "one").unwrap();
+	wait_kv(&data, "sentinel", "the first sentinel event", |v| {
+		v["count"].as_u64().is_some_and(|n| n >= 1)
+	});
+	collect(&rt, Duration::from_millis(300), |_| false);
+	let first = kv_value(&data, "sentinel")["count"]
+		.as_u64()
+		.expect("sentinel count");
+
+	fs::write(plugins.join("watched/host.luau"), UNWATCHED).unwrap();
+	rt.reload_one("watched", Switches::default());
+	ready(&rt, "watched");
+	wait_kv(&data, "watched", "the reloaded VM", |v| v["loaded"] == true);
+	fs::write(&watched, "two").unwrap();
+	collect(&rt, Duration::from_millis(500), |_| false);
+	assert!(
+		kv_value(&data, "watched").get("count").is_none(),
+		"the reloaded plugin watches nothing"
+	);
+
+	fs::write(&sentinel, "three").unwrap();
+	wait_kv(&data, "sentinel", "the second sentinel event", |v| {
+		v["count"].as_u64().is_some_and(|n| n > first)
+	});
+}
+
+/// When two watched files change and the first event's handler unwatches the
+/// other file, no event names the other file.
+#[test]
+fn unwatching_the_other_changed_file_drops_its_event() {
+	const BOTH: &str = r#"local tern = require("tern")
+local pending = 2
+local function settled(_, err)
+	if err then
+		tern.kv.set("watch_error", err)
+		return
+	end
+	pending = pending - 1
+	if pending == 0 then
+		tern.kv.set("ready", true)
+	end
+end
+tern.fs.watch("a.txt"):next(settled)
+tern.fs.watch("b.txt"):next(settled)
+tern.on("file_changed", function(ev)
+	local paths = tern.kv.get("paths") or {}
+	paths[#paths + 1] = ev.path
+	tern.kv.set("paths", paths)
+	if #paths == 1 then
+		if ev.path:sub(-5) == "a.txt" then
+			tern.fs.unwatch("b.txt")
+		else
+			tern.fs.unwatch("a.txt")
+		end
+	end
+end)
+"#;
+	let tmp = tempfile::tempdir().unwrap();
+	let plugins = tmp.path().join("plugins");
+	let data = tmp.path().join("data");
+	plugin(&plugins, "both", "", BOTH);
+	let a = plugins.join("both/a.txt");
+	let b = plugins.join("both/b.txt");
+	fs::write(&a, "zero").unwrap();
+	fs::write(&b, "zero").unwrap();
+	let rt = runtime(&plugins, &data);
+	ready(&rt, "both");
+	wait_kv(&data, "both", "the settled watches", |v| v["ready"] == true);
+	fs::write(&a, "a").unwrap();
+	fs::write(&b, "b").unwrap();
+	wait_kv(&data, "both", "the first file_changed event", |v| {
+		v["paths"].as_array().is_some_and(|paths| !paths.is_empty())
+	});
+	collect(&rt, Duration::from_millis(500), |_| false);
+	let stored = kv_value(&data, "both");
+	let paths = stored["paths"].as_array().expect("heard paths");
+	let first = paths.first().expect("first path");
+	assert!(paths.iter().all(|path| path == first), "the unwatched file's event arrived: {stored}");
+}

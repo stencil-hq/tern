@@ -80,7 +80,7 @@ const CALL: Duration = Context::Window.budget();
 /// Most inputs a formatter's cache keeps before it starts over.
 const CACHE_MAX: usize = 256;
 /// The `tern.on` names the window context knows.
-const EVENTS: [&str; 32] = [
+const EVENTS: [&str; 33] = [
 	"window_start",
 	"locale",
 	"canvas_action",
@@ -94,6 +94,7 @@ const EVENTS: [&str; 32] = [
 	"status_changed",
 	"review_changed",
 	"git_changed",
+	"file_changed",
 	"settings_changed",
 	"focus",
 	"pane_created",
@@ -155,6 +156,8 @@ struct Registry {
 	plugins:      Vec<WindowPlugin>,
 	/// After a burst, give the next plugin the first turn.
 	next_ready:   usize,
+	/// After a burst of file changes, give the next plugin the first turn.
+	next_changed: usize,
 	/// Every local plugin with its status here.
 	entries:      Vec<Entry>,
 	/// Directory entries that are not usable plugins.
@@ -3420,6 +3423,49 @@ fn deliver_events(w: &mut Window, app: &mut Tern) -> bool {
 	!w.unheard.is_empty()
 }
 
+/// Hands each plugin's watched files that changed to its `file_changed`
+/// handlers, one path at a time so a handler can unwatch another before it
+/// arrives, and one [`Turn`] in all. `true` when a change not held by a
+/// pause waits for the next poll.
+fn files_changed(registry: &mut Registry, app: &mut Tern) -> bool {
+	let count = registry.plugins.len();
+	if count == 0 {
+		registry.next_changed = 0;
+		return false;
+	}
+	let mut turn = Turn::new(registry);
+	for offset in 0..count {
+		let index = (registry.next_changed + offset) % count;
+		let p = &mut registry.plugins[index];
+		while p.vm.changed_files() > 0 {
+			let Some(path) = p.vm.next_changed_file() else {
+				break;
+			};
+			let funcs = handlers(p, "file_changed");
+			for func in &funcs {
+				let args = |lua: &Lua| -> mlua::Result<MultiValue> {
+					let table = lua.create_table()?;
+					table.set("path", path.as_str())?;
+					Ok(MultiValue::from_vec(vec![Value::Table(table)]))
+				};
+				invoke(p, app, "file_changed", CALL, func, args, |_| Ok(()));
+			}
+			if !funcs.is_empty() && turn.spent() {
+				registry.next_changed = index + 1;
+				return registry.plugins.iter().any(waits);
+			}
+		}
+	}
+	registry.next_changed = 0;
+	false
+}
+
+/// Whether a watched change waits for `p`'s `file_changed` handlers and is
+/// not held by their pause.
+fn waits(p: &WindowPlugin) -> bool {
+	p.vm.changed_files() > 0 && !p.vm.paused().iter().any(|hook| hook == "file_changed")
+}
+
 /// Runs one turn of due callbacks. `true` requests another poll: in particular
 /// a wake for fresh results may have arrived while we drained an older batch.
 fn run_ready(registry: &mut Registry, app: &mut Tern) -> bool {
@@ -3457,10 +3503,10 @@ fn run_ready(registry: &mut Registry, app: &mut Tern) -> bool {
 /// timer is due.
 ///
 /// Reloads after a change on disk or a reload asked meanwhile, toasts
-/// formatter failures, hands the session's events to `tern.on` handlers
-/// and runs due timers and ended processes and requests (each with a fresh
-/// `cx`), events and due callbacks a [`Turn`] each: what is left asks for
-/// the next poll at once.
+/// formatter failures, hands the session's events and watched-file changes
+/// to `tern.on` handlers and runs due timers and ended processes and
+/// requests (each with a fresh `cx`), events, file changes and due
+/// callbacks a [`Turn`] each: what is left asks for the next poll at once.
 pub fn poll(app: &mut Tern) -> Option<Instant> {
 	let _span = tracing::trace_span!("plugins_poll").entered();
 	let dirty = app
@@ -3492,11 +3538,12 @@ pub fn poll(app: &mut Tern) -> Option<Instant> {
 		&& with_inner(app, true, |w, app| {
 			let unheard = deliver_events(w, app);
 			let more = run_ready(&mut w.registry, app);
+			let changed = files_changed(&mut w.registry, app);
 			for p in &w.registry.plugins {
 				process_exits(p, app);
 				budget_events(p, app);
 			}
-			unheard || more
+			unheard || more || changed
 		});
 	learn_repos(app);
 	for (pane, event, canvas) in app.session.take_canvas_actions() {
