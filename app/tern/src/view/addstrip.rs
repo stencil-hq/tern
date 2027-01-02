@@ -39,7 +39,7 @@ use super::{
 };
 use crate::{
 	layout::Dir,
-	session::Landing,
+	session::{Landing, hosts::HostId},
 	settings::{DEFAULT_AGENT, Layout},
 };
 
@@ -54,8 +54,8 @@ const HOVER_MS: f64 = 600.0;
 /// stays hovered (the strip is its aim target).
 const LEAVE_MS: f64 = 250.0;
 
-/// Blocks shared with the chooser. After the terminal the strip offers
-/// omp specifically, the chooser the user's configured agent.
+/// Commands shared with the chooser. The strip inserts omp after the
+/// terminal; the chooser keeps the configured agent there.
 pub const BLOCKS: [(&str, Command); 11] = [
 	("stage.addstrip.terminal", Command::NewShellBlock),
 	("stage.crumbs.files", Command::NewFilesBlock),
@@ -85,6 +85,31 @@ pub enum Block {
 }
 
 impl Block {
+	/// Detection only describes the local desktop, not a remote host's PATH.
+	pub(super) fn available(self, app: &Tern, host: HostId) -> bool {
+		match self {
+			Self::Command(command) => command.available(app),
+			#[cfg(desktop)]
+			Self::Omp => host != crate::session::hosts::LOCAL || app.session.agents.omp(),
+			#[cfg(not(desktop))]
+			Self::Omp => {
+				let _ = host;
+				true
+			},
+		}
+	}
+
+	/// Open the same block from the strip or in a chooser's slot.
+	pub(super) fn run(self, app: &mut Tern) {
+		match self {
+			Self::Command(command) => command.run(app),
+			Self::Omp => {
+				app.session.new_agent_block(String::from(DEFAULT_AGENT));
+				app.render();
+			},
+		}
+	}
+
 	/// The block's drag payload, without the `tern-block:` prefix.
 	pub const fn id(self) -> &'static str {
 		match self {
@@ -350,14 +375,9 @@ fn open(app: &mut Tern, hovered: bool) {
 		return;
 	};
 	let children = app.ui.children(strip).to_vec();
+	let host = app.session.current_host();
 	for (&child, (_, block)) in children.iter().zip(icons()) {
-		let available = match block {
-			Block::Command(command) => command.available(app),
-			#[cfg(desktop)]
-			Block::Omp => app.session.agents.omp(),
-			#[cfg(not(desktop))]
-			Block::Omp => true,
-		};
+		let available = block.available(app, host);
 		app.ui.toggle_class(child, "off", !available);
 	}
 	if !app.tabbar.add.open {
@@ -510,13 +530,7 @@ pub fn lay(app: &mut Tern, plane: u64, at: Vec2) -> Option<u64> {
 /// right of the active tab.
 fn open_block(app: &mut Tern, block: Block, landing: Landing) {
 	app.session.nav.landing = landing;
-	match block {
-		Block::Command(command) => command.run(app),
-		Block::Omp => {
-			app.session.new_agent_block(String::from(DEFAULT_AGENT));
-			app.render();
-		},
-	}
+	block.run(app);
 	app.session.nav.landing = Landing::Beside;
 }
 

@@ -13,6 +13,12 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Added
+
+#### omp & agent chats
+
+- Pick omp in Open a block here to start an omp chat in the new tab or split, even when Agent starts a different program
+
 ## 1.1.0
 
 ### Added
