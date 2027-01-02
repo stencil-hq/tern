@@ -13,9 +13,14 @@ you pick another) and where a new agent block goes.
 
 omp is the agent Tern is built around: in Tern it draws its conversation
 natively (Settings › Terminal › Programs › Native program surfaces).
-`tern plain omp` runs it with its own terminal interface once, in any shell;
+To have omp run its own terminal interface every time, turn off Settings ›
+Agents › omp › Open omp in Tern's chat: shells and agent blocks opened from
+then on follow it, and other programs keep their native surfaces.
+`tern plain omp` runs omp's own interface once, in any shell;
 in zsh, bash, fish and nushell `TERN_TSP=0 omp` does the same. Both work
 for an agent that would open as an ACP chat too (`tern plain claude`).
+`command` is no way around the chat: `command omp` opens what `omp` does,
+and `command claude` what `claude` does.
 **Install omp** installs the newest stable omp, keeps it up to
 date in the background and makes it the `omp` in every Tern terminal;
 **Check for omp updates** checks now and **Stop managing omp** leaves it to

@@ -5,11 +5,11 @@
 //! of the window, and on a phone whether they reach it while Tern is closed
 //! and whether the Lock Screen shows what the agents do), Hibernation (when
 //! idle panes' programs sleep to free memory and how they wake);
-//! on desktop also ACP chats (typed agent CLIs open as ACP chats, Claude's
-//! thinking), a group per built-in agent (its CLI and adapter, whether it
-//! opens as one and uses its own file and terminal tools), Custom agents
-//! (the user's own ACP commands) and MCP servers (what agents' sessions
-//! get).
+//! on desktop also omp (whether it opens in Tern's chat), ACP chats (typed
+//! agent CLIs open as ACP chats, Claude's thinking), a group per built-in
+//! agent (its CLI and adapter, whether it opens as one and uses its own file
+//! and terminal tools), Custom agents (the user's own ACP commands) and MCP
+//! servers (what agents' sessions get).
 //!
 //! Agent rows read [`crate::agents::Agents`], which detects off the UI
 //! thread; the page rebuilds when its answer or an install changes
@@ -37,7 +37,7 @@ use tern_surface::{Chat, MessageTimes};
 
 use super::{At, TernPrefsModel};
 #[cfg(desktop)]
-use crate::settings::agents::{CustomAgent, McpServer};
+use crate::settings::agents::{CustomAgent, McpServer, OMP};
 use crate::{
 	settings::{
 		AgentPlacement, DEFAULT_AGENT, HibernateSettings, MAX_HIBERNATE_IDLE_MINUTES,
@@ -62,6 +62,8 @@ pub fn build(doc: &mut Document, prefs: kit::Prefs, model: &mut TernPrefsModel) 
 	live_voice(doc, prefs, model);
 	notifications(doc, prefs, model);
 	hibernation(doc, prefs, model, cfg!(wasm));
+	#[cfg(desktop)]
+	omp(doc, prefs, model);
 	#[cfg(desktop)]
 	acp_chats(doc, prefs, model);
 	#[cfg(desktop)]
@@ -809,6 +811,67 @@ fn read_acp_answers(doc: &mut Document, prefs: kit::Prefs, model: &TernPrefsMode
 	}
 }
 
+/// omp: whether it opens in Tern's chat or keeps its own interface
+/// (`keep_tui`). It is no ACP agent, so Open agent commands as ACP chats
+/// doesn't govern it.
+#[cfg(desktop)]
+fn omp(doc: &mut Document, prefs: kit::Prefs, model: &mut TernPrefsModel) {
+	let sec = section(doc, prefs, OMP);
+	let label = stencil_i18n::tr!(
+		"prefs.agents.open_name_in_tern_s_chat",
+		name = stencil_i18n::Arg::Str(OMP)
+	);
+	chat_switch(doc, prefs, model, sec, OMP, OMP, label);
+}
+
+/// A row in `sec` labeled `label` whose switch opens agent `id`, named
+/// `name`, in Tern's chat; off, it keeps its own interface (`keep_tui`).
+#[cfg(desktop)]
+fn chat_switch(
+	doc: &mut Document,
+	prefs: kit::Prefs,
+	model: &mut TernPrefsModel,
+	sec: NodeId,
+	id: &str,
+	name: &str,
+	label: String,
+) {
+	let ctl = row(
+		doc,
+		prefs,
+		sec,
+		&label,
+		&stencil_i18n::tr!(
+			"prefs.agents.typing_command_in_a_new_tern_shell",
+			command = stencil_i18n::Arg::display(&id),
+			name = stencil_i18n::Arg::display(&name)
+		),
+	);
+	super::remote::place_key(doc, prefs, model, ctl, "agents.keep_tui");
+	let on = !host_agents(model).keeps_tui(id);
+	let id = id.to_owned();
+	let sw = doc.mount_component::<Switch>(
+		ctl,
+		Switch::default()
+			.checked(on)
+			.aria_label(label.clone())
+			.title(label),
+	);
+	doc.on_action::<SwitchAction>(sw, move |doc, SwitchAction::Changed(now)| {
+		let id = id.clone();
+		super::with_model(doc, prefs, |m| {
+			let keep = &mut host_agents(m).keep_tui;
+			if *now {
+				keep.retain(|k| *k != id);
+			} else {
+				keep.push(id);
+			}
+		});
+		kit::save_with::<TernPrefsModel>(doc, prefs, At::Host);
+		true
+	});
+}
+
 /// ACP chats: typed agent CLIs open as ACP chats (`auto_acp`); then a group
 /// per built-in agent under its name: its CLI, adapter and install, whether
 /// it opens as an ACP chat (`keep_tui`) and whether it uses its own tools
@@ -881,40 +944,7 @@ fn acp_chats(doc: &mut Document, prefs: kit::Prefs, model: &mut TernPrefsModel) 
 			"prefs.agents.open_name_as_an_acp_chat",
 			name = stencil_i18n::Arg::display(&(name))
 		);
-		let ctl = row(
-			doc,
-			prefs,
-			sec,
-			&label,
-			&stencil_i18n::tr!(
-				"prefs.agents.typing_command_in_a_new_tern_shell",
-				command = stencil_i18n::Arg::display(&(agent.id)),
-				name = stencil_i18n::Arg::display(&(name))
-			),
-		);
-		super::remote::place_key(doc, prefs, model, ctl, "agents.keep_tui");
-		let on = !host_agents(model).keep_tui.contains(&agent.id);
-		let id = agent.id.clone();
-		let sw = doc.mount_component::<Switch>(
-			ctl,
-			Switch::default()
-				.checked(on)
-				.aria_label(label.clone())
-				.title(label),
-		);
-		doc.on_action::<SwitchAction>(sw, move |doc, SwitchAction::Changed(now)| {
-			let id = id.clone();
-			super::with_model(doc, prefs, |m| {
-				let keep = &mut host_agents(m).keep_tui;
-				if *now {
-					keep.retain(|k| *k != id);
-				} else {
-					keep.push(id);
-				}
-			});
-			kit::save_with::<TernPrefsModel>(doc, prefs, At::Host);
-			true
-		});
+		chat_switch(doc, prefs, model, sec, &agent.id, name, label);
 		// Agents that never call Tern's file and terminal tools (Pi) have no
 		// such switch: it would do nothing.
 		if agent.host_tools {
@@ -1826,6 +1856,29 @@ mod tests {
 			assert!(app.session.settings.hibernate.wake_on_type);
 			assert!(app.session.settings.hibernate.wake_on_focus);
 			assert_eq!(app.session.settings.hibernate.enabled, enabled);
+		}
+	}
+
+	#[test]
+	fn omps_switch_leaves_the_other_agents_interfaces_alone() {
+		use crate::{session::Session, settings::Settings, view::Tern};
+
+		let mut settings = Settings::default();
+		settings.agents.keep_tui = vec!["claude".into()];
+		let mut app = Tern::new(Session::new(settings, std::env::temp_dir(), true));
+		let prefs = app.prefs.kit;
+		{
+			let mut model = app.prefs.model.borrow_mut();
+			model.settings.clone_from(&app.session.settings);
+			omp(&mut app.ui, prefs, &mut model);
+		}
+		let page = prefs.target(&app.ui);
+		let toggle = app.ui.query_all_in(page, "[role=switch]").unwrap()[0];
+		for kept in [&["claude", "omp"][..], &["claude"]] {
+			app.ui.click(toggle);
+			app.drain_deferred();
+			assert_eq!(app.session.settings.agents.keep_tui, kept);
+			assert!(app.session.settings.native_surfaces);
 		}
 	}
 

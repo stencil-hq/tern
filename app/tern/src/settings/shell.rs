@@ -64,6 +64,19 @@ pub fn acp_var(agents: &agents::AgentSettings) -> (String, String) {
 	(String::from(ACP_ENV), String::from(value))
 }
 
+/// Omp's own switch, documented in docs/src/protocol/handshake.md: `0` in
+/// its environment keeps it from asking for native surfaces, so it draws its
+/// own terminal interface. Other programs ignore it.
+const OMP_NATIVE_ENV: &str = "PI_TUI_NATIVE";
+
+/// A new pane's [`OMP_NATIVE_ENV`] from `agents`: `0` when omp keeps its own
+/// interface, else `None`, which leaves a value the user exports alone.
+pub fn omp_var(agents: &agents::AgentSettings) -> Option<(String, String)> {
+	agents
+		.keeps_tui(agents::OMP)
+		.then(|| (String::from(OMP_NATIVE_ENV), String::from("0")))
+}
+
 /// Environment variables for a new pane: [`EXE_ENV`], [`LENSES_ENV`],
 /// [`LENSES_OFF_ENV`] (the lenses `off`) and [`COMPLETE_ENV`].
 ///

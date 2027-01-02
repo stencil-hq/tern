@@ -1981,6 +1981,21 @@ fn a_pane_names_the_lenses_turned_off_to_its_shell() {
 }
 
 #[test]
+fn only_omp_keeping_its_own_interface_turns_its_native_one_off() {
+	for (name, kept, expected) in
+		[("envomp", r#"["omp"]"#, "native[0]"), ("envnoomp", r#"["claude"]"#, "native[]")]
+	{
+		let config = settings_dir(name, &format!(r#"{{"agents": {{"keep_tui": {kept}}}}}"#));
+		let d = daemon_with(name, &[("TERN_CONFIG_DIR", config.to_str().expect("UTF-8"))]);
+		let (script, welcome) = connect_cli(&d.socket);
+		let id = welcome.ids + 1;
+		script.start(pane(id, "/bin/sh", &["-c", "echo \"native[$PI_TUI_NATIVE]\"; sleep 30"]));
+		capture_until(&script, id, "omp's switch", |t| t.contains(expected));
+		let _ = std::fs::remove_dir_all(&config);
+	}
+}
+
+#[test]
 fn panes_start_from_a_login_environment_not_the_daemons_starters() {
 	let d = daemon_with("cleanenv", &[
 		("NO_COLOR", "1"),
