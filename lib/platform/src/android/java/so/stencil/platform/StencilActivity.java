@@ -2165,23 +2165,31 @@ public final class StencilActivity extends NativeActivity {
             send(PREEDIT, "", 0, 0);
             if (!text.isEmpty()) {
                 send(COMMIT, text, 0, 0);
-                base += text.length();
-                committed.append(text);
-                int line = committed.lastIndexOf("\n") + 1;
-                if (line > 0) {
-                    committed.delete(0, line);
-                }
-                int excess = committed.length() - COMMITTED_TAIL;
-                if (excess > 0) {
-                    // Never keep the low half of a surrogate pair at the start.
-                    if (Character.isLowSurrogate(committed.charAt(excess))) {
-                        excess++;
-                    }
-                    committed.delete(0, excess);
-                }
+                remember(text);
             }
             releaseReturn();
             updateSelection();
+        }
+
+        /**
+         * Adds {@code text}, now in native code before the editable, to the committed
+         * tail: the editable starts after it.
+         */
+        private void remember(String text) {
+            base += text.length();
+            committed.append(text);
+            int line = committed.lastIndexOf("\n") + 1;
+            if (line > 0) {
+                committed.delete(0, line);
+            }
+            int excess = committed.length() - COMMITTED_TAIL;
+            if (excess > 0) {
+                // Never keep the low half of a surrogate pair at the start.
+                if (Character.isLowSurrogate(committed.charAt(excess))) {
+                    excess++;
+                }
+                committed.delete(0, excess);
+            }
         }
 
         /**
@@ -2676,9 +2684,18 @@ public final class StencilActivity extends NativeActivity {
                 return true;
             }
             if (kind == KEY_DOWN || kind == KEY_REPEAT) {
+                String typed = keyText(event);
                 if (event.getKeyCode() == KeyEvent.KEYCODE_DEL) {
                     // The input method drops the character it deleted from its own copy.
                     takeCommitted(1, true);
+                } else if (!typed.isEmpty() && composing.length() == 0 && !event.isCtrlPressed()
+                        && !event.isAltPressed() && !event.isMetaPressed()) {
+                    // A character key types its character, as in a text view: Samsung
+                    // Keyboard sends symbols and Space as keys, then re-marks the word
+                    // before them to compose on. Forgotten, that word's region fell
+                    // outside the tail, nothing was marked and the word went in twice.
+                    remember(typed);
+                    updateSelection();
                 } else {
                     // Other keys change the field in ways no mirror follows.
                     committed.setLength(0);

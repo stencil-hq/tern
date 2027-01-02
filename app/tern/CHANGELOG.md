@@ -411,6 +411,7 @@ versions (`src/changelog.rs`).
 - On phones, expanding unchanged lines in a chat diff could show the wrong lines or crash after a hunk that only deletes lines
 - Server-rendered React pages in a browser block reported a hydration mismatch, such as Next.js's "1 Issue" badge
 - On Android 13 and later, the screen jumped when the keyboard opened or closed instead of moving with it
+- With Samsung Keyboard, Korean text typed in a terminal after a space or symbol could go in twice
 - The button for returning to the latest message on a phone was missing when you scrolled back less than a screen; it is now a small round arrow, without the turn number
 - On Android, a key tapped on the key row while the keyboard was composing a word was lost
 - In Needs you, notifications no longer cover the Ask Carly bar or open when you tap it, and Carly's answer no longer covers Back, Chat and Done when the sheet is half open
