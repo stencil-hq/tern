@@ -13,6 +13,10 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Changed
+
+- Long-running windows cap cached Git author avatars, SQLite image thumbnails, browser favicons, and closed attachment temp files instead of letting them accumulate in memory and VRAM
+
 ## 1.1.0
 
 ### Added

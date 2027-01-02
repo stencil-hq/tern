@@ -11,7 +11,7 @@
 //! uploaded via [`Document::add_image_for`] (owned by `body`) and every live
 //! disc repaints with it.
 
-use std::{cell::RefCell, rc::Rc};
+use std::{cell::RefCell, collections::VecDeque, rc::Rc};
 
 use stencil_git::{forge, repos::Repos};
 use stencil_hash::HashMap;
@@ -22,8 +22,53 @@ use stencil_ui::{
 
 use crate::view::Tern;
 
+/// Most author avatar textures kept uploaded on `body` at once per window.
+const MAX_AVATARS: usize = 256;
+
+/// Shared map of uploaded avatar textures and refcounted mounted disc emails,
+/// so every [`AuthorAvatar`] automatically tracks visibility for
+/// memory-pressure recovery without changing call sites.
+#[derive(Default)]
+struct Store {
+	images:  HashMap<String, ImageKey>,
+	mounted: HashMap<String, usize>,
+}
+
 /// Uploaded pictures by lowercase email, shared with the painters.
-pub type Images = Rc<RefCell<HashMap<String, ImageKey>>>;
+#[derive(Clone, Default)]
+pub struct Images(Rc<RefCell<Store>>);
+
+impl Images {
+	/// Whether an uploaded texture is currently cached for lowercase `email`.
+	pub fn contains(&self, email: &str) -> bool {
+		self.0.borrow().images.contains_key(email)
+	}
+
+	fn inc_mounted(&self, key: &str) {
+		if !key.is_empty() {
+			*self
+				.0
+				.borrow_mut()
+				.mounted
+				.entry(key.to_owned())
+				.or_insert(0) += 1;
+		}
+	}
+
+	fn dec_mounted(&self, key: &str) {
+		if key.is_empty() {
+			return;
+		}
+		let mut store = self.0.borrow_mut();
+		if let Some(count) = store.mounted.get_mut(key) {
+			if *count <= 1 {
+				store.mounted.remove(key);
+			} else {
+				*count -= 1;
+			}
+		}
+	}
+}
 
 /// Revision counter provided on the document body whenever new avatar pictures
 /// arrive, so live [`AuthorAvatar`] components repaint.
@@ -33,8 +78,10 @@ struct AvatarRevision(u64);
 /// The avatar registry.
 #[derive(Default)]
 pub struct Avatars {
-	/// Uploaded pictures.
+	/// Uploaded pictures and mounted-disc tracking.
 	images: Images,
+	/// Recency queue of email keys for bounded eviction.
+	order:  VecDeque<String>,
 	/// Bumped whenever a picture finishes uploading.
 	rev:    u64,
 	/// The followed repository's host, which fetches the pictures.
@@ -47,7 +94,7 @@ pub struct Avatars {
 impl Avatars {
 	/// Shared map of uploaded avatar images.
 	pub fn images(&self) -> Images {
-		Rc::clone(&self.images)
+		self.images.clone()
 	}
 
 	/// Requests an avatar fetch for `email` on the followed repository's host.
@@ -56,11 +103,73 @@ impl Avatars {
 		if trimmed.is_empty() {
 			return;
 		}
-		let images = self.images.borrow();
-		if images.contains_key(trimmed) || images.contains_key(&trimmed.to_lowercase()) {
+		let store = self.images.0.borrow();
+		if store.images.contains_key(trimmed) || store.images.contains_key(&trimmed.to_lowercase()) {
 			return;
 		}
 		repos.avatar(self.host, email, self.github.clone());
+	}
+
+	/// Uploads `data` under lowercase `email` on `body`, evicting the oldest
+	/// entries past [`MAX_AVATARS`] and returning evicted email keys so the
+	/// background cache can allow reloading them later.
+	fn insert_image(
+		&mut self,
+		ui: &mut Document,
+		body: NodeId,
+		key: String,
+		data: ImageData,
+	) -> Vec<String> {
+		let old = self.images.0.borrow().images.get(&key).copied();
+		let image = match old {
+			Some(old) => ui.replace_image_for(body, old, data),
+			None => ui.add_image_for(body, data),
+		};
+		if old.is_some()
+			&& let Some(pos) = self.order.iter().position(|k| k == &key)
+		{
+			self.order.remove(pos);
+		}
+		self.order.push_back(key.clone());
+		self.images.0.borrow_mut().images.insert(key, image);
+		let mut evicted_keys = Vec::new();
+		while self.images.0.borrow().images.len() > MAX_AVATARS {
+			let Some(oldest) = self.order.pop_front() else {
+				break;
+			};
+			if let Some(evicted) = self.images.0.borrow_mut().images.remove(&oldest) {
+				ui.release_image_for(body, evicted);
+				evicted_keys.push(oldest);
+			}
+		}
+		evicted_keys
+	}
+
+	/// Releases every uploaded author avatar (memory pressure), forgets prior
+	/// fetcher deduplication, and re-requests avatars still mounted on screen.
+	pub fn clear(&mut self, ui: &mut Document, repos: &Repos) {
+		repos.forget_avatars();
+		if !self.images.0.borrow().images.is_empty() {
+			let body = ui.body();
+			let keys: Vec<ImageKey> = self
+				.images
+				.0
+				.borrow_mut()
+				.images
+				.drain()
+				.map(|(_, k)| k)
+				.collect();
+			self.order.clear();
+			for key in keys {
+				ui.release_image_for(body, key);
+			}
+			self.rev += 1;
+			ui.provide(body, AvatarRevision(self.rev));
+		}
+		let visible: Vec<String> = self.images.0.borrow().mounted.keys().cloned().collect();
+		for email in visible {
+			self.request(repos, &email);
+		}
 	}
 
 	/// Uploads pictures that arrived from `repos`' hosts and notifies live
@@ -79,12 +188,9 @@ impl Avatars {
 				format: ImageFormat::Rgba8Premul,
 				bytes:  avatar.pixels.iter().flat_map(|px| px.0).collect(),
 			};
-			let old = self.images.borrow().get(&key).copied();
-			let image = match old {
-				Some(old) => ui.replace_image_for(body, old, data),
-				None => ui.add_image_for(body, data),
-			};
-			self.images.borrow_mut().insert(key, image);
+			for evicted in self.insert_image(ui, body, key, data) {
+				repos.forget_avatar(self.host, &evicted);
+			}
 		}
 		self.rev += 1;
 		ui.provide(body, AvatarRevision(self.rev));
@@ -149,13 +255,12 @@ impl RetainedComponent for AuthorAvatar {
 	type State = AuthorAvatarState;
 
 	fn mount(doc: &mut Document, parent: NodeId, props: Self) -> (NodeId, AuthorAvatarState) {
-		let email_key = Rc::new(RefCell::new(props.email.trim().to_lowercase()));
+		let key = props.email.trim().to_lowercase();
+		props.images.inc_mounted(&key);
+		let email_key = Rc::new(RefCell::new(key));
 		let class = avatar_class(&props);
 		let root = doc.mount_component::<stencil_kit::Avatar>(parent, kit_avatar(&props));
-		doc.set_painted(root, Disc {
-			images: Rc::clone(&props.images),
-			email:  Rc::clone(&email_key),
-		});
+		doc.set_painted(root, Disc { images: props.images.clone(), email: Rc::clone(&email_key) });
 		let state = AuthorAvatarState { email_key, images: props.images, class };
 		(root, state)
 	}
@@ -168,7 +273,13 @@ impl RetainedComponent for AuthorAvatar {
 			}
 			state.class = next_class;
 		}
-		*state.email_key.borrow_mut() = props.email.trim().to_lowercase();
+		let next = props.email.trim().to_lowercase();
+		let prev = state.email_key.borrow().clone();
+		if prev != next {
+			state.images.dec_mounted(&prev);
+			props.images.inc_mounted(&next);
+			*state.email_key.borrow_mut() = next;
+		}
 		state.images = props.images.clone();
 		doc.patch_component::<stencil_kit::Avatar>(root, kit_avatar(&props));
 	}
@@ -177,7 +288,9 @@ impl RetainedComponent for AuthorAvatar {
 		let _ = doc.use_context::<AvatarRevision>(root);
 		let has_img = state
 			.images
+			.0
 			.borrow()
+			.images
 			.contains_key(state.email_key.borrow().as_str());
 		doc.toggle_class(root, "has-img", has_img);
 		doc.mark_paint(root);
@@ -205,11 +318,19 @@ struct Disc {
 	email:  Rc<RefCell<String>>,
 }
 
+impl Drop for Disc {
+	fn drop(&mut self) {
+		self.images.dec_mounted(self.email.borrow().as_str());
+	}
+}
+
 impl Painted for Disc {
 	fn paint(&mut self, cx: &mut PaintCx<'_>) {
 		let Some(key) = self
 			.images
+			.0
 			.borrow()
+			.images
 			.get(self.email.borrow().as_str())
 			.copied()
 		else {
@@ -250,7 +371,7 @@ pub fn sync(app: &mut Tern) {
 
 #[cfg(test)]
 mod tests {
-	use super::avatar_tooltip;
+	use super::*;
 
 	#[test]
 	fn tooltip_includes_co_authors_after_primary() {
@@ -261,6 +382,146 @@ mod tests {
 				String::from("Linus")
 			]),
 			"Ada <ada@example.com>, Grace Hopper, Linus"
+		);
+	}
+
+	fn sample_image() -> ImageData {
+		ImageData {
+			width:  1,
+			height: 1,
+			format: ImageFormat::Rgba8Premul,
+			bytes:  vec![255, 255, 255, 255],
+		}
+	}
+
+	#[test]
+	fn avatars_evict_oldest_past_cap_and_clear_releases_images() {
+		let mut ui = Document::new();
+		let body = ui.body();
+		let mut avatars = Avatars::default();
+		avatars.insert_image(&mut ui, body, "a0@example.com".into(), sample_image());
+		let first = *avatars
+			.images
+			.0
+			.borrow()
+			.images
+			.get("a0@example.com")
+			.unwrap();
+
+		for i in 1..=(MAX_AVATARS + 5) {
+			avatars.insert_image(&mut ui, body, format!("a{i}@example.com"), sample_image());
+		}
+		assert_eq!(avatars.images.0.borrow().images.len(), MAX_AVATARS);
+		assert!(
+			!avatars
+				.images
+				.0
+				.borrow()
+				.images
+				.contains_key("a0@example.com")
+		);
+		assert!(
+			!ui.release_image_for(body, first),
+			"evicted avatar texture was already released from UI"
+		);
+
+		let latest_key = format!("a{}@example.com", MAX_AVATARS + 5);
+		let latest = *avatars.images.0.borrow().images.get(&latest_key).unwrap();
+
+		let repos = Repos::new(
+			&stencil_git::settings::GitSettings::default(),
+			stencil_thread::Later::default(),
+		);
+		avatars.clear(&mut ui, &repos);
+		assert!(avatars.images.0.borrow().images.is_empty());
+		assert!(
+			!ui.release_image_for(body, latest),
+			"clear released remaining avatar textures from UI"
+		);
+	}
+
+	/// Evicted avatars and avatars cleared under memory pressure forget their
+	/// prior deduplication in the background fetcher and reload from the disk
+	/// cache on re-request (with mounted discs re-requested automatically on
+	/// memory-pressure clear).
+	#[cfg(desktop)]
+	#[test]
+	fn evicted_and_cleared_avatars_reload_from_background_cache() {
+		use sha2::Digest as _;
+
+		let dir = tempfile::tempdir().expect("tempdir");
+		let cache = dir.path().join("avatars-v1");
+		std::fs::create_dir_all(&cache).expect("cache dir");
+		let rgba =
+			vec![255u8; (stencil_git::avatars::SIZE * stencil_git::avatars::SIZE * 4) as usize];
+		let email = "a0@example.com";
+		let mut hasher = sha2::Sha256::new();
+		hasher.update(email.as_bytes());
+		let hash: String = hasher
+			.finalize()
+			.iter()
+			.map(|b| format!("{b:02x}"))
+			.collect();
+		std::fs::write(cache.join(format!("{hash}.rgba")), &rgba).expect("write cached rgba");
+
+		let mut repos = Repos::new(
+			&stencil_git::settings::GitSettings::default(),
+			stencil_thread::Later::default(),
+		);
+		let (wake_tx, wake_rx) = flume::unbounded();
+		repos.set_wake(stencil_thread::Wake::Channel(wake_tx));
+		repos.run_here(Some(dir.path().to_path_buf()), || None);
+
+		let mut ui = Document::new();
+		let body = ui.body();
+		let mut avatars = Avatars::default();
+		// Mount a live disc for a0@example.com so memory-pressure clear knows it
+		// is visible.
+		ui.mount_component::<AuthorAvatar>(
+			body,
+			AuthorAvatar::default()
+				.name("Alice")
+				.email(email)
+				.class("sm")
+				.images(avatars.images()),
+		);
+
+		// 1. Initial fetch loads from disk cache.
+		avatars.request(&repos, email);
+		wake_rx
+			.recv_timeout(std::time::Duration::from_secs(5))
+			.expect("initial avatar arrival");
+		assert!(avatars.poll(&mut ui, &repos));
+		assert!(avatars.images.0.borrow().images.contains_key(email));
+
+		// 2. Evicting past MAX_AVATARS forgets a0 in the background fetcher so
+		//    returning to it reloads the picture.
+		for i in 1..=(MAX_AVATARS + 2) {
+			let evicted =
+				avatars.insert_image(&mut ui, body, format!("a{i}@example.com"), sample_image());
+			for old in evicted {
+				repos.forget_avatar(avatars.host, &old);
+			}
+		}
+		assert!(!avatars.images.0.borrow().images.contains_key(email), "a0 evicted past cap");
+		avatars.request(&repos, email);
+		wake_rx
+			.recv_timeout(std::time::Duration::from_secs(5))
+			.expect("evicted avatar reloads from disk cache");
+		assert!(avatars.poll(&mut ui, &repos));
+		assert!(avatars.images.0.borrow().images.contains_key(email), "evicted avatar recovered");
+
+		// 3. Memory-pressure clear releases textures, forgets all, and
+		//    automatically re-requests mounted discs.
+		avatars.clear(&mut ui, &repos);
+		assert!(avatars.images.0.borrow().images.is_empty());
+		wake_rx
+			.recv_timeout(std::time::Duration::from_secs(5))
+			.expect("mounted avatar re-requested after clear");
+		assert!(avatars.poll(&mut ui, &repos));
+		assert!(
+			avatars.images.0.borrow().images.contains_key(email),
+			"mounted on-screen avatar recovered after memory pressure"
 		);
 	}
 }

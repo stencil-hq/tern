@@ -7946,7 +7946,7 @@ fn sync_author_popover(app: &mut Tern, id: u64) {
 	let list_h = (row_count as f32 * AF_ROW_H).min(AF_LIST_MAX_H);
 	let row_authors = Rc::clone(&authors);
 	let row_selected = Rc::clone(&selected);
-	let row_images = Rc::clone(&images);
+	let row_images = images.clone();
 	let mut input = NodeId::default();
 	let mut list: Option<NodeId> = None;
 	ui!(patch &mut app.ui, layer =>
@@ -8004,7 +8004,7 @@ fn sync_author_popover(app: &mut Tern, id: u64) {
 					selection={ItemSelection::Widget}
 					rows={authors.iter().enumerate().map(|(i, a)| {
 						let on = selected.contains(&a.key);
-						let has_img = !a.email.is_empty() && images.borrow().contains_key(&a.email);
+						let has_img = !a.email.is_empty() && images.contains(&a.email);
 						(i as u64, stencil_hash::hash((&a.key, &a.name, &a.email, a.count, on, has_img)))
 					})}
 					estimate={|_, _| AF_ROW_H}
@@ -8068,7 +8068,7 @@ fn sync_author_popover(app: &mut Tern, id: u64) {
 							}
 						</span>
 						<AuthorAvatar name={row_authors[index].name.clone()} email={row_authors[index].email.clone()}
-							class="sm" images={Rc::clone(&row_images)}/>
+							class="sm" images={row_images.clone()}/>
 						<span class="kg-af-who">
 							<span class="nm">{if row_authors[index].name.is_empty() { row_authors[index].email.clone() } else { row_authors[index].name.clone() }}</span>
 							if !row_authors[index].email.is_empty() {
