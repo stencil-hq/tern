@@ -16,6 +16,10 @@ use stencil_settings::settings;
 /// table, which the wasm and iOS builds lack.
 const BUILT_IN: &[&str] = &["claude", "codex", "copilot", "agy", "vibe", "opencode", "pi"];
 
+/// Omp's id in [`AgentSettings::keep_tui`]: no ACP agent, it draws its chat
+/// over the Tern Surface Protocol.
+pub const OMP: &str = "omp";
+
 /// Agent settings for the host that runs the agents and the viewer that
 /// presents their prompts and notifications.
 #[settings]
@@ -29,7 +33,8 @@ pub struct AgentSettings {
 	/// CLIs, `TERN_ACP`). `Some(false)` runs one untouched.
 	#[side(host)]
 	pub auto_acp:               Option<bool>,
-	/// Built-in agent ids that keep their own interface when typed.
+	/// Built-in agent ids, and [`OMP`], that keep their own interface when
+	/// typed.
 	#[side(host)]
 	pub keep_tui:               Vec<String>,
 	/// Your own ACP agents: an id, a name and the command that starts them.
@@ -452,6 +457,11 @@ impl AgentSettings {
 	/// first one typed asks once).
 	pub fn opens_chats(&self) -> bool {
 		self.auto_acp.unwrap_or(false)
+	}
+
+	/// Whether agent `id` keeps its own interface ([`Self::keep_tui`]).
+	pub fn keeps_tui(&self, id: &str) -> bool {
+		self.keep_tui.iter().any(|kept| kept == id)
 	}
 
 	/// Whether agents get Tern's feedback tool ([`Self::feedback_mcp`]).

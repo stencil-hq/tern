@@ -166,4 +166,6 @@ own renderer. omp starts this way.
   in any shell): with it set, don't probe. The [SDKs](sdks.md) report no
   TSP, Tern's `claude`, `codex`, `copilot`, `agy`, `vibe`, `opencode` and `pi` wrappers
   run the CLI itself rather than Tern's chat, and omp draws its text interface. A switch
-  of your own may force your ANSI renderer too (omp has `PI_TUI_NATIVE=0`).
+  of your own may force your ANSI renderer too (omp has `PI_TUI_NATIVE=0`,
+  which Tern sets in new panes while Settings › Agents › omp › Open omp in
+  Tern's chat is off).

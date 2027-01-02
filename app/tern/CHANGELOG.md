@@ -13,6 +13,18 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Added
+
+#### omp & agent chats
+
+- Run omp with its own terminal interface by default, leaving other programs' native surfaces on (Settings › Agents › omp › Open omp in Tern's chat)
+
+### Fixed
+
+#### omp & agent chats
+
+- Settings › Agents › ACP chats names `tern plain claude` as the way to run Claude Code's own interface, as `command claude` opens the chat
+
 ## 1.1.0
 
 ### Added

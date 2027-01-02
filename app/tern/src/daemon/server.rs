@@ -4735,8 +4735,9 @@ impl Daemon {
 			&self.defaults.lenses.off(),
 			self.defaults.looks.surfaces.complete,
 		));
-		// A host preference: this machine's own switch.
+		// Host preferences: this machine's own switches.
 		env.push(crate::settings::acp_var(&settings.agents));
+		env.extend(crate::settings::omp_var(&settings.agents));
 		// A native prompt's shell reports the variables the engine's segments
 		// read and follows its control file.
 		if spawn.prompt.is_some() {
