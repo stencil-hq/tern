@@ -300,3 +300,75 @@ fn a_page_of_side_questions_alone_is_followed_to_the_chats_behind_it() {
 	chat.reply(|p| matches!(p, Pending::Newest), Ok(chats));
 	assert_eq!(chat.app.session.opening, Some(acp::SessionId::new("s1")));
 }
+
+/// Esc puts a side question's answer away in the agents' own interfaces: the
+/// turn that runs beside it goes on.
+#[test]
+fn esc_after_a_side_question_stops_the_turn_only_when_pressed_again() {
+	let esc = |chat: &mut Chat| {
+		let key = tern_sdk::Input::Key(chord("escape"));
+		chat.app.input(&mut chat.ui, key);
+	};
+	let stopping = |chat: &Chat| chat.app.prompts.turn.as_ref().map(|turn| turn.stopping);
+	let hint = "Press Esc again to stop the turn";
+	for answered in [true, false] {
+		let mut chat = Chat::with(init());
+		chat.submit("work", Delivery::Interrupt);
+		chat.ask_aside("why?", "fork");
+		if answered {
+			chat.stream_in("fork", "Because.");
+			chat.aside_reply(Step::Ask, Ok(json!({"stopReason": "end_turn"})));
+		}
+		esc(&mut chat);
+		let status = if answered {
+			AsideStatus::Done
+		} else {
+			AsideStatus::Stopped
+		};
+		assert_eq!(chat.asides()[0].status, status);
+		assert_eq!((stopping(&chat), chat.notices()), (Some(false), vec![hint]));
+		esc(&mut chat);
+		assert_eq!(stopping(&chat), Some(true));
+	}
+
+	let answered = || {
+		let mut chat = Chat::with(init());
+		chat.submit("work", Delivery::Interrupt);
+		chat.app.draft.composer.set("not sent yet", None);
+		chat.ask_aside("why?", "fork");
+		chat.aside_reply(Step::Ask, Ok(json!({"stopReason": "end_turn"})));
+		chat
+	};
+	// A draft in the composer changes nothing about that.
+	let mut chat = answered();
+	esc(&mut chat);
+	assert_eq!((stopping(&chat), chat.notices()), (Some(false), vec![hint]));
+	assert_eq!(chat.app.draft.composer.text, "not sent yet");
+
+	// Anything typed in between is about the turn again, as is an Esc in the
+	// turn of a prompt that waited for this one.
+	let mut typed = answered();
+	let key = tern_sdk::Input::Key(chord("x"));
+	typed.app.input(&mut typed.ui, key);
+	let mut edited = answered();
+	edited
+		.take(&json!({"ev": "edit", "sf": SURFACE, "id": INPUT_ID, "from": 0, "to": 3, "text": "",
+		"cursor": 0, "len": 12}));
+	assert_eq!(edited.app.draft.composer.text, " sent yet");
+	let mut undone = answered();
+	undone.take(&json!({"ev": "undo", "sf": SURFACE, "id": INPUT_ID}));
+	let mut sent = answered();
+	sent.take(&json!({"ev": "send", "sf": SURFACE, "id": INPUT_ID, "text": "not sent yet"}));
+	let mut next = answered();
+	next.submit("then", Delivery::FollowUp);
+	next.reply(|p| matches!(p, Pending::Prompt(_)), Ok(json!({"stopReason": "end_turn"})));
+	for chat in [&mut typed, &mut edited, &mut undone, &mut sent, &mut next] {
+		esc(chat);
+		assert_eq!(stopping(chat), Some(true));
+	}
+	// One that is stopping already needs no second Esc.
+	let mut stopped = answered();
+	stopped.app.cancel_turn(&mut stopped.ui);
+	esc(&mut stopped);
+	assert_eq!((stopping(&stopped), stopped.notices()), (Some(true), Vec::<&str>::new()));
+}

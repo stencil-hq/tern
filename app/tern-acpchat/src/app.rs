@@ -439,6 +439,8 @@ struct Draft {
 	paste:      Paste,
 	/// When an Esc armed the draft's clearing (a second Esc clears it).
 	escaped:    Option<Instant>,
+	/// A side question ended, and no key was pressed since.
+	aside:      bool,
 }
 
 /// What the view keeps between renders.
@@ -568,6 +570,7 @@ impl App {
 				files:      Files::default(),
 				paste:      Paste::new(),
 				escaped:    None,
+				aside:      false,
 			},
 			screen: Screen { main: Main::new(), child: None, logo, dirty: true },
 			news: News::new(&launch.tern_version),

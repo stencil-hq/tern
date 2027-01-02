@@ -121,8 +121,9 @@ even while a turn runs. A copy of the session answers in a note where you
 asked, with the chat's model and settings; the chat itself never sees the
 question or the answer. Tool calls that would need your approval are denied.
 Each question starts from the chat as it is, not from earlier side questions.
-When Antigravity can't copy the session (an old version, or a chat that ran
-subagents), Tern says so and sends nothing to the chat.
+Esc stops a question that is still being answered; to stop a turn that runs
+beside it, press Esc again. When Antigravity can't copy the session (an old
+version), Tern says so and sends nothing to the chat.
 
 ### Usage widgets
 

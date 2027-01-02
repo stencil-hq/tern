@@ -459,6 +459,7 @@ impl App {
 	/// The agent works without a prompt, for `source`.
 	fn start_agent_turn(&mut self, ui: &mut Ui, source: &str) {
 		self.transcript.agent_turn(source, now_ms());
+		self.draft.aside = false;
 		self.prompts.turn = Some(Turn {
 			started:   Instant::now(),
 			age:       None,

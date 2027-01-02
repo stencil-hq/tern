@@ -169,7 +169,8 @@ impl App {
 	pub(super) fn aside_refused(&mut self, note: u64, step: Step, err: RpcError) {
 		tracing::debug!(?step, code = err.code, message = %err.message, "a side question failed");
 		let status = match step {
-			// Antigravity won't fork a session that has run subagents, for one.
+			// An older Antigravity won't fork a session that has run subagents,
+			// for one.
 			Step::Fork => AsideStatus::Failed(stencil_i18n::tr!(
 				"app_btw.unavailable",
 				reason = err.message.as_str()
@@ -234,6 +235,7 @@ impl App {
 		run.ended = true;
 		run.prompt = Vec::new();
 		let fork = run.fork.clone();
+		self.draft.aside = true;
 		self.transcript.with_aside(note, |aside| {
 			aside.status = status;
 			aside.call = None;
@@ -252,8 +254,8 @@ impl App {
 		self.end_aside(note, AsideStatus::Stopped);
 	}
 
-	/// Stops the side questions running (Esc with no turn, the chat moving to
-	/// another session, the agent gone); whether any ran.
+	/// Stops the side questions running (Esc, the chat moving to another
+	/// session, the agent gone); whether any ran.
 	pub(super) fn stop_asides(&mut self) -> bool {
 		let running: Vec<u64> = self
 			.asides

@@ -1111,8 +1111,12 @@ impl Chat {
 
 	/// The user runs `act` with `value` on node `id`, as Tern reports it.
 	fn act(&mut self, id: &str, act: &str, value: Value) {
+		self.take(&json!({"ev": "action", "sf": SURFACE, "id": id, "act": act, "value": value}));
+	}
+
+	/// Tern reports `event`, which the view has a use for.
+	fn take(&mut self, event: &Value) {
 		self.app.render(&mut self.ui);
-		let event = json!({"ev": "action", "sf": SURFACE, "id": id, "act": act, "value": value});
 		let bytes = format!("\x1b_tsp;e;{event}\x1b\\").into_bytes();
 		self.input.send(bytes).expect("the terminal");
 		let input = self
@@ -1121,7 +1125,7 @@ impl Chat {
 			.next(Some(Duration::ZERO))
 			.expect("reading the terminal")
 			.expect("the action");
-		assert!(matches!(input, tern_sdk::Input::Msg(..)), "nothing on {id} takes {act}");
+		assert!(matches!(input, tern_sdk::Input::Msg(..)), "nothing takes {event}");
 		self.app.input(&mut self.ui, input);
 	}
 

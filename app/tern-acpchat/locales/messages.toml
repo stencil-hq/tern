@@ -1528,6 +1528,9 @@ vi = "Nhấn Ctrl+C lần nữa để thoát"
 zh-Hans = "再按一次 Ctrl+C 退出"
 zh-Hant = "再按一次 Ctrl+C 退出"
 
+[app_input.press_esc_again_to_stop]
+en = "Press Esc again to stop the turn"
+
 [app_input.press_esc_again_to_clear]
 en = "Press Esc again to clear the draft"
 ar = "اضغط Esc مرة أخرى لمسح المسودة"

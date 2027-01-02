@@ -460,8 +460,8 @@ impl App {
 					self.reopen_failed(&id, |app| app.session_error(err));
 				}
 			},
-			// Antigravity won't fork a session that has run subagents, for one.
-			// The rewind goes on without the agent's own cut.
+			// An older Antigravity won't fork a session that has run subagents,
+			// for one. The rewind goes on without the agent's own cut.
 			Pending::Fork(Copied { selection, keep: Some(keep) }) => {
 				tracing::debug!(code = err.code, message = %err.message, "a cut was refused");
 				self.new_session_from(keep, selection);
