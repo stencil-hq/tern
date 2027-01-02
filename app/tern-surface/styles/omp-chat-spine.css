@@ -921,7 +921,11 @@
 		   the draft and the bar, so it stops with the composer as on Reader's and Console's boxes */
 		--sp-reach: calc(var(--sp-side) - 8px);
 		/* the paper's fill: the pane's own paper in light, a faint wash over the dark pane */
-		--sp-paper: light-dark(var(--bg-3), var(--fill-1));
+		--sp-paper: color-mix(
+			in srgb,
+			light-dark(var(--bg-3), var(--fill-1)),
+			var(--t1) var(--sf-composer-focus, 0%)
+		);
 		gap: 0;
 		margin: 0 calc(0px - var(--tv-px, 0px)) calc(0px - var(--tv-py, 0px));
 		padding: 20px 0 0;
@@ -954,7 +958,7 @@
 	}
 	/* talking to a /btw note: the strip takes the accent's tint, its top hairline the accent */
 	:scope.sf-dock > .sf-col:not([data-role]):has(> [data-role='omp.editor.btw']) {
-		--sp-paper: var(--accent-tint);
+		--sp-paper: var(--sf-composer-note, var(--accent-tint));
 		background:
 			linear-gradient(
 					to right,

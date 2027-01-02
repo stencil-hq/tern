@@ -1502,7 +1502,8 @@
 		margin-bottom: 10px;
 		padding: calc((40px - var(--sf-lh)) / 2) 12px;
 		border-radius: 6px;
-		background: var(--bg-4);
+		--sf-prompt-fill: color-mix(in srgb, var(--bg-4), var(--t1) var(--sf-composer-focus, 0%));
+		background: var(--sf-prompt-fill);
 		box-shadow: inset 0 0 0 1px var(--l3);
 		transition:
 			box-shadow 0.3s var(--ease),
@@ -1644,7 +1645,7 @@
 		> [data-role='omp.composer.line'] > [data-role='omp.composer.mode'] {
 			padding: 0 calc(var(--bud-f) + var(--sf-cw));
 			font: inherit;
-			background: var(--bg-4);
+			background: var(--sf-prompt-fill);
 			backdrop-filter: none;
 		}
 		> [data-role='omp.composer.line'] > [data-role='omp.composer.mode']::before {
@@ -1656,7 +1657,7 @@
 					rgb(from var(--mode-color) r g b/10%),
 					rgb(from var(--mode-color) r g b/10%)
 				),
-				var(--bg-4);
+				var(--sf-prompt-fill);
 		}
 	}
 	/* the line keeps its place under a bud (omp-composer.css wraps it round the bud), the bud's

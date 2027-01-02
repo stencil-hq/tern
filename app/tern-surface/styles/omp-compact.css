@@ -132,7 +132,7 @@
 			padding: var(--cp-pad-top) var(--cp-pad-x) 8px;
 			gap: 10px;
 			border-radius: 0;
-			background: none;
+			background: var(--sf-composer-wash, transparent);
 			backdrop-filter: none;
 			box-shadow: none;
 			.sf-editor {
@@ -257,6 +257,7 @@
 		}
 		/* the capsule: the draft, clear of the buttons at its end */
 		[data-role='omp.composer.line'] {
+			background: color-mix(in srgb, var(--pop-fill), var(--t1) var(--sf-composer-focus, 0%));
 			grid-column: 2;
 			grid-row: 2;
 			align-items: center;

@@ -94,6 +94,9 @@ fn resizing_a_regular_terminal_changes_how_many_models_fit_not_which_are_availab
 	run(&mut session, &format!("surface-play {:?} until 4", path.display().to_string()));
 	run(&mut session, "wait 500");
 	assert_eq!(visible_choices(&mut session), 3);
+	let ui = &session.app().ui;
+	let caret = ui.query_all(".sf-dock .sf-editor .sf-caret").unwrap()[0];
+	assert!(!ui.visible(caret), "only the model picker has the caret");
 	run(&mut session, "resize 470 740");
 	run(&mut session, "wait 500");
 	assert_eq!(visible_choices(&mut session), 2);

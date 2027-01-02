@@ -2368,6 +2368,11 @@ impl Doc for Tern {
 		let _span = tracing::trace_span!("view_fit").entered();
 		self.stage.reclaim_terms(&mut self.session);
 		self.drain_deferred();
+		if self.ui.focused().is_none() {
+			// A field can relinquish the keys during layout, after the tick
+			// or on an input-only frame. Don't lose the next character.
+			super::keys::refresh(self);
+		}
 		stage::fit_floor(self);
 		stage::fit(self);
 		// Below the banners, which placed themselves in the stage's fit.

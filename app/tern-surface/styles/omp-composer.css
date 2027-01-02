@@ -11,6 +11,41 @@
    specular above content, the neutral pop ladder; folded, small glass (below).
    No ink rings, no brand fringes (apple-craft §3, §5). */
 @scope (.sf-region) {
+	/* The program selects an editor; the host hands the keyboard to the grid.
+	   Both are needed for the prompt's focus shade and its caret. */
+	/* A tmux mirror delegates input to the host grid in the same pane. */
+	:is(
+			.tv:has(> .tv-grid > .tv-input:focus),
+			.tn-body:has(> .tv > .tv-grid > .tv-input:focus) > .tn-tmux-ov > .tv
+		)
+		> .tv-dock
+		> :scope.sf-dock:not(.sf-unfocused, .sf-blurred, .sf-folded):has(
+			[data-role='omp.composer.line'] > .sf-editor.focused,
+			.sf-col[data-role^='omp.editor'] > .sf-editor.focused
+		) {
+		--sf-composer-focus: 7%;
+		--sf-composer-wash: var(--fill-2);
+		--sf-composer-note: var(--accent-tint-strong);
+	}
+	/* Keep the caret's box for IME placement, even when Find or a picker has the keys. */
+	.tv:not(
+			:has(> .tv-grid > .tv-input:focus),
+			.tn-body:has(> .tv > .tv-grid > .tv-input:focus) > .tn-tmux-ov > .tv
+		)
+		> .tv-dock
+		> :scope.sf-dock,
+	:scope.sf-dock:is(.sf-unfocused, .sf-blurred) {
+		[data-role='omp.composer.line'] > .sf-editor .sf-caret,
+		.sf-col[data-role^='omp.editor'] > .sf-editor .sf-caret {
+			visibility: hidden;
+			animation: none;
+		}
+	}
+	:scope.sf-dock [data-role='omp.composer.line'] > .sf-editor:not(.focused) .sf-caret,
+	:scope.sf-dock .sf-col[data-role^='omp.editor'] > .sf-editor:not(.focused) .sf-caret {
+		visibility: hidden;
+		animation: none;
+	}
 	.sf-col[data-role='omp.editor'],
 	.sf-col[data-role^='omp.editor.'] {
 		position: relative;
@@ -20,7 +55,12 @@
 		padding: 11px 14px;
 		gap: 8px;
 		border-radius: 16px;
-		background: var(--composer-face);
+		--sf-prompt-fill: color-mix(
+			in srgb,
+			var(--composer-face),
+			var(--t1) var(--sf-composer-focus, 0%)
+		);
+		background: var(--sf-prompt-fill);
 		backdrop-filter: var(--composer-filter);
 		-stencil-rim: var(--rim);
 		-stencil-backdrop-sense: auto;
@@ -528,7 +568,9 @@
 		height: var(--bud-h);
 		margin: 0;
 		padding: 0 calc(var(--bud-f) + 8px);
-		background: var(--composer-face);
+		background: var(--sf-prompt-fill);
+		/* The attached tab and the prompt change fill in the same frame. */
+		transition: box-shadow 0.15s var(--ease);
 		backdrop-filter: var(--composer-filter);
 		-stencil-shape: shape-union(var(--bud-f), var(--bud-plate), var(--bud-tab));
 		clip-path: inset(-2px -2px 0 -2px);
@@ -567,7 +609,7 @@
 					rgb(from var(--mode-color) r g b/10%),
 					rgb(from var(--mode-color) r g b/10%)
 				),
-				var(--composer-face);
+				var(--sf-prompt-fill);
 			transition-duration: 0s;
 		}
 	}

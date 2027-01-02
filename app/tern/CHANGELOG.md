@@ -13,6 +13,12 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Changed
+
+#### omp & agent chats
+
+- The omp composer changes shade and shows its caret only when it has the keyboard
+
 ## 1.1.0
 
 ### Added

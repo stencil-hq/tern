@@ -165,6 +165,34 @@ fn the_composer_recovers_unclaimed_keys_but_leaves_find_in_focus() {
 }
 
 #[test]
+fn the_composer_takes_the_next_character_when_no_layer_or_control_has_focus() {
+	let mut session = open_draft("draft-focus-typing");
+	let caret = session.app().ui.query_all(".sf-editor .sf-caret").unwrap()[0];
+	for line in [FIND, "window-focus off", "window-focus on", "wait 100"] {
+		run(&mut session, line);
+	}
+	let ui = &session.app().ui;
+	assert!(ui.focused().is_some_and(|f| ui.has_class(f, "find-in")), "Find has the keys");
+	assert!(!ui.visible(caret), "no second caret while Find has the keys");
+
+	// An open layer keeps the keys even if its field loses focus. After
+	// closing it, release the grid and type before the next display tick.
+	run(&mut session, "a11y blur .find-in");
+	assert!(session.app().ui.focused().is_none());
+	run(&mut session, "a11y focus .find-in");
+	run(&mut session, "key Escape");
+	run(&mut session, "a11y blur .tv-input");
+	run(&mut session, "type \"x\"");
+	// Plain typing goes to the program, not through a selection-replacing
+	// `edit` event. The host sees the composer's draft as soon as it is sent.
+	let ui = &session.app().ui;
+	let input = ui.focused().expect("the composer took the keys");
+	let draft = ui.host_text(input).expect("the published composer");
+	assert_eq!(draft.text, format!("{}x{}", &DRAFT[..CARET], &DRAFT[CARET..]));
+	assert!(ui.visible(caret), "the composer has the caret again");
+}
+
+#[test]
 fn typing_right_after_select_all_replaces_the_whole_draft() {
 	let mut session = open_draft("select-all");
 	// No frame passes between ⌘A and the first typed key but the one ⌘A
