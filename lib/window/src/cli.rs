@@ -140,13 +140,17 @@ pub fn start<A: App>() -> Vec<String> {
 	A::argv(args)
 }
 
-/// Starts `A`'s diagnostics ([`stencil_trace`]) as [`App::trace`] adjusts
-/// them: logging to the file of `role` (`<NAME>` for the window,
-/// `<NAME>-serve`, …), or to standard error only for `None` (short
-/// commands).
+/// Starts `A`'s diagnostics with the app's [`App::trace`] settings.
+///
+/// `role` names the log file; `None` logs to stderr only. Desktop windows
+/// (`<NAME>`) mirror diagnostics to stderr in the background.
 pub fn trace<A: App>(role: Option<&str>) {
 	if let Some(role) = role {
-		stencil_trace::init(A::trace(stencil_trace::Config::new(A::DISPLAY_NAME, role)));
+		let mut config = stencil_trace::Config::new(A::DISPLAY_NAME, role);
+		if cfg!(desktop) && role == A::NAME {
+			config = config.with_buffered_stderr();
+		}
+		stencil_trace::init(A::trace(config));
 	} else {
 		let config = stencil_trace::Config::new(A::DISPLAY_NAME, A::NAME);
 		stencil_trace::init(A::trace(config).without_file());

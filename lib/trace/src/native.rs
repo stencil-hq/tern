@@ -19,8 +19,8 @@ use tracing_subscriber::{
 };
 
 use crate::{
-	Config, STDERR_DEFAULT, custom, dependency_level, directives, file, log_default, ours, profile,
-	ring,
+	Config, STDERR_DEFAULT, Stderr, custom, dependency_level, directives, file, log_default, ours,
+	profile, ring, stderr,
 };
 
 /// Where this process writes its log and profiles, the name its files take
@@ -141,7 +141,16 @@ pub fn install(config: Config<'_>) {
 		Some(Err(e)) => (None, Some(e)),
 		None => (None, None),
 	};
-	let stderr_level = if config.stderr {
+	let output = match config.stderr {
+		Stderr::Direct => Ok(Some(stderr::Output::default())),
+		Stderr::Buffered => stderr::Output::buffered().map(Some),
+		Stderr::Off => Ok(None),
+	};
+	let (output, no_stderr) = match output {
+		Ok(output) => (output, None),
+		Err(error) => (None, Some(error)),
+	};
+	let stderr_level = if output.is_some() {
 		dependency_level(&stderr_filter, &ours)
 	} else {
 		LevelFilter::OFF
@@ -164,10 +173,10 @@ pub fn install(config: Config<'_>) {
 				.with_filter(log_filter),
 		)
 	});
-	let stderr_layer = config.stderr.then(|| {
+	let stderr_layer = output.map(|writer| {
 		LogCallbacks::<_, true>(
 			fmt::layer()
-				.with_writer(std::io::stderr)
+				.with_writer(writer)
 				.with_ansi(std::io::stderr().is_terminal())
 				.without_time()
 				.with_filter(stderr_filter),
@@ -214,6 +223,9 @@ pub fn install(config: Config<'_>) {
 	}
 	if let Some(e) = unopened {
 		tracing::warn!(error = %e, "no log file");
+	}
+	if let Some(error) = no_stderr {
+		tracing::warn!(%error, "cannot start the stderr log writer");
 	}
 	let trace_var = var("TRACE");
 	let trace = std::env::var(&trace_var)

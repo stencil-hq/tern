@@ -24,9 +24,10 @@
 //!   call it ([`flush_soon`] asks the thread without waiting). The file moves
 //!   to `<role>.1.log` at 16 MiB (`<role>.2.log` is the oldest kept). Each line
 //!   carries local time and the process id.
-//! - **Standard error**: warnings and errors. A command's own output for the
-//!   person running it (a server's per-connection lines among them) stays
-//!   [`errln!`], with an `info!` of the same line for the file.
+//! - **Standard error**: warnings and errors. A desktop window uses a [buffered
+//!   mirror](Config::with_buffered_stderr). A command's own output (a server's
+//!   per-connection lines among them) stays [`errln!`], with an `info!` of the
+//!   same line for the file.
 //! - **Profile** ([`profile`]): spans and events as a Chrome trace,
 //!   `<dir>/<role>-<time>-<pid>.trace.json`, to open in
 //!   <https://ui.perfetto.dev> or `chrome://tracing`; from launch with
@@ -134,6 +135,8 @@ pub mod ring;
 #[cfg(native)]
 mod sample;
 #[cfg(native)]
+mod stderr;
+#[cfg(native)]
 pub mod summary;
 
 #[cfg(native)]
@@ -194,12 +197,19 @@ pub struct Config<'a> {
 	/// Whether the process writes a log file.
 	#[cfg_attr(wasm, expect(dead_code, reason = "a browser has no files"))]
 	file:    bool,
-	/// Whether the process logs to standard error.
+	/// How the process logs to standard error.
 	#[cfg_attr(wasm, expect(dead_code, reason = "a browser logs to its console"))]
-	stderr:  bool,
+	stderr:  Stderr,
 	/// Crash reports, when the app wants them.
 	#[cfg_attr(wasm, expect(dead_code, reason = "a browser has no files"))]
 	crash:   Option<CrashHooks>,
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Stderr {
+	Direct,
+	Buffered,
+	Off,
 }
 
 /// What the app does around its crash reports
@@ -229,7 +239,7 @@ impl<'a> Config<'a> {
 			log_dir: None,
 			profile: None,
 			file: true,
-			stderr: true,
+			stderr: Stderr::Direct,
 			crash: None,
 		}
 	}
@@ -264,10 +274,21 @@ impl<'a> Config<'a> {
 		Self { profile: Some(directives), ..self }
 	}
 
+	/// Mirrors diagnostics to standard error off the calling thread, for
+	/// windows that must stay responsive even if a terminal or pipe stalls.
+	/// The mirror can drop lines when full or on exit; the file log is
+	/// unaffected.
+	pub const fn with_buffered_stderr(self) -> Self {
+		match self.stderr {
+			Stderr::Off => self,
+			_ => Self { stderr: Stderr::Buffered, ..self },
+		}
+	}
+
 	/// No standard error output: a process whose standard error is a screen
 	/// it draws (a chat in a terminal pane).
 	pub const fn without_stderr(self) -> Self {
-		Self { stderr: false, ..self }
+		Self { stderr: Stderr::Off, ..self }
 	}
 
 	/// No log file: a short command whose standard error is read at once.

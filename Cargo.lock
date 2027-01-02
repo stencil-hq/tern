@@ -9301,6 +9301,7 @@ dependencies = [
 name = "stencil-trace"
 version = "0.1.0"
 dependencies = [
+ "flume",
  "jiff",
  "libc",
  "log",
