@@ -391,6 +391,34 @@ public final class ImeReplayTest {
         check("swiftkey's foreign region replaces nothing", k, "hello world.so");
     }
 
+    /**
+     * Samsung Keyboard 5.9 in Korean sends Space and symbols as key events, then
+     * re-marks the text before the cursor, up to the syllable before the key, and
+     * composes over it: "안 안" taken up again as "안 녕", "한-" as "한-둘". The
+     * key's character belongs to the text it re-marks.
+     */
+    private static void samsungRemarksAfterKey() {
+        String[][] words = {{"안", " ", "안 녕"}, {"한", "-", "한-둘"}};
+        int[] keys = {KeyEvent.KEYCODE_SPACE, KeyEvent.KEYCODE_MINUS};
+        for (int n = 0; n < words.length; n++) {
+            String[] w = words[n];
+            int key = keys[n];
+            start(false, "");
+            Keyboard k = new Keyboard("samsung after '" + w[1] + "'");
+            k.batch(() -> k.ic().setComposingText(w[0], 1));
+            k.batch(() -> k.ic().finishComposingText());
+            k.call(() -> k.ic().sendKeyEvent(new KeyEvent(KeyEvent.ACTION_DOWN, key)));
+            k.call(() -> k.ic().sendKeyEvent(new KeyEvent(KeyEvent.ACTION_UP, key)));
+            int end = k.ic().getSurroundingText(0, 0, 0).getOffset();
+            k.batch(() -> {
+                k.ic().setComposingRegion(end - 2, end);
+                k.ic().setComposingText(w[2], 1);
+            });
+            k.batch(() -> k.ic().finishComposingText());
+            check("samsung re-marks the word before '" + w[1] + "'", k, w[2]);
+        }
+    }
+
     /** No edit since the first {@code from} deleted native text. */
     private static void noDeletion(int from) {
         for (String edit : sim.edits.subList(from, sim.edits.size())) {
@@ -824,6 +852,7 @@ public final class ImeReplayTest {
                 () -> {
                     if (!field) {
                         swiftKeyForeignRegion();
+                        samsungRemarksAfterKey();
                     }
                 },
                 () -> {
