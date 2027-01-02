@@ -19,6 +19,9 @@ Try these checks offline in an already open ACP chat. Leave the draft unsent.
 3. Switch to another pane. The pills should disappear and return when you
    refocus the composer. Clear the draft and check that no pills remain.
 
+4. Enter `~~~`, `/hide`, `~~~~`, and `/review` on separate lines. Only
+   `/review` should have a pill: the longer closing fence ends the code block.
+
 To remove the example:
 
 ```sh

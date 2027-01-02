@@ -24,9 +24,19 @@ local function endsWord(text: string, last: number): boolean
 		or text:find("^[.:]+$", last + 1) ~= nil
 end
 
+-- A block fence can be indented by up to three spaces.
+local function startsLine(text: string, first: number): boolean
+	local pos = first - 1
+	while pos > 0 and first - pos <= 3 and text:sub(pos, pos) == " " do
+		pos -= 1
+	end
+	return pos == 0 or text:sub(pos, pos) == "\n"
+end
+
 local function tokens(text: string): (Batches, Batches)
 	local commands: Batches, skills: Batches = {}, {}
 	local fence: string? = nil
+	local inline: string? = nil
 	local at = 1
 	while true do
 		local first = text:find("[/$`~]", at)
@@ -39,14 +49,25 @@ local function tokens(text: string): (Batches, Batches)
 		if sigil == "`" or sigil == "~" then
 			local run = text:match(if sigil == "`" then "^`+" else "^~+", first) :: string
 			at = first + #run
-			if run == fence then
-				fence = nil
-			elseif not fence and (sigil == "`" or #run >= 3) then
+			if fence then
+				-- A closer may be longer, but must be alone on its line.
+				if #run >= #fence and sigil == fence:sub(1, 1) and startsLine(text, first)
+					and (text:find("^[ \t]*[\r\n]", at) or text:find("^[ \t]*$", at))
+				then
+					fence = nil
+				end
+			elseif inline then
+				if run == inline then
+					inline = nil
+				end
+			elseif #run >= 3 and startsLine(text, first) then
 				fence = run
+			elseif sigil == "`" then
+				inline = run
 			end
 			continue
 		end
-		if fence or (first > 1 and not text:find("^[%s%(%[{<,;:!?'\"]", first - 1)) then
+		if fence or inline or (first > 1 and not text:find("^[%s%(%[{<,;:!?'\"]", first - 1)) then
 			continue
 		end
 
