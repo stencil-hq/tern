@@ -13,6 +13,12 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Fixed
+
+#### omp & agent chats
+
+- The theme list in omp’s `/settings` flickered as you moved the pointer between themes
+
 ## 1.1.0
 
 ### Added

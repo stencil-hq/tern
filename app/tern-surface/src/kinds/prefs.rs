@@ -473,23 +473,14 @@ fn patch(cx: &mut Cx<'_>, node: &Node, m: &mut Mounted, slotted: &[String]) {
 		.filter(|v| v.is_object())
 		.cloned()
 		.unwrap_or(Value::Null);
+	let old = std::mem::replace(&mut pf.editing, editing);
 	let shape = structure(&page, &query, sections, slotted);
 	if pf.shape.as_deref() != Some(shape.as_str()) {
 		let place = (page, query.clone());
 		let arrive = pf.place.as_ref() != Some(&place);
-		let was = std::mem::replace(&mut pf.editing, editing);
 		slotted.clone_into(&mut pf.slotted);
 		ui.toggle_class(doc, "arrive", false);
 		draw_doc(ui, pf, p, &query, arrive);
-		// Kept rows whose editing state flips redraw below.
-		for id in [editing_row(&was), editing_row(&pf.editing)]
-			.into_iter()
-			.flatten()
-		{
-			if let Some((_, drawn)) = pf.rows.get_mut(id) {
-				*drawn = Value::Null;
-			}
-		}
 		if arrive {
 			ui.toggle_class(doc, "arrive", true);
 			if let Some(scroll) = pf.scroll {
@@ -502,31 +493,36 @@ fn patch(cx: &mut Cx<'_>, node: &Node, m: &mut Mounted, slotted: &[String]) {
 		if let Some((_, old)) = pf.focus.take() {
 			ui.toggle_class(old, "focus", false);
 		}
-	} else if pf.editing != editing {
-		// Rows whose editing state flips redraw below.
-		let old = std::mem::replace(&mut pf.editing, editing);
-		for id in [editing_row(&old), editing_row(&pf.editing)]
-			.into_iter()
-			.flatten()
-		{
-			if let Some((_, drawn)) = pf.rows.get_mut(id) {
-				*drawn = Value::Null;
-			}
-		}
 	}
+	let editing_changed = old != pf.editing;
+	let was = editing_row(&old);
+	let open = editing_row(&pf.editing);
 	let terms = terms(&query);
 	for sec in sections {
 		for row in obj(sec).arr("rows") {
 			let Some(id) = row.get("id").and_then(Value::as_str) else {
 				continue;
 			};
-			let Some((el, drawn)) = pf.rows.get(id).cloned() else {
+			let Some((el, drawn)) = pf.rows.get_mut(id) else {
 				continue;
 			};
-			if drawn != *row {
-				draw_row(ui, el, row, &pf.editing, &terms, pf.phone.is_some(), &mut pf.row_seq);
-				pf.rows.insert(id.to_owned(), (el, row.clone()));
+			if drawn == row {
+				if !editing_changed || (was != Some(id) && open != Some(id)) {
+					continue;
+				}
+				// A preview changes only the highlight. Keep the scroller, its
+				// animation and the pointer's press target alive across replies.
+				if was == open
+					&& let Some(menu) = find_class(ui, *el, "pf-menu")
+				{
+					let committed = obj(row).obj("control").and_then(|c| c.str("value"));
+					let value = choice_highlight(&pf.editing, committed.unwrap_or_default());
+					preview_value(ui, menu, value);
+					continue;
+				}
 			}
+			draw_row(ui, *el, row, &pf.editing, &terms, pf.phone.is_some(), &mut pf.row_seq);
+			row.clone_into(drawn);
 		}
 	}
 	if let Some(sheet) = pf.phone {
@@ -950,13 +946,9 @@ fn draw_row(
 		set_changed(ui, el, r, resettable);
 		return;
 	}
-	// A menu already open (the program moved its highlight) must not pop in
-	// again.
-	let open_menu = find_class(ui, el, "pf-menu");
-	let was_open = open_menu.is_some();
-	// The rebuilt menu starts at the top; hovering a scrolled one previews an
-	// option, which rebuilds it, so its scroll offset carries over.
-	let menu_scroll = open_menu.map(|m| ui.node(m).scroll);
+	// A row redrawn while its menu is open keeps the scroll offset and
+	// doesn't replay the menu's entrance animation.
+	let menu_scroll = find_class(ui, el, "pf-menu").map(|m| ui.node(m).scroll);
 	*row_seq = row_seq.wrapping_add(1);
 	let seq = *row_seq;
 	let staging = ui.create(Tag::Div);
@@ -993,11 +985,11 @@ fn draw_row(
 			"switch" => switch(ui, slot, c.flag("on"), label),
 			"choice" => {
 				choice(ui, slot, c, edit.then_some(editing), label);
-				if was_open && let Some(menu) = find_class(ui, slot, "pf-menu") {
+				if let Some(at) = menu_scroll
+					&& let Some(menu) = find_class(ui, slot, "pf-menu")
+				{
 					ui.add_class(menu, "still");
-					if let Some(at) = menu_scroll {
-						ui.set_scroll(menu, at[0], at[1]);
-					}
+					ui.set_scroll(menu, at[0], at[1]);
 				}
 			},
 			"number" => number(ui, slot, c, label),
@@ -1131,13 +1123,21 @@ fn segmented(style: Option<&str>, labels: &[&str]) -> bool {
 	}
 }
 
+/// Without an explicit preview, highlight the committed option.
+fn choice_highlight<'a>(editing: &'a Value, value: &'a str) -> &'a str {
+	editing
+		.get("option")
+		.and_then(Value::as_str)
+		.unwrap_or(value)
+}
+
 /// A choice: `.pf-seg` segments, or a popup button with its menu open
 /// while the program edits the row.
 fn choice(ui: &mut UiDoc, slot: NodeId, c: Props<'_>, editing: Option<&Value>, label: &str) {
 	let value = c.str("value").unwrap_or_default();
 	let opts = options(c);
 	let labels: Vec<&str> = opts.iter().map(|o| o.label).collect();
-	let highlight = editing.map(|e| e.get("option").and_then(Value::as_str).unwrap_or(value));
+	let highlight = editing.map(|e| choice_highlight(e, value));
 	prefs::choice_frame(
 		ui,
 		slot,
@@ -1167,6 +1167,40 @@ fn choice(ui: &mut UiDoc, slot: NodeId, c: Props<'_>, editing: Option<&Value>, l
 			}
 		},
 	);
+}
+
+/// A reply carries a value, not a row. Keep the pointer's exact choice
+/// across echoes; otherwise use the first match, as `choice_frame` does.
+fn preview_value(ui: &mut UiDoc, menu: NodeId, value: &str) {
+	let matches =
+		|&item: &NodeId| ui.attr(item, "data-v").and_then(|v| v.text()).as_deref() == Some(value);
+	let target = ui
+		.hovered_within(menu)
+		.and_then(|hit| {
+			ui.inclusive_ancestors(hit)
+				.find(|&n| ui.parent(n) == Some(menu))
+		})
+		.filter(matches)
+		.or_else(|| ui.children(menu).iter().copied().find(matches));
+	highlight_option(ui, menu, target);
+}
+
+/// Move the single menu cursor without touching the committed value.
+fn highlight_option(ui: &mut UiDoc, menu: NodeId, target: Option<NodeId>) {
+	let current = ui
+		.children(menu)
+		.iter()
+		.copied()
+		.find(|&item| ui.has_class(item, "sel"));
+	if current == target {
+		return;
+	}
+	if let Some(item) = current {
+		ui.toggle_class(item, "sel", false);
+	}
+	if let Some(item) = target {
+		ui.add_class(item, "sel");
+	}
 }
 
 /// The numeric keys of `labels`, sorted; empty for arithmetic steps.
@@ -1642,7 +1676,7 @@ fn collect_multi(ui: &UiDoc, el: NodeId, out: &mut Vec<(String, bool)>) {
 	}
 }
 
-/// Pointer over a menu option: preview it once per option.
+/// Pointer over a menu option: highlight the row, send its value.
 fn on_hover(st: &mut State, ui: &mut UiDoc, e: &Event, id: &str) {
 	let Some(mi) = ui
 		.inclusive_ancestors(e.target)
@@ -1656,15 +1690,13 @@ fn on_hover(st: &mut State, ui: &mut UiDoc, e: &Event, id: &str) {
 	if ui.has_class(mi, "sel") {
 		return;
 	}
-	for o in ui.children(menu).to_vec() {
-		ui.toggle_class(o, "sel", o == mi);
-	}
-	st.dirty = true;
 	let (Some(v), Some(row)) =
 		(attr(ui, mi, "data-v"), ui.ancestors(mi).find_map(|n| attr(ui, n, "data-row")))
 	else {
 		return;
 	};
+	highlight_option(ui, menu, Some(mi));
+	st.dirty = true;
 	st.event(json!({ "ev": "select", "id": id, "item": format!("{row}={v}") }));
 }
 

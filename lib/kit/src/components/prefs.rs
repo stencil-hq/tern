@@ -3567,10 +3567,15 @@ pub fn choice_frame<'a>(
 	};
 	let menu = part(ui, wrap, Tag::Div, "pop pf-menu");
 	ui.set_attr(menu, "role", "menu");
+	// A value alone identifies the first matching row, not every duplicate.
+	let mut highlighted = false;
 	for option in data.options {
 		let item = part(ui, menu, Tag::Button, "mi");
 		ui.toggle_class(item, "cur", option.value == data.value);
-		ui.toggle_class(item, "sel", option.value == highlight);
+		if !highlighted && option.value == highlight {
+			ui.add_class(item, "sel");
+			highlighted = true;
+		}
 		ui.toggle_class(item, "two", option.detail.is_some());
 		ui.set_attr(item, "role", "menuitemradio");
 		ui.set_attr(item, "aria-checked", (option.value == data.value).to_string());

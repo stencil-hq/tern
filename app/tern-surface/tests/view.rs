@@ -22218,6 +22218,128 @@ fn prefs_number_disables_both_steps_until_the_limits_are_valid() {
 }
 
 #[test]
+fn prefs_theme_previews_keep_the_scrolled_menu_and_an_in_flight_click() {
+	let options: Vec<_> = (0..30)
+		.map(|i| json!({"value": format!("theme{i}")}))
+		.collect();
+	let editing = |i: usize| json!({"row": "theme.light", "option": format!("theme{i}")});
+	let mut pane = Pane::new();
+	pane.main(&[json!({"id": "pf", "k": "prefs", "p": {
+		"title": "Settings", "page": "a", "pages": [{"id": "a", "label": "Appearance"}],
+		"editing": editing(0),
+		"sections": [{"id": "s", "page": "a", "rows": [{
+			"id": "theme.light", "label": "Light theme",
+			"control": {"k": "choice", "value": "theme0", "options": options, "style": "menu"},
+		}]}],
+	}})]);
+	pane.now += 500.0;
+	pane.sync();
+	let menu = all(&pane, ".pf-menu")[0];
+	let items = all(&pane, ".pf-menu .mi");
+	pane.app.ui.set_scroll(menu, 0.0, 340.0);
+	pane.sync();
+	let scroll = pane.app.ui.node(menu).scroll;
+	assert!(scroll[1] > 0.0);
+	for i in [12, 13] {
+		let at = pane.middle(items[i]);
+		pane.move_to(at);
+		assert_eq!(pane.events(), [
+			json!({"ev": "select", "sf": "s1", "id": "pf", "item": format!("theme.light=theme{i}")})
+		]);
+		if i == 13 {
+			pane.press(at, 1);
+		}
+		pane.frame(json!([["set", "pf", {"editing": editing(i)}]]));
+		pane.sync();
+		assert_eq!(all(&pane, ".pf-menu .mi.sel"), [items[i]]);
+		assert_eq!(pane.app.ui.node(menu).scroll, scroll);
+		if i == 13 {
+			pane.release(at);
+		}
+	}
+	assert_eq!(pane.events(), [
+		json!({"ev": "change", "sf": "s1", "id": "pf", "item": "theme.light", "value": "theme13"})
+	]);
+
+	// A keyboard preview moves the highlight independently of the pointer and
+	// the check.
+	pane.frame(json!([["set", "pf", {"editing": editing(14)}]]));
+	pane.sync();
+	assert_eq!(all(&pane, ".pf-menu .mi.sel"), [items[14]]);
+	assert_eq!(all(&pane, ".pf-menu [aria-checked=true]"), [items[0]]);
+}
+
+fn prefs_level_menu(values: [&str; 4]) -> Pane {
+	let options = values.map(|value| json!({"value": value}));
+	let mut pane = Pane::new();
+	pane.main(&[json!({"id": "pf", "k": "prefs", "p": {
+		"title": "Settings", "page": "a", "pages": [{"id": "a", "label": "Appearance"}],
+		"editing": {"row": "level", "option": "off"},
+		"sections": [{"id": "s", "page": "a", "rows": [{
+			"id": "level", "label": "Level",
+			"control": {"k": "choice", "value": "off", "style": "menu", "options": options},
+		}]}],
+	}})]);
+	pane.now += 500.0;
+	pane.sync();
+	pane
+}
+
+#[test]
+fn prefs_menu_previews_clear_the_previous_highlight() {
+	let mut pane = prefs_level_menu(["off", "off", "low", "high"]);
+	let items = all(&pane, ".pf-menu .mi");
+	let highlighted = |pane: &Pane| all(pane, ".pf-menu .mi.sel");
+	assert_eq!(highlighted(&pane), [items[0]]);
+	for (value, index) in [("low", 2), ("high", 3)] {
+		pane.frame(json!([["set", "pf", {"editing": {"row": "level", "option": value}}]]));
+		pane.sync();
+		assert_eq!(highlighted(&pane), [items[index]]);
+	}
+
+	// A stale highlight on low would suppress its next hover event.
+	let low = pane.middle(items[2]);
+	pane.move_to(low);
+	assert_eq!(pane.events(), [
+		json!({"ev": "select", "sf": "s1", "id": "pf", "item": "level=low"})
+	]);
+	assert_eq!(highlighted(&pane), [items[2]]);
+}
+
+#[test]
+fn prefs_menu_hover_distinguishes_rows_that_share_a_value() {
+	let mut pane = prefs_level_menu(["off", "low", "high", "off"]);
+	let items = all(&pane, ".pf-menu .mi");
+	let first = pane.middle(items[0]);
+	let last = pane.middle(items[3]);
+	let highlighted = |pane: &Pane| all(pane, ".pf-menu .mi.sel");
+	let preview = |pane: &mut Pane, value: &str| {
+		pane.frame(json!([["set", "pf", {"editing": {"row": "level", "option": value}}]]));
+		pane.sync();
+	};
+
+	// Move directly between duplicates, then let the keyboard take over.
+	pane.move_to(last);
+	assert_eq!(highlighted(&pane), [items[3]]);
+	pane.move_to(first);
+	assert_eq!(highlighted(&pane), [items[0]]);
+	preview(&mut pane, "low");
+	assert_eq!(highlighted(&pane), [items[1]]);
+
+	// The program echoes only "off". It must not move the highlight to the first
+	// row.
+	pane.move_to(last);
+	assert_eq!(highlighted(&pane), [items[3]]);
+	preview(&mut pane, "off");
+	assert_eq!(highlighted(&pane), [items[3]]);
+	preview(&mut pane, "high");
+	assert_eq!(highlighted(&pane), [items[2]]);
+	pane.move_to(Vec2::ZERO);
+	preview(&mut pane, "off");
+	assert_eq!(highlighted(&pane), [items[0]]);
+}
+
+#[test]
 fn prefs_switch_rows_mark_the_query_as_it_is_typed() {
 	let sections = |on: bool| {
 		json!([{"id": "s", "page": "a", "rows": [{
