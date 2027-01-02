@@ -13,6 +13,12 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Fixed
+
+#### omp & agent chats
+
+- Antigravity chats could show an empty message at the start of an answer or between two commands
+
 ## 1.1.0
 
 ### Added

@@ -79,12 +79,12 @@ fn block_node(transcript: &Transcript, id: &str) -> Option<String> {
 		};
 		let mut i = 0;
 		while i < turn.blocks.len() {
-			let run = read_run(&turn.blocks[i..]);
+			let (run, taken) = read_run(&turn.blocks[i..]);
 			if run.len() > 1 {
 				if run.iter().any(|t| t.id == id) {
 					return Some(format!("main.{}", tools::key(&run[0].id)));
 				}
-				i += run.len();
+				i += taken;
 				continue;
 			}
 			if matches!(&turn.blocks[i], Block::Tool(t) if t.id == id) {
@@ -97,15 +97,28 @@ fn block_node(transcript: &Transcript, id: &str) -> Option<String> {
 }
 
 /// The file reads `blocks` starts with (omp's read group draws a run of two
-/// or more as one card).
-fn read_run(blocks: &[Block]) -> Vec<&Tool> {
-	blocks
-		.iter()
-		.map_while(|b| match b {
-			Block::Tool(tool) if tool.groups_as_read() => Some(&**tool),
-			_ => None,
-		})
-		.collect()
+/// or more as one card), and how many blocks they take up with the [`blank`]
+/// ones between them.
+fn read_run(blocks: &[Block]) -> (Vec<&Tool>, usize) {
+	let mut run = Vec::new();
+	let mut taken = 0;
+	for (i, block) in blocks.iter().enumerate() {
+		match block {
+			Block::Tool(tool) if tool.groups_as_read() => {
+				run.push(&**tool);
+				taken = i + 1;
+			},
+			_ if blank(block) => {},
+			_ => break,
+		}
+	}
+	(run, taken)
+}
+
+/// Whether `block` is a reply without words, which draws nothing. Antigravity
+/// sends one while it waits for a command in the background.
+fn blank(block: &Block) -> bool {
+	matches!(block, Block::Text(text, _) if text.trim().is_empty())
 }
 
 /// The `main` blocks of entry `index` (`item`): one keyed `key` (its id is
@@ -284,15 +297,16 @@ fn turn(
 		let end = assignments
 			.peek()
 			.map_or(turn.blocks.len(), |(block, _)| *block);
-		let run = read_run(&turn.blocks[i..end]);
+		let (run, taken) = read_run(&turn.blocks[i..end]);
 		if run.len() > 1 {
-			i += run.len();
+			i += taken;
 			out.block(tools::reads(&run, &tcx));
 			continue;
 		}
 		i += 1;
 		let block_key = format!("b{at}");
 		match &turn.blocks[at] {
+			block if blank(block) => {},
 			Block::Text(text, _) => {
 				let mut md = ui::md(text.as_str()).key(block_key);
 				// Only the turn's last block is still being written.

@@ -207,6 +207,59 @@ fn a_call_named_like_a_text_block_renders_beside_it() {
 }
 
 #[test]
+fn a_reply_without_words_draws_nothing() {
+	let mut t = Transcript::new();
+	t.submit("hi", 0, 1_000);
+	apply(&mut t, said("\n"), 2_000);
+	let call = json!({"sessionUpdate": "tool_call", "toolCallId": "t1", "title": "make",
+		"kind": "execute", "status": "completed"});
+	apply(&mut t, call, 2_500);
+	apply(&mut t, said("\n\ndone"), 3_000);
+	let nodes = render(&t);
+	let replies = with_role_in(&nodes, "omp.assistant");
+	// The turn's first one stays as its anchor, without anything in it.
+	let drawn: Vec<_> = replies
+		.iter()
+		.map(|reply| reply.child_nodes().len())
+		.collect();
+	assert_eq!(drawn, [0, 1]);
+}
+
+#[test]
+fn a_reply_without_words_does_not_part_the_calls_around_it() {
+	let turn = |updates: &[&str]| {
+		let mut t = Transcript::new();
+		t.submit("hi", 0, 1_000);
+		for update in updates {
+			let update = match update.split_once(' ') {
+				Some((kind, id)) => json!({"sessionUpdate": "tool_call", "toolCallId": id, "title": id,
+					"kind": kind, "status": "completed", "rawInput": {"path": "a.rs"}}),
+				None => said("\n"),
+			};
+			apply(&mut t, update, 2_000);
+		}
+		t
+	};
+	let drawn = |t: &Transcript| {
+		let nodes = render(t);
+		let ids = ["a", "b", "c"].map(|id| tool_node(t, id));
+		for id in ids.iter().flatten() {
+			assert!(at(&nodes, id).is_some(), "{id} is on screen");
+		}
+		let nodes: Vec<_> = nodes
+			.iter()
+			.map(|node| (node.props()["key"].clone(), node.child_nodes().len()))
+			.collect();
+		(nodes, ids)
+	};
+	for calls in [["execute a", "execute b", "execute c"], ["read a", "read b", "execute c"]] {
+		let [a, b, c] = calls;
+		let parted = turn(&["blank", a, "blank", "blank", b, "blank", c, "blank"]);
+		assert_eq!(drawn(&parted), drawn(&turn(&calls)), "{calls:?}");
+	}
+}
+
+#[test]
 fn an_edit_with_a_diff_carries_clawdis_props() {
 	let mut t = Transcript::new();
 	t.submit("rename b", 0, 1_000);
