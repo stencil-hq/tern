@@ -1123,7 +1123,7 @@ impl Overlay for Picker {
 					self.selected = self.rows.first().map(|r| r.id.clone());
 				}
 			},
-			Feed::Config { .. } | Feed::Agents(_) | Feed::TrafficAppend(_) => {},
+			Feed::Config { .. } | Feed::Agents(_) | Feed::Narrow(_) | Feed::TrafficAppend(_) => {},
 		}
 	}
 }

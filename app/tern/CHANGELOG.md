@@ -13,6 +13,13 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Changed
+
+#### omp & agent chats
+
+- An Antigravity subagent's card in the Agents tray says which model and thinking level it runs on (also in `/agents`) and how full its context is, and shows replies without Markdown marks or link targets
+- More than three finished subagents share one card in the Agents tray of agent chats, as in omp chats; click it for the list
+
 ## 1.1.0
 
 ### Added

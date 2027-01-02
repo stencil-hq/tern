@@ -56,6 +56,8 @@ pub struct LocalLog {
 	deliveries: Vec<Delivery>,
 	/// Invalidates the view for messages after the last entry.
 	tail_rev:   u64,
+	/// The last request it made of a model.
+	request:    agy::Request,
 }
 
 #[derive(Debug)]
@@ -76,7 +78,12 @@ impl Deref for LocalLog {
 }
 
 impl LocalLog {
-	fn step(&mut self, step: agy::Step, parent: &str, child: &str) {
+	fn step(&mut self, mut step: agy::Step, parent: &str, child: &str) {
+		if let agy::Step::PlannerResponse { request, .. } = &mut step
+			&& !request.model.is_empty()
+		{
+			self.request = std::mem::take(request);
+		}
 		let Some((index, call, text)) = step.delivered(parent) else {
 			let last_delivery = self.deliveries.last().map(|d| (d.entry, d.block));
 			self
@@ -229,6 +236,14 @@ pub struct Observed<'a> {
 }
 
 impl<'a> Observed<'a> {
+	/// The last request it made of a model, when its agent keeps record.
+	pub(crate) fn request(self) -> Option<&'a agy::Request> {
+		match self.log {
+			Log::Local(log) if !log.request.model.is_empty() => Some(&log.request),
+			_ => None,
+		}
+	}
+
 	/// The local view's revision for deliveries after its last entry.
 	pub(crate) fn tail_rev(self) -> u64 {
 		match self.log {
@@ -306,6 +321,22 @@ impl<'a> Observed<'a> {
 				},
 			})
 		})
+	}
+
+	/// Whether its latest activity is a call, not something it said.
+	pub fn calling(&self) -> bool {
+		let Log::Local(log) = self.log else {
+			return matches!(self.parts().next_back(), Some(ChildPart::Call(_)));
+		};
+		let latest = log.items.iter().rev().find_map(|item| match &item.entry {
+			Entry::Turn(turn) => turn
+				.blocks
+				.iter()
+				.rev()
+				.find(|block| matches!(block, Block::Text(..) | Block::Tool(_))),
+			_ => None,
+		});
+		matches!(latest, Some(Block::Tool(_)))
 	}
 
 	/// Latest activity, keeping reports in order with the calls that preceded
@@ -797,6 +828,10 @@ impl Transcript {
 			output: match &agent.log {
 				Log::Local(log) if !status.settled() => log.last_assistant_text().unwrap_or_default(),
 				_ => tool.map_or_default(|tool| tool.said.clone()),
+			},
+			model: match &agent.log {
+				Log::Local(log) => log.request.model.clone(),
+				Log::Native(_) => String::new(),
 			},
 			session: agent.id.clone(),
 			cancellable: agent.cancellable && !status.settled(),

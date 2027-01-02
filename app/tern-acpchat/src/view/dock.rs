@@ -11,7 +11,7 @@ use std::path::PathBuf;
 use serde_json::Value;
 use stencil_acp::{
 	acp,
-	ext::{AuthKind, AuthStatus, LimitStatus, RateLimit},
+	ext::{AuthKind, AuthStatus, LimitStatus, RateLimit, legacy},
 };
 use tern_sdk::{
 	Node,
@@ -136,6 +136,10 @@ pub struct Dock<'a> {
 	/// The thought level, when the agent has one: the ring draws its value,
 	/// the tooltip says its name.
 	pub effort:      Option<&'a acp::SessionConfigSelectOption>,
+	/// The model's id, empty when the session reports none.
+	pub model_id:    &'a str,
+	/// The models the agent lists by id, one for each thinking level.
+	pub models:      &'a [legacy::Model],
 	/// The mode's name, when there are two or more.
 	pub mode:        Option<&'a str>,
 	/// Context tokens used and the window, when known.
@@ -219,7 +223,12 @@ pub fn nodes(cx: &Dock<'_>, dialog: Option<Node<Msg>>) -> Vec<Node<Msg>> {
 		nodes.push(list.into());
 	}
 	if tray {
-		nodes.push(super::tray::node(cx.transcript, cx.now));
+		let chat = super::tray::Chat {
+			models: cx.models,
+			model:  cx.model_id,
+			window: cx.context.map(|(_, size)| size),
+		};
+		nodes.push(super::tray::node(cx.transcript, chat, cx.now));
 	}
 	nodes.push(column(cx, dialog));
 	nodes
@@ -860,6 +869,8 @@ mod tests {
 			child: None,
 			now: 10_000,
 			model: "Model",
+			model_id: "",
+			models: &[],
 			effort: None,
 			mode: None,
 			context: None,

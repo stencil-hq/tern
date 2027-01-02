@@ -10,7 +10,7 @@ use tern_sdk::wire;
 
 use super::{App, CLAUDE, LogView, Ui, session::By};
 use crate::{
-	Exit,
+	Exit, agy,
 	config::{choices, select_of},
 	model::Tone,
 	osc,
@@ -23,6 +23,7 @@ use crate::{
 		roster::Roster,
 		traffic::Traffic,
 	},
+	transcript::SubagentRow,
 	view,
 };
 
@@ -350,8 +351,17 @@ impl App {
 
 	/// The subagent roster.
 	pub(super) fn open_roster(&mut self) {
-		let roster = Roster::new(self.transcript.subagents());
+		let roster = Roster::new(self.subagent_rows()).narrow(self.screen.narrow);
 		self.overlays.open(roster);
+	}
+
+	/// The roster's rows, each model by its name.
+	pub(super) fn subagent_rows(&self) -> Vec<SubagentRow> {
+		let mut rows = self.transcript.subagents();
+		for row in &mut rows {
+			row.model = agy::named(self.listed_models(), &row.model);
+		}
+		rows
 	}
 
 	/// Opens a child transcript without replacing the parent session.

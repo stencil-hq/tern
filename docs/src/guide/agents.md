@@ -112,7 +112,7 @@ gets a card above the composer. Click one to follow its tool calls and
 replies, or type `/agents` to pick from the list. The transcript is
 read-only. Click **Task** to find the launch in the main chat, or **Back**
 or Esc to return to your draft without stopping the parent. Finished cards
-fold into dots. Claude Code and Codex stream the work over ACP; for
+fold into dots, and more than three of them into one: click it for the list. Claude Code and Codex stream the work over ACP; for
 Antigravity, Tern reads the child transcripts, and the pictures the children
 looked at, saved on the machine running the chat.
 

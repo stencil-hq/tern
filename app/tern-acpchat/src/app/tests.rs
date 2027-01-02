@@ -1320,6 +1320,8 @@ impl Chat {
 			child:       None,
 			now:         10_000,
 			model:       "Model",
+			model_id:    "",
+			models:      &[],
 			effort:      self.app.active_effort(),
 			mode:        None,
 			context:     None,

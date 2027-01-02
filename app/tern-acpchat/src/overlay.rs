@@ -175,6 +175,8 @@ pub enum Feed {
 	Deleted(acp::SessionId),
 	/// The subagent roster changed.
 	Agents(Vec<crate::transcript::SubagentRow>),
+	/// The pane became narrow, as on a phone, or wide again.
+	Narrow(bool),
 	/// ACP traffic recorded since the last feed, oldest first.
 	TrafficAppend(Vec<traffic::Message>),
 	/// The session's config options changed.

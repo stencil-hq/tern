@@ -11,7 +11,7 @@ use std::{
 use flume::{Receiver, Sender};
 use rusqlite::{Connection, OpenFlags};
 use serde::{Deserialize, Serialize};
-use stencil_acp::{acp, registry};
+use stencil_acp::{acp, ext::legacy, registry};
 use stencil_encoding::hex;
 use stencil_hash::HashMap;
 use stencil_thread::{Builder, Qos, Wake};
@@ -22,12 +22,52 @@ pub mod history;
 pub(crate) mod quota;
 mod steps;
 use steps::Progress;
-pub use steps::Step;
+pub use steps::{Request, Step};
 
 /// How many bytes of text go into a prompt that passes earlier messages along.
 /// Antigravity (1.5.32 to 1.6.4) cuts one after 190 KB, and what the user just
 /// wrote stands at its end.
 pub const REWOUND_PROMPT: usize = 128 * 1024;
+
+/// Model `id` of a request as `models` names it, its level apart: `Gemini Neon
+/// · high` for `gemini-4-neon-high`.
+pub(crate) fn named(models: &[legacy::Model], id: &str) -> String {
+	let Some(model) = listed(models, id) else {
+		return id.to_owned();
+	};
+	leveled(model).map_or_else(
+		|| model.name.clone(),
+		|(name, level)| format!("{name} · {}", level.to_lowercase()),
+	)
+}
+
+/// Model `id` of a request without its level, as a session's own model goes
+/// by: `gemini-4-neon` for `gemini-4-neon-high`.
+pub(crate) fn base<'a>(models: &'a [legacy::Model], id: &'a str) -> &'a str {
+	let Some(model) = listed(models, id) else {
+		return id;
+	};
+	let base = leveled(model).and_then(|_| model.id.rsplit_once('-'));
+	match base {
+		// Two models of that name are no levels of one.
+		Some((base, _)) if models.iter().all(|model| model.id != base) => base,
+		_ => &model.id,
+	}
+}
+
+/// The model of `models` that a request with model `id` was made of.
+fn listed<'a>(models: &'a [legacy::Model], id: &str) -> Option<&'a legacy::Model> {
+	// Some are served under a tier's id (`gemini-4-hydrogen-tiered-high`).
+	let id = id.replace("-tiered-", "-");
+	models.iter().find(|model| model.id == id)
+}
+
+/// The name of `model` and its level, when that is part of its id too.
+fn leveled(model: &legacy::Model) -> Option<(&str, &str)> {
+	let (name, level) = model.name.strip_suffix(')')?.rsplit_once(" (")?;
+	let end = model.id.rsplit('-').next()?;
+	end.eq_ignore_ascii_case(level).then_some((name, level))
+}
 
 const POLL: Duration = Duration::from_millis(500);
 const DISCOVERY: u8 = 30;
@@ -573,6 +613,24 @@ mod tests {
 			})
 			.unwrap();
 		result
+	}
+
+	#[test]
+	fn a_request_without_usable_figures_costs_no_step() {
+		let tmp = tempfile::tempdir().unwrap();
+		let (_db, _, log) = fixture(tmp.path());
+		let line = |figure: serde_json::Value| {
+			let step = serde_json::json!({"type": "PLANNER_RESPONSE", "step_index": 1, "status": "DONE",
+				"created_at": "2026-01-02T03:04:05Z", "content": "Hi.", "model": figure,
+				"input_tokens": figure, "cache_read_tokens": figure});
+			format!("{step}\n")
+		};
+		let lines =
+			[line(serde_json::Value::Null), line(serde_json::json!({"n": 1})), LINE.to_owned()];
+		fs::write(log, lines.concat()).unwrap();
+		let mut store = Store::default();
+		store.track("call".into());
+		assert_eq!(poll(&mut store, tmp.path())[0].steps.len(), 3);
 	}
 
 	#[test]
