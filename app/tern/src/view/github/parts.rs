@@ -1,16 +1,17 @@
 //! Pieces every GitHub page draws the same way: times, states, labels,
 //! avatars and Markdown bodies.
 
-use std::{borrow::Cow, convert::Infallible, path::PathBuf};
+use std::{borrow::Cow, cell::RefCell, convert::Infallible, path::Path, rc::Rc};
 
 use stencil_i18n::tr;
-use stencil_markdown_view::{MarkdownHandle, MarkdownView};
+use stencil_markdown_view::{Answer, MarkdownHandle, MarkdownView};
 use stencil_ui::{Document, NodeId, RetainedComponent, Tag};
 use tern_icons::Icon;
 
 use crate::{
 	github::{
 		Repo,
+		attachments::Attachments,
 		model::{IssueStatus, Label, Outcome, PullStatus, epoch},
 	},
 	view::{Tern, git::fmt, notebook::output::Images},
@@ -159,13 +160,15 @@ pub(super) fn diff_fence(path: &str, hunks: &str) -> String {
 #[derive(Clone)]
 pub(super) struct ProseProps<'a> {
 	/// The Markdown.
-	pub source: &'a str,
+	pub source:      &'a str,
+	/// Signed fetch URLs for images in the body.
+	pub attachments: &'a Attachments,
 	/// The repository its `#123` references name.
-	pub repo:   &'a Repo,
+	pub repo:        &'a Repo,
 	/// The block, for its pictures.
-	pub block:  u64,
+	pub block:       u64,
 	/// The window's picture cache.
-	pub images: &'a Images,
+	pub images:      &'a Images,
 }
 
 /// A Markdown body (a description, a comment, a review): GitHub's
@@ -176,8 +179,9 @@ pub(super) struct Prose;
 
 /// A mounted [`Prose`]: its Markdown and the picture revision it showed.
 pub(super) struct ProseState {
-	handle: MarkdownHandle,
-	images: u64,
+	handle:      MarkdownHandle,
+	images:      u64,
+	attachments: Rc<RefCell<Attachments>>,
 }
 
 impl RetainedComponent for Prose {
@@ -192,17 +196,50 @@ impl RetainedComponent for Prose {
 				.source(props.source)
 				.on_prose(move |doc, el, text| autolink(doc, el, text, &repo)),
 		);
-		let handle = props
-			.images
-			.wire(view, props.block, PathBuf::new(), None)
-			.mount(doc, parent);
+		let attachments = Rc::new(RefCell::new(props.attachments.clone()));
+		let look = Rc::clone(&attachments);
+		let cache = props.images.clone();
+		let shots = props.images.clone();
+		let block = props.block;
+		let handle = Images::wire_with(
+			view,
+			move |doc, src| {
+				if let Some(id) = Attachments::upload_id(src)
+					&& let Some(url) = look.borrow().url(id)
+				{
+					return cache.scoped_picture(doc, block, id, url);
+				}
+				let (_, picture, hold) = cache.lookup(doc, block, Path::new(""), None, src);
+				Answer { picture, hold }
+			},
+			move |src, name| {
+				Attachments::upload_id(src)
+					.and_then(|id| shots.scoped_shot(block, id, src, name))
+					.or_else(|| shots.shot(block, Path::new(""), None, src, name))
+			},
+		)
+		.mount(doc, parent);
 		doc.add_class(handle.root, "gh-prose");
 		let root = handle.root;
-		(root, ProseState { handle, images: props.images.revision() })
+		(root, ProseState { handle, images: props.images.revision(), attachments })
 	}
 
 	fn patch(doc: &mut Document, _: NodeId, state: &mut ProseState, props: ProseProps<'_>) {
-		if state.handle.source() != props.source {
+		let retry = {
+			let mut previous = state.attachments.borrow_mut();
+			if *previous == *props.attachments {
+				false
+			} else {
+				// Retry missing images without rebuilding the text when only
+				// signatures for resident pictures rotate.
+				let retry = props.attachments.uploads().any(|id| {
+					previous.url(id).is_none() || !props.images.has_scoped_picture(props.block, id)
+				});
+				*previous = props.attachments.clone();
+				retry
+			}
+		};
+		if retry || state.handle.source() != props.source {
 			state.handle.set_source(doc, props.source);
 		}
 		let revision = props.images.revision();

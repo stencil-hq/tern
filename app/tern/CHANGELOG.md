@@ -13,6 +13,10 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Fixed
+
+- Images attached to private pull requests and issues could stay as chips in GitHub blocks.
+
 ## 1.1.0
 
 ### Added

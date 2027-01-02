@@ -92,6 +92,9 @@ pub enum Key {
 	Host(FileRef, u64),
 	/// A web address.
 	Url(String),
+	/// A signed image, keyed by its owner and stable ID rather than its fetch
+	/// URL.
+	ScopedUrl(u64, String),
 }
 
 /// Where an image's bytes come from.
@@ -190,6 +193,8 @@ struct Entry {
 	encoded: Rc<Encoded>,
 	/// When it was last asked for (a counter).
 	used:    u64,
+	/// The URL a scoped image last tried, until the fetch succeeds.
+	attempt: Option<Box<str>>,
 }
 
 impl Entry {
@@ -312,10 +317,20 @@ impl Images {
 				continue;
 			};
 			(entry.slot, *entry.encoded.0.borrow_mut()) = match result {
-				Ok((Decoded::Raster(raster), bytes)) => (Slot::Landed(raster), Some(bytes)),
-				Ok((Decoded::Vector(svg), bytes)) => (Slot::Vector(svg), Some(bytes)),
+				Ok((decoded, bytes)) => {
+					entry.attempt = None;
+					let slot = match decoded {
+						Decoded::Raster(raster) => Slot::Landed(raster),
+						Decoded::Vector(svg) => Slot::Vector(svg),
+					};
+					(slot, Some(bytes))
+				},
 				Err(e) => {
-					tracing::debug!(error = %e, "notebook image unreadable");
+					if matches!(key, Key::ScopedUrl(..)) {
+						tracing::debug!("signed image unreadable");
+					} else {
+						tracing::debug!(error = %e, "notebook image unreadable");
+					}
 					(Slot::Missing, None)
 				},
 			};
@@ -398,6 +413,46 @@ impl Images {
 		(Some(key), picture, hold)
 	}
 
+	/// Resolves a signed image by stable ID within its owning block. A new
+	/// URL retries a failed download; it does not replace resident pixels.
+	pub(crate) fn scoped_picture(
+		&self,
+		doc: &mut Document,
+		block: u64,
+		id: &str,
+		url: &str,
+	) -> Answer {
+		let key = Key::ScopedUrl(block, id.to_owned());
+		self.start(doc, &key, Src::Url(url), None);
+		let (picture, hold) = self.show(doc, &key);
+		Answer { picture, hold }
+	}
+
+	/// Whether a scoped image has pixels, independent of its download URL's
+	/// lifetime.
+	pub(crate) fn has_scoped_picture(&self, block: u64, id: &str) -> bool {
+		self
+			.0
+			.borrow()
+			.entries
+			.get(&Key::ScopedUrl(block, id.to_owned()))
+			.is_some_and(|entry| {
+				matches!(entry.slot, Slot::Landed(_) | Slot::Ready(..) | Slot::Vector(_))
+			})
+	}
+
+	/// Opens the cached bytes of a scoped image using its original address,
+	/// never its signed URL.
+	pub(crate) fn scoped_shot(
+		&self,
+		block: u64,
+		id: &str,
+		address: &str,
+		name: &str,
+	) -> Option<Shot> {
+		self.shot_for(&Key::ScopedUrl(block, id.to_owned()), name, || Some(address.to_owned()))
+	}
+
 	/// Releases the least recently used entries no element holds past
 	/// [`SPARE`] or [`SPARE_BYTES`]. The window calls it as it syncs, so the
 	/// images of a notebook or chat that closed go then.
@@ -429,19 +484,32 @@ impl Images {
 		(picture, Some(hold))
 	}
 
-	/// Starts the work for `key` unless it is cached.
+	/// Starts the work for `key` unless it is cached or already in flight.
 	fn start(&self, doc: &mut Document, key: &Key, src: Src<'_>, hint: Option<gfx::Size>) {
 		let mut state = self.0.borrow_mut();
-		if state.entries.contains_key(key) {
-			return;
+		let attempt = match (key, src) {
+			(Key::ScopedUrl(..), Src::Url(url)) => Some(url),
+			_ => None,
+		};
+		if let Some(entry) = state.entries.get_mut(key) {
+			if !matches!(entry.slot, Slot::Missing)
+				|| attempt.is_none()
+				|| entry.attempt.as_deref() == attempt
+			{
+				return;
+			}
+			entry.slot = Slot::Loading(hint);
+			entry.attempt = attempt.map(Box::from);
+		} else {
+			state.entries.insert(key.clone(), Entry {
+				slot:    Slot::Loading(hint),
+				encoded: Rc::default(),
+				used:    0,
+				attempt: attempt.map(Box::from),
+			});
 		}
 		let fonts = SvgFonts::of(&mut doc.fonts);
 		state.fonts = Some(fonts.clone());
-		state.entries.insert(key.clone(), Entry {
-			slot:    Slot::Loading(hint),
-			encoded: Rc::default(),
-			used:    0,
-		});
 		let source = match src {
 			Src::Base64(data) => Source::Base64(Arc::from(data)),
 			Src::Bytes(bytes) => Source::Bytes(Arc::from(bytes)),
@@ -503,12 +571,23 @@ impl Images {
 			Answer { picture, hold }
 		};
 		let images = self.clone();
+		Self::wire_with(view, resolve, move |src, name| {
+			let (dir, attachments) = &*place;
+			images.shot(block, dir, attachments.as_ref(), src, name)
+		})
+	}
+
+	/// Wires image lookup and opening in the lightbox for views with their own
+	/// source resolution.
+	pub(crate) fn wire_with(
+		view: MarkdownView,
+		resolve: impl Fn(&mut Document, &str) -> Answer + 'static,
+		shot: impl Fn(&str, &str) -> Option<Shot> + 'static,
+	) -> MarkdownView {
 		view
 			.on_image(resolve)
 			.on_image_zoom(move |doc: &mut Document, image| {
-				let (dir, attachments) = &*place;
-				if let Some(shot) = images.shot(block, dir, attachments.as_ref(), image.src, image.name)
-				{
+				if let Some(shot) = shot(image.src, image.name) {
 					// After the click finishes bubbling, as `lightbox::hooked`'s
 					// diagrams open.
 					let owner = doc.body();
@@ -561,23 +640,31 @@ impl Images {
 	) -> Option<Shot> {
 		read_from(block, dir, attachments, src, |from| {
 			let key = self.key(from)?;
-			let bytes = self
-				.0
-				.borrow()
-				.entries
-				.get(&key)?
-				.encoded
-				.0
-				.borrow()
-				.clone()?;
-			let href = match from {
+			self.shot_for(&key, name, || match from {
 				Src::Path(path) => stencil_os::path::file_url(path),
 				Src::Url(url) => Some(url.to_owned()),
 				Src::Base64(_) | Src::Bytes(_) | Src::Host(..) => None,
-			};
-			Some(Shot { bytes, name: name.to_owned(), href, source: None })
+			})
 		})
 		.flatten()
+	}
+
+	fn shot_for(
+		&self,
+		key: &Key,
+		name: &str,
+		href: impl FnOnce() -> Option<String>,
+	) -> Option<Shot> {
+		let bytes = self
+			.0
+			.borrow()
+			.entries
+			.get(key)?
+			.encoded
+			.0
+			.borrow()
+			.clone()?;
+		Some(Shot { bytes, name: name.to_owned(), href: href(), source: None })
 	}
 }
 

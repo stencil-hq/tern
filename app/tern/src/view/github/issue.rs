@@ -136,6 +136,7 @@ pub(super) fn sync(app: &mut Tern, id: u64, host: NodeId, target: &Target) {
 				association: "",
 				at:          &issue.created_at,
 				body:        &issue.body,
+				attachments: &issue.attachments,
 				reactions:   reactions(&issue.reaction_groups),
 				url:         &issue.url,
 			},

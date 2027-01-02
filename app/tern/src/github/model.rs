@@ -15,6 +15,8 @@ use std::fmt::Write as _;
 
 use serde::{Deserialize, Deserializer};
 
+use super::attachments::Attachments;
+
 /// `null` as the type's default (`gh` writes `null` for an empty body).
 fn nullable<'de, D: Deserializer<'de>, T: Default + Deserialize<'de>>(d: D) -> Result<T, D::Error> {
 	Option::<T>::deserialize(d).map(Option::unwrap_or_default)
@@ -446,6 +448,9 @@ pub struct Comment {
 	/// Its Markdown.
 	#[serde(deserialize_with = "nullable")]
 	pub body:                  String,
+	/// Signed image fetches for the body.
+	#[serde(skip)]
+	pub(crate) attachments:    Attachments,
 	/// When it was written.
 	pub created_at:            String,
 	/// Its permalink.
@@ -474,6 +479,9 @@ pub struct Review {
 	/// Its summary's Markdown.
 	#[serde(deserialize_with = "nullable")]
 	pub body:               String,
+	/// Signed image fetches for the summary.
+	#[serde(skip)]
+	pub(crate) attachments: Attachments,
 	/// When it was submitted.
 	pub submitted_at:       Option<String>,
 	/// `APPROVED`, `CHANGES_REQUESTED`, `COMMENTED`, `DISMISSED` or
@@ -680,6 +688,8 @@ pub struct AutoMerge {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Pull {
+	/// Its GraphQL node ID.
+	pub(crate) id: String,
 	/// Its number.
 	pub number: u64,
 	/// Its title.
@@ -735,6 +745,9 @@ pub struct Pull {
 	/// Its description's Markdown.
 	#[serde(deserialize_with = "nullable")]
 	pub body: String,
+	/// Signed image fetches for the description.
+	#[serde(skip)]
+	pub(crate) attachments: Attachments,
 	/// Lines added.
 	pub additions: u32,
 	/// Lines removed.
@@ -786,6 +799,8 @@ impl Pull {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Issue {
+	/// Its GraphQL node ID.
+	pub(crate) id: String,
 	/// Its number.
 	pub number: u64,
 	/// Its title.
@@ -814,6 +829,9 @@ pub struct Issue {
 	/// Its description's Markdown.
 	#[serde(deserialize_with = "nullable")]
 	pub body: String,
+	/// Signed image fetches for the description.
+	#[serde(skip)]
+	pub(crate) attachments: Attachments,
 	/// Its comments.
 	pub comments: Vec<Comment>,
 	/// Its reactions.
@@ -944,6 +962,9 @@ pub struct Event {
 	pub updated_at:         Option<String>,
 	/// A comment's or review's Markdown.
 	pub body:               Option<String>,
+	/// Signed image fetches for the comment or review.
+	#[serde(rename = "body_html")]
+	pub(crate) attachments: Attachments,
 	/// A review's state (`approved`, `changes_requested`, `commented`,
 	/// `dismissed`).
 	pub state:              Option<String>,
@@ -1021,6 +1042,9 @@ pub struct ReviewComment {
 	/// Its Markdown.
 	#[serde(deserialize_with = "nullable")]
 	pub body:                   String,
+	/// Signed image fetches for the comment.
+	#[serde(rename = "body_html")]
+	pub(crate) attachments:     Attachments,
 	/// The file.
 	pub path:                   String,
 	/// Its last line in the current diff; `None` once outdated.

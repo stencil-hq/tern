@@ -13,6 +13,7 @@
 //! ([`GitHub::act`]) run the same way; once one lands, what it changed is
 //! asked again. Older answers stay shown while newer ones are fetched.
 
+pub(crate) mod attachments;
 pub mod diff;
 pub mod model;
 pub mod query;
