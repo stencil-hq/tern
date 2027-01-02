@@ -19,10 +19,8 @@
 //! store and switches it ([`super::webdata`]; macOS and Linux). ⌥⌘I and F12
 //! open the focused block's Web Inspector ([`inspect`]): in a window of its
 //! own, or (WPE WebKit) as a page in a browser block beside, or a toast says
-//! where to inspect it instead (iOS, the web). The page zooms with the font
-//! size (⌘+ ⌘−) as everything in panes does ([`super::zoom`]), a browser's page
-//! zoom, times its own: a pinch over the page zooms it alone, kept with the
-//! block's page ([`super::zoom::magnify_page`]).
+//! where to inspect it instead (iOS, the web). Each tab keeps its own zoom
+//! ([`super::zoom`]): ⌘+ ⌘− and pinches change just that page, ⌘0 resets it.
 //!
 //! Text typed into an address field that is no address is searched on Google
 //! ([`POLICY`]), and goes to Google for the searches it predicts
@@ -551,6 +549,7 @@ fn sync_page(app: &mut Tern, id: u64) {
 		// The phone's address capsule names the shown page's site.
 		if let Some(fld) = ui.parent(view.field()) {
 			label(ui, fld, tabs.shown());
+			zoom_label(ui, fld, tabs);
 		}
 		view.show_profile(ui, store.as_deref());
 		view.show_route(ui, route.as_ref().map(|(via, proxy)| (via.as_str(), proxy)));
@@ -652,8 +651,26 @@ fn mount(ui: &mut Document, body: NodeId, id: u64, tabs: &Tabs) -> Browser {
 		true
 	});
 	ui.set_attr(view.field(), "title", Command::FocusAddress.title());
-	ui.on(view.area(), EventKind::Magnify, move |doc, ev| {
+	ui.on(view.root(), EventKind::Native, move |doc, ev| {
+		// A press inside a native page never reaches the document's normal
+		// blur handler. Autofocus, in contrast, must not steal the sidebar.
+		if matches!(WebEvent::of(ev), Some(WebEvent::PointerFocus))
+			&& view.page(doc) == Some(ev.target)
+			&& let Some(focus) = doc.focused()
+		{
+			super::defer(doc, move |app| {
+				if app.ui.focused() == Some(focus) && panel_focused(app) {
+					app.ui.blur();
+				}
+			});
+		}
+	});
+	ui.on(view.root(), EventKind::Magnify, move |doc, ev| {
 		if ev.is_prevented() || doc.closest(ev.current, ".pip:not(.pip-expanded)").is_some() {
+			return;
+		}
+		if view.view(doc).is_some_and(|v| v.overview()) {
+			ev.prevent();
 			return;
 		}
 		// The page checks for a prior claim. Snapshot before claiming the
@@ -1099,6 +1116,39 @@ fn reading(app: &mut Tern, id: u64, down: bool) {
 	}
 }
 
+/// A tab switch establishes a new baseline, not a zoom gesture.
+fn zoom_label(ui: &mut Document, fld: NodeId, tabs: &Tabs) {
+	struct Readout {
+		node: NodeId,
+		tab:  u64,
+		zoom: f32,
+	}
+	let tab = tabs.shown_key();
+	let zoom = tabs.shown().zoom;
+	let Some(last) = ui.state_mut::<Readout>(fld) else {
+		let node = ui!(retain ui, fld => <span class="bw-zoom" role="status" hidden={true}/>);
+		ui.set_state(fld, Readout { node, tab, zoom });
+		return;
+	};
+	if last.tab == tab && last.zoom == zoom {
+		return;
+	}
+	let node = last.node;
+	let show = last.tab == tab;
+	*last = Readout { node, tab, zoom };
+	ui.set_attr(node, "hidden", !show);
+	if show {
+		let text = format!("{:.0}%", zoom * 100.0);
+		ui.set_attr(
+			node,
+			"aria-label",
+			tr!("widgets.screen.zoom_value", value = stencil_i18n::Arg::display(&text)),
+		);
+		ui.set_text(node, &text);
+		ui.debounce(node, 1200.0, move |ui| ui.set_attr(node, "hidden", true));
+	}
+}
+
 /// The phone capsule's site of browser block `view` showing `page`
 /// (`.bw-url`), centered over the field while the field doesn't have the
 /// keys, as Safari names it; reload turns stop while the page loads
@@ -1119,7 +1169,7 @@ fn label(ui: &mut Document, fld: NodeId, page: &Page) -> NodeId {
 
 /// The first element under `root` matching `selector`: a part of the
 /// phone's toolbar.
-#[cfg(native)]
+#[cfg(any(native, test))]
 fn part(ui: &Document, root: NodeId, selector: &str) -> Option<NodeId> {
 	ui.query_all_in(root, selector)
 		.ok()
@@ -1285,6 +1335,16 @@ fn actions(app: &mut Tern, id: u64, more: NodeId) {
 	});
 }
 
+/// The browser can remain the active pane while a side panel owns the
+/// keyboard. Release native focus too, so a click back enters the page.
+fn panel_focused(app: &Tern) -> bool {
+	super::files::has_focus(app)
+		|| super::inspector_dock::has_focus(app)
+		|| super::prefs::has_focus(app)
+		|| super::stage::carly_focused(app)
+		|| super::tabbar::chrome_has_keys(app)
+}
+
 /// Whether one of Tern's overlays holds the keyboard over the stage, so no
 /// page may take it. (Where an overlay paints over a page, the window's
 /// driver covers that page by itself.)
@@ -1292,8 +1352,14 @@ fn overlay_open(app: &Tern) -> bool {
 	app.ui.layer_owns_keys()
 		|| super::phone_sheet::is_open(app)
 		|| super::palette::is_open(app)
-		|| super::search::is_open(app)
 		|| super::menus::is_open(app)
+		|| content_overlay(app)
+}
+
+/// Unlike menus, the palette and the phone's pane controls, these surfaces
+/// are destinations themselves, not command launchers for the active page.
+pub(super) fn content_overlay(app: &Tern) -> bool {
+	super::search::is_open(app)
 		|| super::picker::is_open(app)
 		|| super::theme_picker::is_open(app)
 		|| super::inbox::is_open(app)
@@ -1349,8 +1415,7 @@ pub fn pinch_to_page_active(app: &Tern) -> bool {
 /// by itself (the window's driver blurs its still in). Keyboard focus goes
 /// to the focused browser block's page unless its address field, the find
 /// bar, an overlay or a key sequence under way holds it, else back to the
-/// document. Browser pages zoom by the
-/// font size's `--tn-zoom` times the block's own page zoom. A block's pages,
+/// document. Each page zooms independently of the toolbar. A block's pages,
 /// shown or not, may open popups of their own (sign-in ones need their
 /// `window.opener`) unless scripts drive it: those only report them
 /// ([`new_window`]).
@@ -1361,9 +1426,9 @@ pub fn sync(app: &mut Tern) {
 	// with the keyboard would type `h` of `ctrl+b>h`).
 	let overlay =
 		overlay_open(app) || super::find::has_focus(app) || super::keys::sequence_under_way(&app.ui);
+	let panel = panel_focused(app);
 	let away = away(app);
 	let focus = app.session.focus_id();
-	let zoom = super::zoom::factor(app);
 	let pinch_to_page = pinch_to_page_active(app);
 	let Tern { ui, stage, session, pip, automation, .. } = app;
 	let root = stage.root();
@@ -1386,7 +1451,8 @@ pub fn sync(app: &mut Tern) {
 			.is_some()
 	});
 	for (id, &web) in stage.registered_entries::<Browser>() {
-		let want = !overlay && !away && focus == Some(id) && ui.focused() != Some(web.field());
+		let want =
+			!overlay && !panel && !away && focus == Some(id) && ui.focused() != Some(web.field());
 		let tabs = session.pane(id).and_then(Pane::tabs);
 		let driven = automation.drives(id);
 		let pass_pinch = pinch_to_page
@@ -1399,10 +1465,10 @@ pub fn sync(app: &mut Tern) {
 			for (tab, page) in view.pages() {
 				ui.web_focus(page, want && page == shown);
 				ui.set_web_popups(page, !driven);
-				let own = tabs
+				let zoom = tabs
 					.and_then(|tabs| tabs.get(tab))
 					.map_or(1.0, |page| page.zoom);
-				ui.set_web_page_zoom(page, zoom * own);
+				ui.set_web_page_zoom(page, zoom);
 			}
 		});
 	}
@@ -1484,6 +1550,77 @@ mod tests {
 
 	use super::*;
 	use crate::{session::Session, settings::Settings};
+
+	#[test]
+	fn the_tab_list_and_overview_do_not_resize_the_page_they_cover() {
+		let mut app = Tern::new(Session::new(Settings::default(), std::env::temp_dir(), true));
+		app.ui.set_viewport(1280.0, 800.0, 1.0);
+		let id = app.session.new_browser("https://example.com/", Where::Tab);
+		app.render();
+		app.ui.update(1000.0);
+		let font = app.session.settings.font_size;
+		Command::FocusTabs.run(&mut app);
+		Command::FontUp.run(&mut app);
+		assert_eq!(app.session.settings.font_size, font + 1);
+		assert!(super::super::tabbar::escape_chrome(&mut app));
+		overview(&mut app, id);
+		Command::FontUp.run(&mut app);
+		assert_eq!(app.session.settings.font_size, font + 2);
+		assert_eq!(app.session.pane(id).unwrap().page().unwrap().zoom, 1.0);
+	}
+
+	#[test]
+	fn a_numbered_switch_and_phone_search_target_the_new_browser() {
+		use super::super::{keymap, keys, palette};
+		let mut app = Tern::new(Session::new(Settings::default(), std::env::temp_dir(), true));
+		app.ui.set_viewport(1280.0, 800.0, 1.0);
+		let id = app.session.new_browser("https://example.com/", Where::Tab);
+		app.session.select_tab(0);
+		app.render();
+		app.ui.update(1000.0);
+		Command::FocusTabs.run(&mut app);
+		keys::run(&mut app, keymap::Action::LastTab);
+		assert_eq!(app.session.focus_id(), Some(id));
+		Command::FontUp.run(&mut app);
+		assert_eq!(app.session.pane(id).unwrap().page().unwrap().zoom, 1.1);
+		palette::prepare(&mut app);
+		let down = palette::find(&mut app, palette::Scope::Commands, "zoom")
+			.into_iter()
+			.find(|row| row.command() == Some(Command::FontDown))
+			.expect("page zoom command");
+		// Closing the phone drawer can return focus to Find before the
+		// selected row runs. It still promised to zoom this page.
+		let font = app.session.settings.font_size;
+		Command::Find.run(&mut app);
+		assert!(super::super::find::has_focus(&app));
+		palette::run_found(&mut app, &down, "zoom");
+		assert_eq!(app.session.pane(id).unwrap().page().unwrap().zoom, 1.0);
+		assert_eq!(app.session.settings.font_size, font);
+	}
+
+	#[test]
+	fn clicking_the_page_returns_size_commands_from_files_but_autofocus_does_not() {
+		let mut app = Tern::new(Session::new(Settings::default(), std::env::temp_dir(), true));
+		app.ui.set_viewport(1280.0, 800.0, 1.0);
+		let id = app.session.new_browser("https://example.com/", Where::Tab);
+		app.render();
+		let page = web(&app, id).unwrap().page(&app.ui).unwrap();
+		Command::FocusFileTree.run(&mut app);
+		sync(&mut app);
+		assert!(!app.ui.web_slot(page).unwrap().focused);
+		let font = app.session.settings.font_size;
+		stencil_webview::deliver(&mut app.ui, page, WebEvent::Focus(true));
+		app.drain_deferred();
+		Command::FontUp.run(&mut app);
+		assert_eq!(app.session.settings.font_size, font + 1);
+		stencil_webview::deliver(&mut app.ui, page, WebEvent::PointerFocus);
+		app.drain_deferred();
+		sync(&mut app);
+		assert!(app.ui.web_slot(page).unwrap().focused);
+		Command::FontUp.run(&mut app);
+		assert_eq!(app.session.pane(id).unwrap().page().unwrap().zoom, 1.1);
+		assert_eq!(app.session.settings.font_size, font + 1);
+	}
 
 	#[test]
 	fn dropping_a_link_navigates_the_shown_tab_of_the_target_block() {
@@ -1665,13 +1802,53 @@ mod tests {
 				.expect("the block's view");
 			app.ui.web_slot(page).expect("its web view").page_zoom
 		};
-		let before = zoom(&mut app);
+		let window_scale = super::super::zoom::factor(&app);
+		let node = part(&app.ui, web(&app, id).unwrap().root(), ".bw-zoom").unwrap();
+		let shown = |app: &Tern| app.ui.attr(node, "hidden").is_none();
+		assert!(!shown(&app));
 		Command::FontUp.run(&mut app);
+		app.render();
 		let after = zoom(&mut app);
-		assert!(after > before, "⌘+ zooms the page ({before} → {after})");
-		assert_eq!(after, super::super::zoom::factor(&app), "as the window's chrome");
+		assert!(shown(&app));
+		assert_eq!(app.ui.text_content(node), format!("{:.0}%", after * 100.0));
+		assert_eq!(after, 1.1);
+		assert_eq!(super::super::zoom::factor(&app), window_scale, "the toolbar stays put");
+		app.ui.update(900.0);
 		Command::FontReset.run(&mut app);
+		app.render();
 		assert_eq!(zoom(&mut app), 1.0, "⌘0 sets it back");
+		app.ui.update(1400.0);
+		app.ui.run_callbacks();
+		assert!(shown(&app), "the reset gets its own display time");
+		assert_eq!(app.ui.text_content(node), "100%");
+		app.ui.update(2300.0);
+		app.ui.run_callbacks();
+		assert!(!shown(&app));
+	}
+
+	#[test]
+	fn switching_tabs_neither_keeps_nor_replays_a_zoom_readout() {
+		let settings = Settings { shell: String::from("/bin/sh"), ..Default::default() };
+		let mut app = Tern::new(Session::new(settings, std::env::temp_dir(), true));
+		let left = app.session.new_browser("https://a.example/", Where::Tab);
+		let right = app.session.new_browser("https://b.example/", Where::Beside);
+		app.render();
+		let readout = |id| part(&app.ui, web(&app, id).unwrap().root(), ".bw-zoom").unwrap();
+		let (a, b) = (readout(left), readout(right));
+		app.session.focus(right);
+		Command::FontUp.run(&mut app);
+		app.render();
+		assert!(app.ui.attr(a, "hidden").is_some());
+		assert!(app.ui.attr(b, "hidden").is_none());
+		assert!(app.session.set_page_zoom(left, 1.25));
+		app.render();
+		assert!(app.ui.attr(a, "hidden").is_none());
+		assert_eq!(app.ui.text_content(a), "125%");
+		assert!(app.session.open_web_tab(left, "https://c.example/", 0));
+		app.render();
+		assert!(app.ui.attr(a, "hidden").is_some());
+		edit_tabs(&mut app, left, TabEdit::Select(0));
+		assert!(app.ui.attr(a, "hidden").is_some());
 	}
 
 	/// tern-sdk#423: ⌘F over a browser block takes the keys from the page,
@@ -1694,6 +1871,74 @@ mod tests {
 		app.render();
 		assert!(super::super::find::has_focus(&app), "⌘F focuses the find field");
 		assert!(!focused(&mut app), "the page gives up the keys to the find field");
+		let font = app.session.settings.font_size;
+		Command::FontUp.run(&mut app);
+		assert_eq!(app.session.settings.font_size, font + 1);
+		assert_eq!(app.session.pane(id).unwrap().page().unwrap().zoom, 1.0);
+	}
+
+	#[cfg(native)]
+	#[test]
+	fn a_plugin_delegating_the_palette_command_keeps_its_page_target() {
+		use super::super::zoom;
+		let mut app = Tern::new(Session::new(Settings::default(), std::env::temp_dir(), true));
+		let id = app.session.new_browser("https://one.example/", Where::Tab);
+		app.render();
+		let dir = tempfile::tempdir().unwrap();
+		let entry = format!(
+			r#"
+			local tern = require("tern")
+			tern.override("{0}", function(cx)
+				cx:command("{0}")
+				return true
+			end)
+		"#,
+			Command::FontUp.id()
+		);
+		crate::plugins::load_entry(&mut app, dir.path(), "zoom", &entry);
+		let font = app.session.settings.font_size;
+		let target = zoom::size_target(&app);
+		Command::Find.run(&mut app);
+		assert!(super::super::find::has_focus(&app));
+		Command::FontUp.run_with_target(&mut app, Some(target));
+		assert_eq!(app.session.pane(id).unwrap().page().unwrap().zoom, 1.1);
+		assert_eq!(app.session.settings.font_size, font);
+	}
+
+	#[test]
+	fn a_pending_palette_zoom_does_not_follow_a_switch_of_page_or_pane() {
+		use super::super::palette;
+		let mut app = Tern::new(Session::new(Settings::default(), std::env::temp_dir(), true));
+		app.ui.set_viewport(1280.0, 800.0, 1.0);
+		let first = app.session.new_browser("https://one.example/", Where::Tab);
+		app.render();
+		let font = app.session.settings.font_size;
+		palette::open(&mut app);
+		let target = app.palette.size_target;
+		assert!(matches!(target, super::super::zoom::SizeTarget::Page { .. }));
+		assert!(app.session.open_web_tab(first, "https://two.example/", 0));
+		Command::FontUp.run_with_target(&mut app, Some(target));
+		assert_eq!(app.session.pane(first).unwrap().page().unwrap().zoom, 1.0);
+		// A replacement must not inherit a pending command for the last tab.
+		let second = app.session.pane(first).unwrap().tabs().unwrap().shown_key();
+		palette::close(&mut app);
+		app.render();
+		palette::open(&mut app);
+		let target = app.palette.size_target;
+		assert!(matches!(target, super::super::zoom::SizeTarget::Page { .. }));
+		edit_tabs(&mut app, first, TabEdit::Close(second));
+		assert!(
+			app.session
+				.open_web_tab(first, "https://replacement.example/", 0)
+		);
+		Command::FontUp.run_with_target(&mut app, Some(target));
+		assert_eq!(app.session.pane(first).unwrap().page().unwrap().zoom, 1.0);
+		let other = app
+			.session
+			.new_browser("https://three.example/", Where::Beside);
+		Command::FontUp.run_with_target(&mut app, Some(target));
+		assert_eq!(app.session.pane(other).unwrap().page().unwrap().zoom, 1.0);
+		assert_eq!(app.session.settings.font_size, font);
 	}
 
 	/// ⌘W over a browser block asks first; the page gives the keys to the
@@ -1854,26 +2099,36 @@ mod tests {
 	}
 
 	#[test]
-	fn a_pinched_page_zooms_alone_on_top_of_the_font_size() {
+	fn page_zoom_follows_the_active_tab_not_the_terminal_font() {
 		let settings = Settings { shell: String::from("/bin/sh"), ..Default::default() };
 		let mut app = Tern::new(Session::new(settings, std::env::temp_dir(), true));
-		let id = app.session.new_browser("https://example.com/", Where::Tab);
+		let shell = app.session.focus_id().unwrap();
+		let id = app.session.new_browser("https://a.example/", Where::Beside);
+		assert!(app.session.set_page_zoom(id, 1.25));
+		assert!(app.session.open_web_tab(id, "https://b.example/", 0));
 		app.render();
 		let zoom = |app: &mut Tern| {
 			sync(app);
-			let page = web(&app, id)
-				.and_then(|web| web.page(&app.ui))
-				.expect("the block's view");
-			app.ui.web_slot(page).expect("its web view").page_zoom
+			let page = web(app, id).unwrap().page(&app.ui).unwrap();
+			app.ui.web_slot(page).unwrap().page_zoom
 		};
-		let factor = super::super::zoom::factor;
-		let font = app.session.settings.font_size;
-		assert!(app.session.set_page_zoom(id, 1.5));
-		assert_eq!(zoom(&mut app), factor(&app) * 1.5, "the page zooms");
-		assert_eq!(app.session.settings.font_size, font, "the window does not");
+		Command::FontDown.run(&mut app);
+		assert_eq!(zoom(&mut app), 0.9);
+		edit_tabs(&mut app, id, TabEdit::Select(0));
+		assert_eq!(zoom(&mut app), 1.25);
 		Command::FontUp.run(&mut app);
-		assert!(app.session.settings.font_size > font);
-		assert_eq!(zoom(&mut app), factor(&app) * 1.5, "⌘+ still zooms it with the window");
+		assert_eq!(zoom(&mut app), 1.35, "the keys continue from the pinch");
+		app.session.focus(shell);
+		let font = app.session.settings.font_size;
+		Command::FontUp.run(&mut app);
+		assert_eq!(app.session.settings.font_size, font + 1);
+		assert_eq!(zoom(&mut app), 1.35, "terminal zoom leaves the page alone");
+		app.session.focus(id);
+		Command::FontReset.run(&mut app);
+		assert_eq!(zoom(&mut app), 1.0);
+		assert_eq!(app.session.settings.font_size, font + 1);
+		edit_tabs(&mut app, id, TabEdit::Select(1));
+		assert_eq!(zoom(&mut app), 0.9, "reset left the other tab alone");
 	}
 
 	/// Sign-in popups need windows of the engine's own, but none may open

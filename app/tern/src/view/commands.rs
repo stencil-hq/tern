@@ -1661,6 +1661,15 @@ impl Command {
 	/// name groups where the vertical tabs are grouped another way.
 	pub fn label_in(self, app: &Tern) -> Cow<'static, str> {
 		match self {
+			Self::FontUp if super::zoom::page_target(app).is_some() => {
+				stencil_i18n::tr!("widgets.screen.zoom_in")
+			},
+			Self::FontDown if super::zoom::page_target(app).is_some() => {
+				stencil_i18n::tr!("widgets.screen.zoom_out")
+			},
+			Self::FontReset if super::zoom::page_target(app).is_some() => {
+				stencil_i18n::tr!("widgets.screen.actual_size")
+			},
 			Self::MoveTabLeft if vtabs::column(app) => stencil_i18n::tr!("core.commands.move_tab_up"),
 			Self::MoveTabRight if vtabs::column(app) => {
 				stencil_i18n::tr!("core.commands.move_tab_down")
@@ -2188,12 +2197,29 @@ impl Command {
 
 	/// Runs the command and re-renders.
 	pub fn run(self, app: &mut Tern) {
+		self.run_with_target(app, None);
+	}
+
+	/// A palette click changes focus before the chosen command runs. Size
+	/// commands still act on the target their row advertised at open.
+	pub(super) fn run_with_target(self, app: &mut Tern, target: Option<super::zoom::SizeTarget>) {
 		let _span = tracing::trace_span!("ui_command", kind = self.id()).entered();
 		// A plugin's `tern.override` may take it over (its `cx:command` runs
 		// this built-in: the plugins are out of reach while it runs).
-		if crate::plugins::override_command(app, self.id()) {
+		let previous = app.palette.delegating;
+		if matches!(self, Self::FontUp | Self::FontDown | Self::FontReset) {
+			app.palette.delegating = target.map(|size| (self, size));
+		}
+		let handled = crate::plugins::override_command(app, self.id());
+		app.palette.delegating = previous;
+		if handled {
 			return;
 		}
+		let target = target.or_else(|| {
+			previous
+				.filter(|(cmd, _)| *cmd == self)
+				.map(|(_, size)| size)
+		});
 		if matches!(
 			self,
 			Self::NewTab
@@ -2633,9 +2659,9 @@ impl Command {
 					s.restart(id);
 				}
 			},
-			Self::FontUp => super::zoom::step_font(app, Some(1)),
-			Self::FontDown => super::zoom::step_font(app, Some(-1)),
-			Self::FontReset => super::zoom::step_font(app, None),
+			Self::FontUp => super::zoom::step_font(app, Some(1), target),
+			Self::FontDown => super::zoom::step_font(app, Some(-1), target),
+			Self::FontReset => super::zoom::step_font(app, None, target),
 			Self::Theme => {
 				palette::close(app);
 				theme_picker::open(app);

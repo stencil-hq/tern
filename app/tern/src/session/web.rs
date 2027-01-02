@@ -405,8 +405,7 @@ impl Session {
 		self.touch();
 	}
 
-	/// Sets the page zoom of browser block `id`'s shown tab (on top of the
-	/// font size's, which the view multiplies in); whether it changed.
+	/// Sets browser block `id`'s shown tab's page zoom; whether it changed.
 	pub fn set_page_zoom(&mut self, id: u64, zoom: f32) -> bool {
 		let Some(page) = self.pane_mut(id).and_then(Pane::page_mut) else {
 			return false;

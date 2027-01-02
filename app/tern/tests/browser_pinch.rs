@@ -35,7 +35,8 @@ fn page_slot(app: &mut Tern, id: u64) -> stencil_webview::WebSlot {
 }
 
 fn pinch_step(app: &mut Tern, id: u64, phase: ScrollPhase, scale: f32) -> bool {
-	let target = app.stage.pane_root(id).expect("pane root");
+	let root = app.stage.pane_root(id).expect("pane root");
+	let target = app.ui.query_all_in(root, ".kit-web-page").unwrap()[0];
 	let mut ev = Event::new(EventKind::Magnify, target);
 	ev.phase = phase;
 	ev.scale = scale;
@@ -86,6 +87,60 @@ fn magnify_page_is_gated_when_pinch_to_page_is_enabled() {
 			.expect("page")
 			.zoom;
 		assert_eq!(after, 1.5, "host zoom stays active whenever page pass-through is unavailable");
+	}
+}
+
+#[test]
+fn a_pinch_cannot_continue_in_another_tab() {
+	let mut app = test_app(false);
+	let id = app.session.new_browser("https://example.com/", Where::Tab);
+	app.render();
+	assert!(pinch_step(&mut app, id, ScrollPhase::Began, 1.5));
+	assert!(app.session.open_web_tab(id, "https://other.example/", 0));
+	app.render();
+	pinch_step(&mut app, id, ScrollPhase::Changed, 1.25);
+	assert_eq!(app.session.pane(id).unwrap().page().unwrap().zoom, 1.0);
+}
+
+#[test]
+fn a_toolbar_pinch_has_no_native_page_to_pass_the_gesture_to() {
+	let mut app = test_app(true);
+	let id = app.session.new_browser("https://example.com/", Where::Tab);
+	app.render();
+	let root = app.stage.pane_root(id).unwrap();
+	let toolbar = app.ui.query_all_in(root, ".kit-web-bar").unwrap()[0];
+	let mut ev = Event::new(EventKind::Magnify, toolbar);
+	ev.phase = ScrollPhase::Began;
+	ev.scale = 1.25;
+	app.session.settings.pinch_zoom = false;
+	zoom::magnify_page(&mut app, id, &mut ev);
+	assert_eq!(page_slot(&mut app, id).page_zoom, 1.0);
+	app.session.settings.pinch_zoom = true;
+	zoom::magnify_page(&mut app, id, &mut ev);
+	assert_eq!(page_slot(&mut app, id).page_zoom, 1.25);
+}
+
+#[test]
+fn size_commands_in_overlays_leave_the_browser_behind_them_alone() {
+	for command in
+		[Command::Preferences, Command::SearchProject, Command::MissionControl, Command::ParkedPanes]
+	{
+		let mut app = test_app(false);
+		let id = app.session.new_browser("https://example.com/", Where::Tab);
+		app.render();
+		if command == Command::ParkedPanes {
+			app.session
+				.new_browser("https://other.example/", Where::Beside);
+			app.render();
+			Command::ParkPane.run(&mut app);
+			assert_eq!(app.session.focus_id(), Some(id));
+		}
+		let font = app.session.settings.font_size;
+		command.run(&mut app);
+		app.render();
+		Command::FontUp.run(&mut app);
+		assert_eq!(app.session.settings.font_size, font + 1, "{command:?}");
+		assert_eq!(app.session.pane(id).unwrap().page().unwrap().zoom, 1.0, "{command:?}");
 	}
 }
 
@@ -146,6 +201,9 @@ fn non_expanded_pip_and_workplane_keep_pinch_to_page_off() {
 #[test]
 fn font_reset_resets_focused_browser_page_zoom_only() {
 	let mut app = test_app(false);
+	Command::FontUp.run(&mut app);
+	let font = app.session.settings.font_size;
+	let ui_size = app.session.settings.ui_size();
 	let first = app.session.new_browser("https://a.example/", Where::Tab);
 	let second = app.session.new_browser("https://b.example/", Where::Beside);
 	app.render();
@@ -177,12 +235,23 @@ fn font_reset_resets_focused_browser_page_zoom_only() {
 		"unfocused browser block keeps its page zoom"
 	);
 
+	assert_eq!(app.session.settings.font_size, font);
+	assert_eq!(app.session.settings.ui_size(), ui_size);
 	Command::FontUp.run(&mut app);
-	assert!(app.session.set_page_zoom(second, 1.5));
-	app.render();
-	assert!(page_slot(&mut app, second).page_zoom > 1.5);
-	Command::FontReset.run(&mut app);
+	assert_eq!(page_slot(&mut app, second).page_zoom, 1.1);
+	assert_eq!(page_slot(&mut app, first).page_zoom, 1.5);
+	assert_eq!(app.session.settings.font_size, font);
+	Command::FontDown.run(&mut app);
 	assert_eq!(page_slot(&mut app, second).page_zoom, 1.0);
+	assert_eq!(app.session.settings.ui_size(), ui_size);
+	for (edge, key) in
+		[(zoom::PAGE_RANGE.0, Command::FontDown), (zoom::PAGE_RANGE.1, Command::FontUp)]
+	{
+		assert!(app.session.set_page_zoom(second, edge));
+		key.run(&mut app);
+		assert_eq!(page_slot(&mut app, second).page_zoom, edge);
+		assert_eq!(app.session.settings.font_size, font, "no fallthrough at the limit");
+	}
 }
 
 #[cfg(target_os = "macos")]

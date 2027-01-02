@@ -4904,12 +4904,26 @@ pub fn return_focus(app: &mut Tern, prev: Option<NodeId>) {
 ///
 /// * `app` - The window to check.
 pub(super) fn overlay_holds_keys(app: &Tern) -> bool {
-	if super::account::is_shown(app)
-		|| super::widgets::editing(app)
+	if surface_holds_keys(app)
 		|| palette::is_open(app)
-		|| super::search::is_open(app)
 		|| menus::is_open(app)
 		|| find::has_focus(app)
+		|| super::phone_sheet::is_open(app)
+	{
+		return true;
+	}
+	// A popover a control opened under `<body>` (a select's options, a
+	// color picker) keeps the keys: taking them closes it.
+	app.ui
+		.focused()
+		.is_some_and(|f| app.ui.closest(f, ".pop").is_some())
+}
+
+/// A surface with its own commands, unlike a menu acting on the current pane.
+pub(super) fn surface_holds_keys(app: &Tern) -> bool {
+	super::account::is_shown(app)
+		|| super::widgets::editing(app)
+		|| super::search::is_open(app)
 		|| super::inbox::is_open(app)
 		|| super::needs::focused(app)
 		|| super::peek::is_open(app)
@@ -4921,24 +4935,17 @@ pub(super) fn overlay_holds_keys(app: &Tern) -> bool {
 		|| super::hud::is_open(app)
 		|| super::hosts::popover_open(app)
 		|| super::prefs::has_focus(app)
-		|| super::phone_sheet::is_open(app)
 		|| super::term_run::holds_keys(app)
-	{
-		return true;
-	}
-	if super::carly::is_open(app)
+		|| carly_focused(app)
+}
+
+/// Carly is non-modal: only her own controls take the keys.
+pub(super) fn carly_focused(app: &Tern) -> bool {
+	super::carly::is_open(app)
 		&& app
 			.ui
 			.focused()
 			.is_some_and(|f| app.ui.closest(f, "#carly").is_some())
-	{
-		return true;
-	}
-	// A popover a control opened under `<body>` (a select's options, a
-	// color picker) keeps the keys: taking them closes it.
-	app.ui
-		.focused()
-		.is_some_and(|f| app.ui.closest(f, ".pop").is_some())
 }
 
 /// Gives the focused pane's grid keyboard focus unless an overlay or
@@ -5028,6 +5035,11 @@ pub fn focus_grid(app: &mut Tern) {
 	let registered = app.stage.mounted.factory(id).and_then(|f| f.focus);
 	if let Some(focus) = registered {
 		focus(app, id);
+	}
+	// A native page has no grid to take focus from the previous tab's
+	// button when a numbered shortcut selects this pane.
+	if super::browser::focused(app) && super::tabbar::keyed_on_chrome(app) {
+		app.ui.blur();
 	}
 	let Tern { ui, stage, .. } = app;
 	if registered.is_none()

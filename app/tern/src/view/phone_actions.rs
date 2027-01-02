@@ -78,6 +78,47 @@ pub fn open(app: &mut Tern) {
 	});
 }
 
+/// Which pane and, for browsers, which page the sheet describes.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct ActionTarget(Option<u64>, Option<u64>, super::zoom::SizeTarget);
+
+#[derive(Clone, Copy)]
+struct SizeControl {
+	target: ActionTarget,
+	step:   phone_sheet::Stepper,
+	value:  f32,
+}
+
+fn action_target(app: &Tern) -> ActionTarget {
+	let key = app
+		.session
+		.focused()
+		.and_then(|pane| pane.tabs())
+		.map(|tabs| tabs.shown_key());
+	ActionTarget(app.session.focus_id(), key, super::zoom::size_target(app))
+}
+
+/// Hardware shortcuts can change the size, or switch tabs entirely, while
+/// this sheet is open. Return false when it no longer describes the pane.
+pub(super) fn sync_size(app: &mut Tern, root: NodeId) -> bool {
+	let Some(control) = app.ui.state::<SizeControl>(root).copied() else {
+		return true;
+	};
+	if control.target != action_target(app) {
+		return false;
+	}
+	let (value, min, max) = step_value(app);
+	if value != control.value {
+		let step = control.step;
+		app.ui
+			.set_text(step.value, &step_label(value, control.target));
+		app.ui.set_attr(step.minus, "disabled", min);
+		app.ui.set_attr(step.plus, "disabled", max);
+		app.ui.set_state(root, SizeControl { value, ..control });
+	}
+	true
+}
+
 /// Fills the sheet; `tab_named` when its header already names the tab.
 fn build(app: &mut Tern, parts: Parts, deck: Option<&Deck>, tab_named: bool) {
 	if let Some(deck) = deck {
@@ -89,7 +130,7 @@ fn build(app: &mut Tern, parts: Parts, deck: Option<&Deck>, tab_named: bool) {
 	if let Some(pane) = app.session.focus_id() {
 		super::file::sheets::phone_more(app, pane, parts.page);
 	}
-	this_pane(app, parts.page);
+	this_pane(app, parts);
 	this_tab(app, parts.page, tab_named);
 }
 
@@ -164,7 +205,8 @@ fn quick_tiles(app: &mut Tern, page: NodeId) {
 }
 
 /// This pane: Watch, Park, Move to…, Restart shell, Text size, Close pane.
-fn this_pane(app: &mut Tern, page: NodeId) {
+fn this_pane(app: &mut Tern, parts: Parts) {
+	let page = parts.page;
 	let s = &app.session;
 	let Some(pane) = s.focus_id() else {
 		return;
@@ -206,7 +248,7 @@ fn this_pane(app: &mut Tern, page: NodeId) {
 		.disabled(!restartable)
 		.on_click(move |doc| crate::view::defer(doc, move |app| term_actions::restart(app, pane)))
 		.mount(ui, group);
-	text_size(app, group);
+	text_size(app, group, parts.root);
 	if split {
 		command_row(Command::ClosePane)
 			.destructive()
@@ -366,57 +408,68 @@ fn move_page(app: &mut Tern) {
 	});
 }
 
-/// Text size: a stepper over the font size, a selection tick per step and
-/// a rigid tap at the ends.
-fn text_size(app: &mut Tern, group: NodeId) {
-	let font = super::zoom::font_size(app);
+/// The focused browser steps its page zoom; other panes step the font size.
+fn text_size(app: &mut Tern, group: NodeId, root: NodeId) {
+	let target = action_target(app);
+	let (title, label, icon) = if matches!(target.2, super::zoom::SizeTarget::Page { .. }) {
+		(tr!("widgets.screen.zoom"), tr!("widgets.screen.zoom"), Icon::ZoomIn)
+	} else {
+		(tr!("phone.actions.text_size"), tr!("phone.actions.text_size_2"), Icon::Type)
+	};
+	let (value, min, max) = step_value(app);
 	let ui = &mut app.ui;
-	let row = phone_sheet::control_row(ui, group, &tr!("phone.actions.text_size"), Some(Icon::Type));
-	let parts = Rc::new(Cell::new(None));
-	let (minus, plus) = (parts.clone(), parts.clone());
+	let row = phone_sheet::control_row(ui, group, &title, Some(icon));
 	let step = phone_sheet::stepper(
 		ui,
 		row,
-		&tr!("phone.actions.text_size_2"),
-		&font.to_string(),
-		move |doc| {
-			let step = minus.get();
-			super::defer(doc, move |app| step_font(app, Command::FontDown, step));
-		},
-		move |doc| {
-			let step = plus.get();
-			super::defer(doc, move |app| step_font(app, Command::FontUp, step));
-		},
+		&label,
+		&step_label(value, target),
+		move |doc| super::defer(doc, move |app| step_font(app, Command::FontDown, root)),
+		move |doc| super::defer(doc, move |app| step_font(app, Command::FontUp, root)),
 	);
-	parts.set(Some(step));
-	show_font(ui, step, font);
+	ui.set_state(root, SizeControl { target, step, value });
+	ui.set_attr(step.minus, "disabled", min);
+	ui.set_attr(step.plus, "disabled", max);
 }
 
-/// Runs `command` (Increase or Decrease font size) from stepper `step`,
-/// showing the new size.
-fn step_font(app: &mut Tern, command: Command, step: Option<phone_sheet::Stepper>) {
-	command.run(app);
-	let now = super::zoom::font_size(app);
-	let (min, max) = stencil_termview::FONT_RANGE;
+/// Display value and whether the lower and upper limits have been reached.
+fn step_value(app: &Tern) -> (f32, bool, bool) {
+	if let Some((_, zoom)) = super::zoom::page_target(app) {
+		let (min, max) = super::zoom::PAGE_RANGE;
+		(zoom, zoom <= min, zoom >= max)
+	} else {
+		let font = super::zoom::font_size(app);
+		let (min, max) = stencil_termview::FONT_RANGE;
+		(f32::from(font), font <= min, font >= max)
+	}
+}
+
+fn step_label(value: f32, target: ActionTarget) -> String {
+	if matches!(target.2, super::zoom::SizeTarget::Page { .. }) {
+		format!("{:.0}%", value * 100.0)
+	} else {
+		value.to_string()
+	}
+}
+
+/// Runs the same command as the keyboard. The sheet reaction updates both.
+fn step_font(app: &mut Tern, command: Command, root: NodeId) {
+	let Some(control) = app.ui.state::<SizeControl>(root).copied() else {
+		return;
+	};
+	if control.target != action_target(app) {
+		return;
+	}
+	command.run_with_target(app, Some(control.target.2));
+	let (_, min, max) = step_value(app);
 	touch::haptic(
 		app,
-		if now == min || now == max {
+		if min || max {
 			Haptic::Rigid
 		} else {
 			Haptic::Selection
 		},
 	);
-	if let Some(step) = step.filter(|s| app.ui.contains(s.value)) {
-		show_font(&mut app.ui, step, now);
-	}
-}
-
-/// Shows font size `font` in stepper `step`, its − and + off at the ends.
-fn show_font(ui: &mut Document, step: phone_sheet::Stepper, font: u16) {
-	let (min, max) = stencil_termview::FONT_RANGE;
-	ui.set_text(step.value, &font.to_string());
-	ui.set_attr(step.minus, "disabled", font <= min);
-	ui.set_attr(step.plus, "disabled", font >= max);
 }
 
 /// Color: a line of dots (none, then each color); a tap applies `apply` and

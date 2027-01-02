@@ -450,70 +450,74 @@ struct Item {
 #[derive(Default)]
 pub struct Palette {
 	/// Kit palette controller.
-	pub(super) handle: Option<PaletteHandle>,
+	pub(super) handle:      Option<PaletteHandle>,
 	/// What each listed source row is and draws, shared with the source
 	/// that fills it and the row slot that reads it.
-	rows:              Rows,
+	rows:                   Rows,
 	/// Group overflow counts shared with the group header slot.
-	groups:            Groups,
+	groups:                 Groups,
 	/// Suppresses redundant deferred input work during synchronous `set_query`.
-	sync_query:        Rc<Cell<bool>>,
+	sync_query:             Rc<Cell<bool>>,
 	/// A re-list a press held back ([`refresh`]).
-	stale:             bool,
+	stale:                  bool,
 	/// What it lists.
-	scope:             Scope,
+	scope:                  Scope,
 	/// Where ⌫ on an empty query goes from the Commands scope: the scope
 	/// `>` left (`None`: reached otherwise).
-	back:              Option<Scope>,
+	back:                   Option<Scope>,
 	/// The scope tablist and its tabs, parallel to [`Scope::TABS`].
-	scope_tabs:        TabsHandle,
+	scope_tabs:             TabsHandle,
 	/// The Files scope's walk.
-	walk:              Option<FileWalk>,
+	walk:                   Option<FileWalk>,
 	/// Files the walk found so far (relative to its root).
-	entries:           Vec<crate::browse::Entry>,
+	entries:                Vec<crate::browse::Entry>,
 	/// The Search scope's search.
-	search:            Search,
+	search:                 Search,
 	/// A search started while `search` shows an earlier one's outcome: it
 	/// keeps that outcome listed until it ends, its rows are all listed
 	/// ([`SEARCH_ROWS`]) or [`super::search::HOLD_MS`] pass, so typing
 	/// never blanks the list.
-	search_next:       Option<Search>,
+	search_next:            Option<Search>,
 	/// The Workspace Symbols scope's background query.
-	ws_symbols:        WorkspaceSymbolsState,
+	ws_symbols:             WorkspaceSymbolsState,
 	/// What each listed search row's label marks (set while the rows are
 	/// listed).
-	hit_marks:         RefCell<Vec<HitMarks>>,
+	hit_marks:              RefCell<Vec<HitMarks>>,
 	/// Tells as the Search scope's rows' colors land.
-	landed:            Landed,
+	landed:                 Landed,
 	/// What the empty list says instead of "Nothing matches" (the Search
 	/// scope's state), shared with its slot.
-	empty_note:        Rc<RefCell<Option<(String, String)>>>,
+	empty_note:             Rc<RefCell<Option<(String, String)>>>,
 	/// The files the listed rows open: file, line, column (set while the
 	/// rows are listed, which only reads the app).
-	targets:           std::cell::RefCell<Vec<FileTarget>>,
+	targets:                std::cell::RefCell<Vec<FileTarget>>,
 	/// The git rows listed (set while the rows are listed, which only
 	/// reads the app).
-	pub(crate) git:    std::cell::RefCell<super::git::palette::Listed>,
+	pub(crate) git:         std::cell::RefCell<super::git::palette::Listed>,
 	/// The plugins' rows whose `available` check passed at the last
 	/// listing ([`crate::plugins::palette_commands`]).
-	plugin_rows:       Vec<crate::plugins::Command>,
+	plugin_rows:            Vec<crate::plugins::Command>,
 	/// The versions ([`versions`]) `plugin_rows` were checked at.
-	plugins_at:        Option<(u64, u64, u64)>,
+	plugins_at:             Option<(u64, u64, u64)>,
 	/// Where focus was as the palette opened: the scope of [`Self::scoped`].
-	focus_scope:       Option<NodeId>,
+	focus_scope:            Option<NodeId>,
+	/// Size commands describe the surface that opened the palette.
+	pub(super) size_target: super::zoom::SizeTarget,
+	/// The selected row while a plugin override can call its built-in.
+	pub(super) delegating:  Option<(Command, super::zoom::SizeTarget)>,
 	/// The plugin block that held focus before the palette took it.
-	focus_block:       Option<String>,
+	focus_block:            Option<String>,
 	/// The labelled actions plugin UIs claim for that focus, innermost
 	/// first ([`tern_plugins::replica::ScopedAction::in_scope`]); none
 	/// claims its chord in the window's keymap.
-	scoped:            Vec<tern_plugins::replica::ScopedAction>,
+	scoped:                 Vec<tern_plugins::replica::ScopedAction>,
 	/// The plugin block types (`plugin.block`) the listed "New … block"
 	/// rows open (set while the rows are listed, which only reads the app).
-	plugin_blocks:     std::cell::RefCell<Vec<String>>,
+	plugin_blocks:          std::cell::RefCell<Vec<String>>,
 	/// The commands the listed "New … block" agent rows run (set while the
 	/// rows are listed).
 	#[cfg(desktop)]
-	agent_blocks:      std::cell::RefCell<Vec<String>>,
+	agent_blocks:           std::cell::RefCell<Vec<String>>,
 }
 
 impl Palette {
@@ -759,6 +763,9 @@ fn entry_key(app: &Tern, action: Action, group: &str, label: &str) -> u64 {
 			stamp(&("git", group, label, p.git.borrow().hits.get(n).map(|h| &h.item.action)))
 		},
 		Action::SavedHost(n) => stamp(&("saved host", &app.hosts.saved[n].spec)),
+		Action::Run(Command::FontUp | Command::FontDown | Command::FontReset) => {
+			stamp(&(action, super::zoom::size_target(app)))
+		},
 		Action::PluginCommand(_) | Action::PluginBlock(_) | Action::Scoped(_) => {
 			stamp(&(std::mem::discriminant(&action), group, label))
 		},
@@ -839,7 +846,9 @@ impl PaletteSource for Source {
 					} else {
 						None
 					};
-					crate::view::defer(doc, move |app| choose_action(app, action, how));
+					crate::view::defer(doc, move |app| {
+						choose_action(app, action, how, Some(app.palette.size_target));
+					});
 				})
 				.after(item.after);
 				row.group.clone_from(&item.group);
@@ -971,6 +980,12 @@ fn prepare_source(app: &mut Tern, query: &str) {
 			} else {
 				PaletteAfter::CloseKeepFocus
 			}
+		} else if matches!(
+			action,
+			Action::Run(Command::FontUp | Command::FontDown | Command::FontReset)
+		) {
+			// Keep the opener available for repeated size shortcuts.
+			PaletteAfter::CloseRestore
 		} else {
 			PaletteAfter::CloseKeepFocus
 		};
@@ -1395,6 +1410,7 @@ pub fn open(app: &mut Tern) {
 		// palette taking focus must not change them.
 		let focus = app.ui.focused();
 		app.palette.focus_scope = focus;
+		app.palette.size_target = super::zoom::size_target(app);
 		app.palette.focus_block = crate::plugins::focused_block(app).map(str::to_owned);
 		app.palette.scoped = focus
 			.map(|f| tern_plugins::replica::ScopedAction::in_scope(&app.ui, f))
@@ -2207,7 +2223,14 @@ fn command_items(app: &Tern, query: &str) -> Vec<Item> {
 			})
 			.into_owned(),
 			Command::FontUp | Command::FontDown | Command::FontReset => {
-				format!("{}px", s.settings.font_size)
+				if let Some((_, zoom)) = super::zoom::page_target(app) {
+					format!("{:.0}%", zoom * 100.0)
+				} else if matches!(super::zoom::size_target(app), super::zoom::SizeTarget::Page { .. })
+				{
+					continue;
+				} else {
+					format!("{}px", super::zoom::font_size(app))
+				}
 			},
 			Command::ShowPreviousTab => s.previous_tab().map_or_default(|i| s.tab_title(&s.tabs[i])),
 			Command::ReopenClosedTab => s.closed_tabs().next().map_or_default(|c| c.title.clone()),
@@ -2541,6 +2564,8 @@ fn ranked(app: &Tern, query: &str) -> Vec<Ranked> {
 pub struct Found {
 	/// What choosing it does.
 	action:                  Action,
+	/// Closing the drawer restores focus before it runs the selected row.
+	size_target:             super::zoom::SizeTarget,
 	/// The group it lists under.
 	pub group:               String,
 	/// Its icon.
@@ -2614,16 +2639,18 @@ pub fn find(app: &mut Tern, scope: Scope, query: &str) -> Vec<Found> {
 		start_walk(app);
 	}
 	app.palette.scope = scope;
+	let size_target = super::zoom::size_target(app);
 	ranked(app, query.trim())
 		.into_iter()
 		.map(|(item, marks, ..)| Found {
-			action:       item.action,
-			recent:       scope == Scope::Files && item.group == "Recent",
-			group:        shown_group(scope, item.action, item.group),
-			icon:         item.icon,
-			label:        item.label,
-			sub:          item.sub,
-			marks:        marks.label,
+			action: item.action,
+			size_target,
+			recent: scope == Scope::Files && item.group == "Recent",
+			group: shown_group(scope, item.action, item.group),
+			icon: item.icon,
+			label: item.label,
+			sub: item.sub,
+			marks: marks.label,
 			detail_marks: marks.detail,
 		})
 		.collect()
@@ -2640,7 +2667,7 @@ pub const fn files_found(app: &Tern) -> usize {
 pub fn run_found(app: &mut Tern, found: &Found, query: &str) {
 	let input = app.palette.controller().input;
 	app.ui.set_input_value(input, query);
-	choose_action(app, found.action, None);
+	choose_action(app, found.action, None, Some(found.size_target));
 }
 
 /// Refreshes the source without changing the scroll position.
@@ -3050,7 +3077,12 @@ fn presses(ev: &Event, spelled: &str) -> bool {
 }
 
 /// Runs an app-specific source action with the requested file placement.
-fn choose_action(app: &mut Tern, action: Action, how: Option<Where>) {
+fn choose_action(
+	app: &mut Tern,
+	action: Action,
+	how: Option<Where>,
+	target: Option<super::zoom::SizeTarget>,
+) {
 	if let Action::OpenFile(n, _) | Action::Hit(n) | Action::WorkspaceSym(n) = action {
 		let split = matches!(action, Action::OpenFile(_, true));
 		let Some((file, line, col)) = app.palette.targets.borrow().get(n).cloned() else {
@@ -3126,7 +3158,7 @@ fn choose_action(app: &mut Tern, action: Action, how: Option<Where>) {
 				}
 			}
 		},
-		Action::Run(command) => command.run(app),
+		Action::Run(command) => command.run_with_target(app, target),
 		Action::Sqlite(chord) => super::sqlite::run_chord(app, chord),
 		Action::Notebook(chord) => super::notebook::run_chord(app, chord),
 		Action::Board(chord) => super::board::run_chord(app, chord),

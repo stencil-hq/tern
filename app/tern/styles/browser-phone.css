@@ -16,6 +16,22 @@
 	}
 }
 
+/* The address field reports a zoom change briefly, on every form factor. */
+@scope (.bw-zoom) {
+	:scope {
+		flex: none;
+		font: 500 12px var(--sans);
+		font-variant-numeric: tabular-nums;
+		text-box: trim-both cap alphabetic;
+		color: var(--t2);
+		pointer-events: none;
+		user-select: none;
+		&[hidden] {
+			display: none;
+		}
+	}
+}
+
 @scope (html.tn-phone) {
 	:scope {
 		.tn-pane .kit-web-tabs {
@@ -130,12 +146,26 @@
 					text-align: center;
 					text-overflow: ellipsis;
 					white-space: nowrap;
-					color: var(--t1);
+					color: var(--bw-site, var(--t1));
+				}
+			}
+			/* Keep the site's tap and swipe target under the readout. */
+			.fld.bw-lab:has(.bw-zoom:not([hidden])) {
+				.bw-url {
+					color: transparent;
+				}
+				.bw-zoom {
+					position: absolute;
+					inset: 0;
+					align-content: center;
+					text-align: center;
+					font-size: var(--tp-meta);
 				}
 			}
 			/* typing (the input's own focus: the page menu and reload sit in the same box): the capsule is the field
 		   alone, across the bar */
 			.kit-web-field.fld:has(.kit-web-url:focus) {
+				.bw-zoom,
 				.bw-menu,
 				.bw-reload,
 				.bw-url {
@@ -179,9 +209,9 @@
 				padding: 0 14px;
 			}
 			.fld.bw-lab .bw-url {
+				--bw-site: var(--t2);
 				position: static;
 				font: 500 var(--tp-meta) / 32px var(--sans);
-				color: var(--t2);
 			}
 			.fld.bw-lab .kit-web-url.fld-in {
 				display: none;

@@ -774,8 +774,7 @@ pub struct SavedPane {
 	/// read the structure).
 	#[serde(default, skip_serializing_if = "std::ops::Not::not")]
 	pub(crate) private:        bool,
-	/// A browser block's page zoom over the font size's (`None`: 1; older
-	/// structures have none).
+	/// A browser block's page zoom (`None`: 1; older structures have none).
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub(crate) zoom:           Option<f32>,
 	/// How many times a browser block was sent somewhere
@@ -884,7 +883,7 @@ pub struct SavedWebTab {
 	pub(crate) key:  u64,
 	/// Its address.
 	pub(crate) url:  String,
-	/// Its page zoom over the font size's (`None`: 1).
+	/// Its page zoom (`None`: 1).
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub(crate) zoom: Option<f32>,
 	/// How many times it was sent somewhere ([`Page::sent`]).
@@ -4310,7 +4309,7 @@ fn follow_tabs(mine: &mut Tabs, theirs: &Tabs) {
 		})
 		.collect();
 	if let Some(followed) = Tabs::from_list(list, theirs.shown_key()) {
-		*mine = followed;
+		mine.follow(followed);
 	}
 }
 

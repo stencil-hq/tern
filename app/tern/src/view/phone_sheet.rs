@@ -92,8 +92,13 @@ impl Reaction for PhoneSheet {
 				teardown(app);
 			}
 		} else if let Some(o) = &app.phone_ui.sheet.open {
+			let root = o.root;
+			if !super::phone_actions::sync_size(app, root) {
+				close(app);
+				return;
+			}
 			// A patch can move the field without changing its page's size.
-			schedule_refit(&mut app.ui, o.root, false);
+			schedule_refit(&mut app.ui, root, false);
 		}
 	}
 }

@@ -13,9 +13,9 @@
 //! (`tern_surface::View`) zoom their regions by the same ratio (their
 //! sheets are drawn for the same default), so equal px read equal in a
 //! surface and in a block beside it; their text in the terminal's face
-//! keeps the terminal's size. File editors have their own zoom. Browser blocks'
-//! pages take the same ratio as a page zoom (`browser::sync`), times the
-//! block's own: a pinch over a page zooms that page alone ([`magnify_page`]). A
+//! keeps the terminal's size. File editors have their own zoom. Each browser
+//! tab has its own page zoom: size keys and pinches over the browser change
+//! that page alone ([`step_font`], [`magnify_page`]). A
 //! notebook's cells follow the notebook's text size instead (`--nb-zoom`:
 //! the terminal's font size until ⌘+ ⌘− change it in that block). Dims and
 //! backdrops, dragged widths (the Files pane) and live thumbnails stay
@@ -47,8 +47,7 @@ use stencil_ui::{Document, Event, EventKind, NodeId, RetainedComponent, ScrollPh
 use super::Tern;
 use crate::{session::Pane, settings::DEFAULT_FONT};
 
-/// A browser block's page zoom range, on top of the font size's (Safari's
-/// 50–300%).
+/// A browser tab's page zoom range (Safari's 50–300%).
 pub const PAGE_RANGE: (f32, f32) = (0.5, 3.0);
 /// Page zoom steps per 100%: a pinch moves it in 5% steps, each reflowing
 /// the page, rather than every finger move.
@@ -64,9 +63,8 @@ const _: () = assert!(tern_surface::view::DESIGN_FONT == DEFAULT_FONT as f32);
 pub struct Zoom {
 	/// `(font px at the start, cumulative scale)` while fingers pinch.
 	pinch: Option<(u16, f32)>,
-	/// `(browser block, its page zoom at the start, cumulative scale)`
-	/// while fingers pinch its page.
-	page:  Option<(u64, f32, f32)>,
+	/// `(browser block, tab, initial page zoom, cumulative scale)`.
+	page:  Option<(u64, u64, f32, f32)>,
 }
 
 /// Interface zoom scale provided on the document root for [`Zoom`].
@@ -105,6 +103,47 @@ impl RetainedComponent for Zoom {
 	}
 }
 
+/// What the size shortcuts will change when invoked from the palette.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum SizeTarget {
+	#[default]
+	Interface,
+	Editor,
+	Page {
+		pane: u64,
+		tab:  u64,
+		page: Option<stencil_ui::NodeId>,
+	},
+}
+
+pub(super) fn size_target(app: &Tern) -> SizeTarget {
+	if super::palette::is_open(app) {
+		return app.palette.size_target;
+	}
+	if editor_active(app) {
+		SizeTarget::Editor
+	} else if super::browser::focused(app)
+		&& !super::find::has_focus(app)
+		&& !super::stage::surface_holds_keys(app)
+		&& !super::browser::content_overlay(app)
+		&& !super::files::has_focus(app)
+		&& !super::files::phone::is_open(app)
+		&& !super::phone_hosts::is_open(app)
+		&& !super::inspector_dock::has_focus(app)
+		&& !super::tabbar::chrome_has_keys(app)
+		&& let Some(pane) = app.session.focused()
+		&& let Some(tabs) = pane.tabs()
+	{
+		let view = super::browser::web(app, pane.id).and_then(|web| web.view(&app.ui));
+		if view.is_some_and(|view| view.overview()) {
+			return SizeTarget::Interface;
+		}
+		SizeTarget::Page { pane: pane.id, tab: tabs.shown_key(), page: view.map(|view| view.page()) }
+	} else {
+		SizeTarget::Interface
+	}
+}
+
 /// The size keys target the topmost active editor, not the pane underneath it.
 fn editor_active(app: &Tern) -> bool {
 	let mode = super::quicklook::focused(app)
@@ -121,21 +160,58 @@ fn editor_active(app: &Tern) -> bool {
 	matches!(mode, Some(Mode::Text | Mode::Source | Mode::Hex))
 }
 
+/// A browser stays selected behind Settings and file previews. The size
+/// commands belong to the surface with the keys, not the page underneath.
+pub(super) fn page_target(app: &Tern) -> Option<(u64, f32)> {
+	page_zoom(app, size_target(app))
+}
+
+/// A palette command belongs to the page it described when opened.
+fn page_zoom(app: &Tern, target: SizeTarget) -> Option<(u64, f32)> {
+	let SizeTarget::Page { pane, tab, page } = target else {
+		return None;
+	};
+	let active = app.session.focused()?;
+	let tabs = active.tabs()?;
+	// A newly attached window can reuse a saved key after closing the
+	// original tab. A mounted view must still be the one we showed.
+	if active.id != pane
+		|| tabs.shown_key() != tab
+		|| page.is_some() && super::browser::web(app, pane)?.page(&app.ui) != page
+	{
+		return None;
+	}
+	Some((pane, tabs.shown().zoom))
+}
+
 /// Size shown by the phone's text stepper for the active view.
 pub fn font_size(app: &Tern) -> u16 {
 	let settings = &app.session.settings;
-	if editor_active(app) {
+	if size_target(app) == SizeTarget::Editor {
 		settings.files.font_size
 	} else {
 		settings.font_size
 	}
 }
 
-/// Steps the focused view's font, or resets it (and a focused browser block's
-/// page zoom) when `by` is absent.
-pub fn step_font(app: &mut Tern, by: Option<i16>) {
+/// Steps the focused page by ten percentage points or the font by one pixel.
+/// Reset affects only the same target.
+pub(super) fn step_font(app: &mut Tern, by: Option<i16>, target: Option<SizeTarget>) {
+	let target = target.unwrap_or_else(|| size_target(app));
+	if matches!(target, SizeTarget::Page { .. }) {
+		if let Some((id, zoom)) = page_zoom(app, target) {
+			let next = by.map_or(1.0, |step| page_sized(zoom + f32::from(step) / 10.0));
+			app.session.set_page_zoom(id, next);
+			// Typing in the palette makes a mouse-clicked opener keyboard
+			// focused on restore. Keep repeated size keys with the page.
+			if super::tabbar::chrome_has_keys(app) {
+				app.ui.blur();
+			}
+		}
+		return;
+	}
 	let s = &app.session.settings;
-	if editor_active(app) {
+	if target == SizeTarget::Editor {
 		let px = by.map_or(DEFAULT_FONT, |step| s.files.font_size.saturating_add_signed(step));
 		app.session.set_editor_font(px);
 	} else if let Some(step) = by {
@@ -143,9 +219,6 @@ pub fn step_font(app: &mut Tern, by: Option<i16>) {
 			.zoom_font(s.font_size.saturating_add_signed(step));
 	} else {
 		app.session.reset_font();
-		if let Some(id) = app.session.focus_id() {
-			app.session.set_page_zoom(id, 1.0);
-		}
 	}
 }
 
@@ -198,44 +271,47 @@ fn magnify(app: &mut Tern, phase: ScrollPhase, ev_scale: f32) {
 /// stays. A floating block
 /// that is not expanded resizes under the pinch instead (`pip`).
 pub fn magnify_page(app: &mut Tern, id: u64, ev: &mut Event) {
-	if super::browser::pinch_to_page_active(app) {
+	// Only the native page can handle pass-through. Over the toolbar
+	// the same gesture still adjusts the tab's layout zoom.
+	let page = app.ui.closest(ev.target, ".kit-web-pages").is_some();
+	if (page && super::browser::pinch_to_page_active(app))
+		|| (!page && !app.session.settings.pinch_zoom)
+	{
 		app.zoom.page = None;
 		return;
 	}
 	if ev.is_prevented() || (app.session.is_pip(id) && !app.pip.expanded_is(id)) {
 		return;
 	}
+	if matches!(ev.phase, ScrollPhase::Ended | ScrollPhase::Canceled) {
+		if app.zoom.page.take().is_some() {
+			ev.prevent();
+		}
+		return;
+	}
+	let Some(tabs) = app.session.pane(id).and_then(Pane::tabs) else {
+		return;
+	};
+	let tab = tabs.shown_key();
 	let (from, scale) = match ev.phase {
-		ScrollPhase::Began => {
-			let Some(page) = app.session.pane(id).and_then(Pane::page) else {
-				return;
-			};
-			(page.zoom, ev.scale)
-		},
-		ScrollPhase::Changed => match app.zoom.page {
-			Some((page, from, scale)) if page == id => (from, scale * ev.scale),
+		ScrollPhase::Began => (tabs.shown().zoom, ev.scale),
+		ScrollPhase::Changed => match app.zoom.page.take() {
+			Some((block, key, from, scale)) if (block, key) == (id, tab) => (from, scale * ev.scale),
 			_ => return,
 		},
-		ScrollPhase::Ended | ScrollPhase::Canceled => {
-			if app.zoom.page.take().is_some() {
-				ev.prevent();
-			}
-			return;
-		},
-		ScrollPhase::None => return,
+		_ => return,
 	};
 	ev.prevent();
-	app.zoom.page = Some((id, from, scale));
-	if app.session.set_page_zoom(id, page_sized(from, scale)) {
+	app.zoom.page = Some((id, tab, from, scale));
+	if app.session.set_page_zoom(id, page_sized(from * scale)) {
 		app.render();
 	}
 }
 
-/// The page zoom `zoom` scaled by `scale`, in [`PAGE_STEPS`] within
-/// [`PAGE_RANGE`].
-fn page_sized(zoom: f32, scale: f32) -> f32 {
+/// Keep pinches and keys on the same 5% grid, including at both limits.
+fn page_sized(zoom: f32) -> f32 {
 	let (min, max) = PAGE_RANGE;
-	((zoom * scale * PAGE_STEPS).round() / PAGE_STEPS).clamp(min, max)
+	((zoom * PAGE_STEPS).round() / PAGE_STEPS).clamp(min, max)
 }
 
 /// The font `font` scaled by `scale`, in whole pixels within the grid's
@@ -265,10 +341,9 @@ mod tests {
 	#[test]
 	fn the_page_zoom_follows_the_pinch_in_steps_within_its_range() {
 		let (min, max) = PAGE_RANGE;
-		assert_eq!(page_sized(1.0, 1.0), 1.0);
-		assert_eq!(page_sized(1.0, 1.02), 1.0, "under half a step stays");
-		assert_eq!(page_sized(1.0, 1.04), 1.05);
-		assert_eq!(page_sized(1.5, 2.0), max);
-		assert_eq!(page_sized(1.0, 0.01), min);
+		assert_eq!(page_sized(1.02), 1.0, "under half a step stays");
+		assert_eq!(page_sized(1.04), 1.05);
+		assert_eq!(page_sized(3.1), max);
+		assert_eq!(page_sized(0.01), min);
 	}
 }

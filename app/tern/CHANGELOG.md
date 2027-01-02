@@ -13,6 +13,12 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Added
+
+#### Browser blocks
+
+- Zoom in, out or reset in a browser without resizing Tern or other tabs; the address bar briefly shows the new percentage
+
 ## 1.1.0
 
 ### Added

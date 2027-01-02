@@ -713,6 +713,10 @@ fn a_mirrored_browser_block_follows_the_other_windows_tabs() {
 		.expect("two tabs");
 	follow_tabs(&mut mine, &sent);
 	assert_eq!(mine.shown().url, "https://b2/", "a send wins");
+	let closed = mine.open(page("https://closed/", 0), None);
+	follow_tabs(&mut mine, &sent);
+	mine.open(page("https://replacement/", 0), None);
+	assert!(mine.get(closed).is_none(), "a pending command cannot address the replacement");
 }
 
 /// Two windows showing one browser block each run its page with their

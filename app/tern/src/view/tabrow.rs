@@ -255,6 +255,7 @@ pub(super) fn listen(doc: &mut Document, owner: NodeId) {
 			Action::Activate(tab) => super::defer(doc, move |app| {
 				if let Some(index) = app.session.tab_index(tab) {
 					app.session.select_tab(index);
+					app.ui.blur();
 					app.render();
 					super::stage::focus_grid(app);
 				}

@@ -1092,12 +1092,19 @@ const CHROME: &str = "#tabbar,#widgetbar,#sidebar,.tn-head,.csd-ctl";
 /// Whether the keyboard moved focus to a shown window chrome control
 /// (Focus tab list, Tab): a press focuses one without `:focus-visible`.
 pub fn keyed_on_chrome(app: &mut Tern) -> bool {
-	let Some(f) = app.ui.focused() else {
-		return false;
-	};
-	app.ui.matches(f, ":focus-visible")
-		&& app.ui.closest(f, CHROME).is_some()
-		&& app.ui.rect(f).raw().w > 0.0
+	keyed_chrome(app).is_some_and(|f| app.ui.rect(f).raw().w > 0.0)
+}
+
+/// The keyboard's chrome control in the last painted frame, without
+/// flushing layout while deciding which page can take focus.
+pub(super) fn chrome_has_keys(app: &Tern) -> bool {
+	keyed_chrome(app).is_some_and(|f| app.ui.rect_now(f).raw().w > 0.0)
+}
+
+fn keyed_chrome(app: &Tern) -> Option<NodeId> {
+	app.ui
+		.focused()
+		.filter(|&f| app.ui.matches(f, ":focus-visible") && app.ui.closest(f, CHROME).is_some())
 }
 
 /// The strip's own keys beside its arrows (`focus::roving`): ↵ / Space go

@@ -24,6 +24,8 @@ pub struct Tabs {
 	list:  Vec<(u64, Page)>,
 	/// The key of the tab shown.
 	shown: u64,
+	/// Don't recycle a closed tab's key while events for it can still arrive.
+	next:  u64,
 }
 
 /// What the user did to a browser view's tabs (its strip, its + button),
@@ -44,7 +46,7 @@ pub enum TabEdit {
 impl Tabs {
 	/// One tab showing `page`, keyed 0.
 	pub fn new(page: Page) -> Self {
-		Self { list: vec![(0, page)], shown: 0 }
+		Self { list: vec![(0, page)], shown: 0, next: 1 }
 	}
 
 	/// Tabs showing `list`'s pages in order, the one keyed `shown` shown
@@ -64,7 +66,18 @@ impl Tabs {
 		} else {
 			first
 		};
-		Some(Self { list, shown })
+		let next = rest
+			.iter()
+			.fold(first, |max, (key, _)| max.max(*key))
+			.wrapping_add(1);
+		Some(Self { list, shown, next })
+	}
+
+	/// Follows another window's tab list without recycling keys that
+	/// pending commands in this window may still refer to.
+	pub fn follow(&mut self, mut tabs: Self) {
+		tabs.next = tabs.next.max(self.next);
+		*self = tabs;
 	}
 
 	/// How many tabs there are (at least one).
@@ -131,7 +144,11 @@ impl Tabs {
 	/// Opens a tab showing `page` right after tab `after` (at the end when
 	/// `None` or no such tab is open) and shows it; its key.
 	pub fn open(&mut self, page: Page, after: Option<u64>) -> u64 {
-		let key = self.list.iter().map(|(k, _)| *k).max().map_or(0, |k| k + 1);
+		let mut key = self.next;
+		while self.index(key).is_some() {
+			key = key.wrapping_add(1);
+		}
+		self.next = key.wrapping_add(1);
 		let at = after
 			.and_then(|after| self.index(after))
 			.map_or(self.list.len(), |i| i + 1);
