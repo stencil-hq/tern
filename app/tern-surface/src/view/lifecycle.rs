@@ -339,7 +339,9 @@ impl View {
 			let px = |v: f32| (v * 100.0) as u32;
 			(px(env.font), px(env.ui_font), px(env.cell.w), px(env.cell.h), px(env.advance))
 		};
-		if !returned && st.idle(surface, env, look) {
+		// Adopting an unchanged document can change its chat designation.
+		let conversation_changed = st.transcript.blocks.conversation != surface.has_conversation();
+		if !returned && !conversation_changed && st.idle(surface, env, look) {
 			return false;
 		}
 		sync_replayable_composers(st, surface.doc());
@@ -593,7 +595,10 @@ impl View {
 			};
 			if stale
 				|| (i == 0
-					&& (reflow || cx.st.transcript.blocks.unfolded || cx.st.transcript.blocks.regroup)
+					&& (reflow
+						|| conversation_changed
+						|| cx.st.transcript.blocks.unfolded
+						|| cx.st.transcript.blocks.regroup)
 					&& doc.get(region).is_some())
 			{
 				if i == 1 {

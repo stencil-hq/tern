@@ -227,6 +227,7 @@ struct SubtreeCounts {
 	agents:    u32,
 	content:   u32,
 	replies:   u32,
+	messages:  u32,
 }
 
 impl SubtreeCounts {
@@ -237,6 +238,7 @@ impl SubtreeCounts {
 			&& self.agents == 0
 			&& self.content == 0
 			&& self.replies == 0
+			&& self.messages == 0
 	}
 
 	const fn add_assign(&mut self, other: Self) {
@@ -246,6 +248,7 @@ impl SubtreeCounts {
 		self.agents += other.agents;
 		self.content += other.content;
 		self.replies += other.replies;
+		self.messages += other.messages;
 	}
 
 	const fn sub_assign(&mut self, other: Self) {
@@ -255,6 +258,7 @@ impl SubtreeCounts {
 		self.agents -= other.agents;
 		self.content -= other.content;
 		self.replies -= other.replies;
+		self.messages -= other.messages;
 	}
 }
 
@@ -444,6 +448,12 @@ impl Node {
 		self.counts.content
 	}
 
+	/// A prompt, a reply (including a recovered one) or a chat message
+	/// anywhere in this subtree.
+	pub(super) const fn has_messages(&self) -> bool {
+		self.counts.messages != 0
+	}
+
 	/// This node's own contribution to [`SubtreeCounts`].
 	const fn own_counts(&self) -> SubtreeCounts {
 		let omp_tool = self.chat.is_omp_tool();
@@ -454,6 +464,10 @@ impl Node {
 			agents:    matches!(self.kind, Kind::Agent) as u32,
 			content:   (self.flags & (FLAG_TEXT | FLAG_LINES | FLAG_HUNKS) != 0) as u32,
 			replies:   matches!(part::chat(self), Some(part::Chat::Reply)) as u32,
+			messages:  (matches!(part::chat(self), Some(part::Chat::Prompt))
+				|| part::reply_shaped(self)
+				|| (matches!(self.kind, Kind::Message) && part::chat(self).is_none()))
+				as u32,
 		}
 	}
 
@@ -1160,15 +1174,25 @@ impl Document {
 	/// and copy.
 	#[must_use]
 	pub fn text(&self) -> String {
+		self.text_skipping(|_| false)
+	}
+
+	/// Like [`Self::text`], omitting whole blocks of `main` the host hides.
+	pub(crate) fn text_skipping(&self, skip: impl Fn(&Node) -> bool) -> String {
 		let mut out = String::new();
 		if let Some(main) = self.nodes.get("main") {
-			self.collect_text(main, &mut out);
+			Self::append_text(main, &mut out);
+			for block in self.children(main) {
+				if !skip(block) {
+					self.walk(block, &mut |node| Self::append_text(node, &mut out));
+				}
+			}
 		}
 		out
 	}
 
-	/// Appends the text of `node`'s subtree to `out`.
-	fn collect_text(&self, node: &Node, out: &mut String) {
+	/// Appends `node`'s own line of text to `out`.
+	fn append_text(node: &Node, out: &mut String) {
 		let before = out.len();
 		if let Some(text) = node.props.get("text").and_then(Value::as_str) {
 			out.push_str(text);
@@ -1181,9 +1205,6 @@ impl Document {
 		}
 		if out.len() > before && !out.ends_with('\n') {
 			out.push('\n');
-		}
-		for child in self.children(node) {
-			self.collect_text(child, out);
 		}
 	}
 

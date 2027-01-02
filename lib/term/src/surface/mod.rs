@@ -475,6 +475,37 @@ impl Surface {
 		self.chat || self.role() == Some("omp.session")
 	}
 
+	/// Whether the chat has messages or work to show instead of its welcome.
+	/// Startup UI such as suggestions and release notes can displace the
+	/// floating composer without starting a conversation. A paged transcript
+	/// splits only at prompts, which may be outside the loaded window.
+	#[must_use]
+	pub fn has_conversation(&self) -> bool {
+		self.chat()
+			&& (self.paged().is_some_and(|p| p.chunks.len() > 1)
+				|| self.doc.get("main").is_some_and(|main| {
+					// A notice may itself be a message or contain example
+					// messages and tools. Its top-level part wins. Stop at
+					// the first turn; don't walk the messages below it.
+					(main.has_messages() || main.subtree_tools() != 0)
+						&& self.doc.children(main).any(|block| {
+							!matches!(part::chat(block), Some(part::Chat::Welcome | part::Chat::Notice))
+								&& (block.has_messages() || block.subtree_tools() != 0)
+						})
+				}))
+	}
+
+	/// The top-level omp welcome card the transcript hides once a chat
+	/// starts. Find skips this whole subtree, including in a frozen archive.
+	#[must_use]
+	pub fn hides_welcome(&self, node: &Node) -> bool {
+		node.kind() == Kind::Card
+			&& node.role() == Some("omp.welcome")
+			&& part::chat(node) == Some(part::Chat::Welcome)
+			&& node.parent() == Some("main")
+			&& self.has_conversation()
+	}
+
 	/// Whether its program speaks omp's dialect: the surface's role is one
 	/// of omp's (`omp.session`, `omp.rewind`). Hosts keep omp's stricter
 	/// rules for it (a prompt goes only to the focused editor).

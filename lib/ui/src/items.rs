@@ -1768,6 +1768,14 @@ impl Document {
 		self.visibility.touch(container);
 	}
 
+	/// Forget selection text when the projection changes without changing
+	/// item stamps. The next `missing_item_texts` will request it again.
+	pub fn invalidate_item_texts(&mut self, container: NodeId) {
+		if let Some(v) = self.virtuals.get_mut(&container) {
+			v.texts.clear();
+		}
+	}
+
 	/// Unmounted items of a copied container the selection covers whose
 	/// text copying still lacks, ascending.
 	pub fn missing_item_texts(&self, container: NodeId) -> Vec<usize> {

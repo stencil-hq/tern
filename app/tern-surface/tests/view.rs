@@ -4352,6 +4352,111 @@ fn blocks_scrolled_back_into_the_window_skip_their_arrival() {
 	assert_eq!(opacity(&mut pane, "t200"), Some(0.0), "a new block arrives");
 }
 
+fn welcome_card() -> Value {
+	json!({"id": "welcome", "k": "card", "p": {"role": "omp.welcome"}, "c": [
+		{"id": "mark", "k": "text", "p": {"text": "omp"}},
+	]})
+}
+
+#[test]
+fn startup_suggestions_and_news_leave_the_welcome_until_a_message() {
+	let mut pane = Pane::new();
+	pane.main(&[
+		welcome_card(),
+		json!({"id": "notice", "k": "message", "p": {"chatPart": "notice", "text": "Connected"}}),
+		json!({"id": "intro", "k": "col", "p": {"chatPart": "notice"}, "c": [
+			{"id": "example", "k": "message", "p": {"text": "Hello"}},
+		]}),
+		json!({"id": "offers", "k": "suggestions", "p": {"items": [{"id": "ask", "text": "Ask"}]}}),
+	]);
+	let welcome = pane.el("welcome").expect("mounted");
+	assert!(pane.shown(welcome), "suggested prompts aren't messages");
+	pane.frame(json!([
+		["add", "news", "main", "offers", {"id": "news", "k": "card", "p": {"role": "omp.changelog"}}],
+	]));
+	pane.sync();
+	assert!(pane.shown(welcome), "release notes don't start a turn");
+	pane.frame(json!([
+		["add", "user", "main", null, {"id": "user", "k": "card", "p": {"role": "omp.user"}}],
+	]));
+	pane.sync();
+	assert!(!pane.shown(welcome));
+	assert!(
+		pane.shown(
+			pane
+				.el("news")
+				.expect("release notes stay in the transcript")
+		)
+	);
+	pane.frame(json!([["set", "welcome", {"chatPart": "prompt"}]]));
+	pane.sync();
+	assert!(pane.shown(welcome), "an explicit prompt overrides the welcome role");
+}
+
+#[test]
+fn replacing_startup_choices_with_the_first_prompt_still_plays_its_arrival() {
+	let mut pane = Pane::new();
+	pane.main(&[welcome_card(), json!({"id": "offers", "k": "suggestions"})]);
+	pane.frame(json!([
+		["del", "welcome"],
+		["del", "offers"],
+		["add", "user", "main", null, {"id": "user", "k": "card", "p": {"role": "omp.user"}}],
+	]));
+	pane.sync();
+	pane.app.ui.update(pane.now);
+	let user = pane.el("user").expect("first prompt");
+	assert_eq!(
+		pane
+			.app
+			.ui
+			.node(user)
+			.style()
+			.computed
+			.number(Property::Opacity),
+		Some(0.0)
+	);
+}
+
+#[test]
+fn an_empty_transcript_after_deleting_main_shows_its_welcome() {
+	let mut pane = Pane::new();
+	pane.main(&[welcome_card(), json!({"id": "prompt", "k": "card", "p": {"role": "omp.user"}})]);
+	assert!(!pane.shown(pane.el("welcome").expect("mounted")));
+	pane.frame(json!([["del", "main"]]));
+	pane.sync();
+	pane.main(&[welcome_card()]);
+	assert!(pane.shown(pane.el("welcome").expect("mounted again")));
+}
+
+#[test]
+fn the_welcome_tracks_a_notice_becoming_a_prompt_and_back() {
+	let mut pane = Pane::new();
+	pane.main(&[
+		welcome_card(),
+		json!({"id": "item", "k": "card", "p": {"role": "omp.notice.info"}}),
+	]);
+	let welcome = pane.el("welcome").expect("mounted");
+	assert!(pane.shown(welcome));
+	pane.frame(json!([["set", "item", {"role": "omp.user"}]]));
+	pane.sync();
+	assert!(!pane.shown(welcome), "the prompt starts the conversation");
+	pane.frame(json!([["set", "item", {"role": "omp.notice.info"}]]));
+	pane.sync();
+	assert!(pane.shown(welcome), "only startup notices remain");
+
+	// Editing the previous tail and appending a notice takes the incremental
+	// append path. The same block's next edit is now in the middle of the list.
+	pane.frame(json!([
+		["set", "item", {"role": "omp.user"}],
+		["add", "next", "main", null, {"id": "next", "k": "card", "p": {"role": "omp.notice.info"}}],
+	]));
+	pane.sync();
+	assert!(!pane.shown(welcome), "the prior tail became a prompt");
+	pane.frame(json!([["set", "item", {"role": "omp.notice.info"}]]));
+	pane.sync();
+	assert!(pane.shown(welcome), "the non-tail prompt became a notice again");
+}
+
 #[test]
 fn switching_conversations_shows_the_replayed_reply_on_the_first_frame() {
 	let mut pane = Pane::new();

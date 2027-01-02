@@ -10,9 +10,10 @@
 //! ([`Surface::from_frozen_tail`]), splices older chunks in as the user
 //! scrolls ([`Surface::splice_chunk`]) and evicts those far away
 //! ([`Surface::evict_chunk`]); [`FrozenSurfaceArchive::search_text`] finds
-//! text in every chunk without building any of them.
+//! text from the frozen index without rebuilding the transcript.
 
 use std::{
+	cell::LazyCell,
 	collections::{BTreeSet, HashMap},
 	hash::BuildHasher,
 	io::{self, Read, Seek, SeekFrom},
@@ -96,6 +97,10 @@ pub struct FrozenSurfaceHeader {
 	pub chunks:       Vec<ChunkMeta>,
 	/// Blocks across every chunk.
 	pub total_blocks: u32,
+	/// The search records omit welcome cards hidden by the conversation.
+	/// Older archives indexed the whole document.
+	#[serde(default)]
+	pub visible_find: bool,
 	/// The focused node when frozen.
 	pub focus:        Option<String>,
 	/// Settlement hints outside the paged blocks.
@@ -151,7 +156,7 @@ pub struct DecodedChunk {
 	pub settled: Vec<String>,
 }
 
-/// A block whose text matches a search, found without loading its chunk.
+/// A block whose text matches a search in the frozen index.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct ChunkSearchHit {
 	/// The chunk holding the block.
@@ -306,9 +311,13 @@ impl FrozenSurfaceArchive {
 			let mut search = Vec::new();
 			for block in blocks {
 				put_text(&mut search, block.id());
+				let hidden = surface.hides_welcome(block);
 				doc.walk(block, &mut |node| {
 					if node.settled() {
 						settled.push(node.id().to_owned());
+					}
+					if hidden {
+						return;
 					}
 					let text = searchable_text(node);
 					if !text.is_empty() {
@@ -375,6 +384,7 @@ impl FrozenSurfaceArchive {
 			dock_nodes: lz4_flex::compress_prepend_size(&regions),
 			chunks,
 			total_blocks: start_block,
+			visible_find: true,
 			focus: doc.focus().map(str::to_owned),
 			settled,
 		};
@@ -488,6 +498,19 @@ impl FrozenSurfaceArchive {
 			.get(start..start.checked_add(meta.search_len as usize)?)
 	}
 
+	/// Old indexes have block ids but no roles. Only inspect pages with hits,
+	/// and only materialize one if its wire JSON can contain a welcome. Use
+	/// the same visibility rules as the live page, including single-page
+	/// chats with startup suggestions but no messages.
+	fn legacy_find_page(&self, index: u32) -> Option<Surface> {
+		let json = unpack(self.raw_chunk(index)?)?;
+		memchr::memmem::find(&json, b"\"omp.welcome\"")?;
+		let chunk = DecodedChunk::from_json(index, &json)?;
+		drop(json);
+		let mut page = Surface::from_frozen_tail(SurfaceId::new(1)?, &self.header, &[]);
+		page.splice_chunk(chunk).then_some(page)
+	}
+
 	/// Counts non-overlapping literal matches per unloaded block in document
 	/// order.
 	#[must_use]
@@ -506,6 +529,8 @@ impl FrozenSurfaceArchive {
 		else {
 			return Vec::new();
 		};
+		let legacy_chat = !self.header.visible_find
+			&& (self.header.chat || self.header.role.as_deref() == Some("omp.session"));
 		let mut hits = Vec::new();
 		for meta in &self.header.chunks {
 			if loaded.contains(&meta.index) {
@@ -514,15 +539,24 @@ impl FrozenSurfaceArchive {
 			let Some(bytes) = self.search_bytes(meta).and_then(unpack) else {
 				continue;
 			};
+			let page = LazyCell::new(|| self.legacy_find_page(meta.index));
 			let mut records = bytes.as_slice();
 			while let Some(id) = take_text(&mut records) {
 				let mut count = 0u32;
 				while let Some(text) = take_text(&mut records).filter(|s| !s.is_empty()) {
 					count = count.saturating_add(pattern.find_iter(text).count() as u32);
 				}
-				if count != 0 {
-					hits.push(ChunkSearchHit { chunk: meta.index, block_id: id.to_owned(), count });
+				if count == 0 {
+					continue;
 				}
+				if legacy_chat
+					&& let Some(surface) = &*page
+					&& let Some(node) = surface.doc().get(id)
+					&& surface.hides_welcome(node)
+				{
+					continue;
+				}
+				hits.push(ChunkSearchHit { chunk: meta.index, block_id: id.to_owned(), count });
 			}
 		}
 		hits
@@ -534,7 +568,11 @@ impl DecodedChunk {
 	/// ([`FrozenSurfaceArchive::raw_chunk`]); `None` when they are not one.
 	#[must_use]
 	pub fn decode(index: u32, compressed: &[u8]) -> Option<Self> {
-		let mut chunk: Self = serde_json::from_slice(&unpack(compressed)?).ok()?;
+		Self::from_json(index, &unpack(compressed)?)
+	}
+
+	fn from_json(index: u32, json: &[u8]) -> Option<Self> {
+		let mut chunk: Self = serde_json::from_slice(json).ok()?;
 		if chunk.top_ids.len() != chunk.nodes.len() {
 			return None;
 		}

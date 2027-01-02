@@ -13,6 +13,12 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Fixed
+
+#### omp & agent chats
+
+- The omp welcome screen no longer takes up space above the first message in a chat
+
 ## 1.1.0
 
 ### Added

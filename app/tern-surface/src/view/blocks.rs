@@ -44,6 +44,7 @@ pub(super) fn sync_region(cx: &mut Cx<'_>, id: &str, el: NodeId, reflow: bool) -
 			}
 			cx.st.transcript.blocks = Blocks::new();
 			cx.st.transcript.fill = Filling::default();
+			cx.ui.remove_class(el, "sf-conversation");
 			cx.ui.remove_class(el, "sf-filling");
 			cx.ui.clear_items(el);
 		}
@@ -92,7 +93,13 @@ pub(super) fn sync_region(cx: &mut Cx<'_>, id: &str, el: NodeId, reflow: bool) -
 	let b = &cx.st.transcript.blocks;
 	let mut decor = b.dirty_from.is_some();
 	// A window-only update can use the existing item model and estimates.
-	let fresh = (reflow || force || b.version != Some(epoch) || b.subtree != Some(subtree))
+	// An adopted surface can change its chat designation without editing main.
+	let conversation_changed = b.conversation != cx.surface.has_conversation();
+	let fresh = (reflow
+		|| force
+		|| b.version != Some(epoch)
+		|| b.subtree != Some(subtree)
+		|| conversation_changed)
 		&& blocks(cx, node, reflow, &mut decor);
 	// Find the work fold's runs before the window mounts, so a block of a
 	// folded step takes no room, mounting as a lightweight stub or joining
@@ -118,8 +125,14 @@ pub(super) fn sync_region(cx: &mut Cx<'_>, id: &str, el: NodeId, reflow: bool) -
 	let mut changed = Vec::new();
 	// A reflow can update estimates without changing the last layout's
 	// window, held items or copied selection yet.
-	let mount =
-		!reflow || stale || fresh || regrouped || decor || unfolded || cx.ui.items_pending(el);
+	let mount = !reflow
+		|| stale
+		|| fresh
+		|| regrouped
+		|| decor
+		|| unfolded
+		|| conversation_changed
+		|| cx.ui.items_pending(el);
 	let mut mounted = mount && mount_main(cx, node, &mut m, wanted, &mut changed);
 	if decor || mounted || force {
 		mark_transcript(cx, &m.kids);
@@ -813,7 +826,7 @@ pub(super) fn blocks(cx: &mut Cx<'_>, node: &Node, rebuild: bool, decor: &mut bo
 		})
 		.or(b.subtree);
 	let mut dirty = b.dirty_from;
-	let mut replay = false;
+	let mut replaced = false;
 	if fresh {
 		// O(1) tail-append fast path: when `main` gained exactly one brand-new
 		// child at the end and every document stamp since `floor` is accounted
@@ -873,8 +886,6 @@ pub(super) fn blocks(cx: &mut Cx<'_>, node: &Node, rebuild: bool, decor: &mut bo
 			let prev_len = ids.len() - 1;
 			b.next_key += 1;
 			b.keys.insert(Arc::clone(new_id), b.next_key);
-			// `prev_len > 0` blocks were reused, so this is never a `replay`.
-			b.conversation = cx.surface.chat() && opening(doc).is_none();
 			if let Some((prev_id, prev_block)) = prev_edit {
 				restamp_block(
 					cx.ui,
@@ -913,9 +924,7 @@ pub(super) fn blocks(cx: &mut Cx<'_>, node: &Node, rebuild: bool, decor: &mut bo
 			}
 			// A session switch renews every block id, even when returning to
 			// Main. These are existing messages, not a burst of new replies.
-			let conversation = cx.surface.chat() && opening(doc).is_none();
-			replay = b.conversation && conversation && reused == 0;
-			b.conversation = conversation;
+			replaced = b.conversation && reused == 0;
 			if reset {
 				dirty = Some(0);
 			} else if ids.len() < b.sigs.len() {
@@ -1018,7 +1027,15 @@ pub(super) fn blocks(cx: &mut Cx<'_>, node: &Node, rebuild: bool, decor: &mut bo
 	b.wraps.tail.child_count = ids.len();
 	b.wraps.tail.tail_id = ids.last().cloned();
 	*decor = dirty.is_some();
-	if replay {
+	// The document's counts follow changed chat parts even when the list
+	// stays put, without walking the transcript on a streaming frame.
+	let conversation = cx.surface.has_conversation();
+	if b.conversation != conversation {
+		cx.ui.toggle_class(main, "sf-conversation", conversation);
+		cx.ui.invalidate_item_texts(main);
+		b.conversation = conversation;
+	}
+	if replaced && conversation {
 		cx.st.replay(cx.ui, doc.epoch());
 	}
 	fresh
@@ -1848,8 +1865,15 @@ fn mount_units(
 		// An md block copies its source in the DOM ([`kinds::md`]): its text
 		// is set apart by a blank line like it. The blocks of a unit join
 		// as their items would, the unit set apart when either end is.
-		let mut blocks = ids[start..end].iter().filter_map(|id| doc.get(id));
+		// Like mounted spacers, virtual layout gaps have no selectable
+		// content. Don't cache a blank line whose visibility would depend
+		// on the role of a neighboring card.
+		let mut blocks = ids[start..end]
+			.iter()
+			.filter_map(|id| doc.get(id))
+			.filter(|node| node.kind() != Kind::Spacer && !cx.surface.hides_welcome(node));
 		let Some(lead) = blocks.next() else {
+			cx.ui.exclude_item_from_copy(main, item);
 			continue;
 		};
 		let mut text = copy_text(doc, lead);

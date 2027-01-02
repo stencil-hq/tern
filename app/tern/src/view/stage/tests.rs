@@ -1034,18 +1034,17 @@ fn tip_opacity(app: &Tern) -> f32 {
 	opacity(&app.ui, *tips.first().expect("the welcome's tip"))
 }
 
-/// A chat that starts in the pane on screen, with a first prompt or without,
-/// plays its opening: the welcome's tip fades in, stays to be read and fades
-/// out.
+/// An empty chat plays its opening: the welcome's tip fades in, stays to
+/// be read and fades out.
 #[test]
 fn a_chat_started_in_sight_on_a_phone_shows_its_welcome_tip() {
-	for (width, lines) in [(414.0, 4), (1024.0, 4), (414.0, 12)] {
+	for width in [414.0, 1024.0] {
 		let mut app = touch_client(width);
 		let pane = app.session.focus_id().expect("the tab's pane");
 		app.render();
 		let mut t = 8.33;
 		frame_at(&mut app, t);
-		feed(&mut app, pane, &chat_start(lines));
+		feed(&mut app, pane, &chat_start(4));
 		app.render();
 		let mut tip = Vec::new();
 		for _ in 0..100 {
@@ -1058,6 +1057,53 @@ fn a_chat_started_in_sight_on_a_phone_shows_its_welcome_tip() {
 		assert!(read > 40, "{width}: it stays some seconds: {tip:?}");
 		assert!(tip[99] < 0.1, "{width}: it fades out: {tip:?}");
 	}
+}
+
+#[test]
+fn a_chat_opened_with_a_prompt_starts_at_the_prompt() {
+	for width in [414.0, 1024.0] {
+		let (app, ..) = first_open(width, &chat_start(12));
+		let shown = messages_in_view(&app);
+		let (first, _) = shown.first().expect("the chat shows its first message");
+		assert!(first.contains("step 0"), "{width}: {shown:?}");
+	}
+}
+
+#[test]
+fn find_counts_the_welcome_only_while_it_shows() {
+	use crate::view::find;
+
+	let mut app = touch_client(1024.0);
+	let pane = app.session.focus_id().expect("the tab's pane");
+	feed(&mut app, pane, &chat_start(4));
+	app.render();
+	frame_at(&mut app, 8.33);
+	let version = app
+		.ui
+		.query_all("[data-role='omp.welcome.version']")
+		.unwrap()[0];
+	let query = app.ui.text_content(version);
+	let matches = |app: &mut Tern, text: &str| {
+		app.stage.reclaim_terms(&mut app.session);
+		find::open(app);
+		find::set_query(app, text);
+		let hits = find::state(app).expect("find is open").1;
+		find::close(app);
+		hits
+	};
+	assert_eq!(matches(&mut app, &query), 1);
+	let frame = serde_json::json!({"sf": "s:1", "s": 3, "ops": [
+		["add", "reply", "main", null, {"id": "reply", "k": "col", "p": {"role": "omp.assistant"}, "c": [
+			{"id": "answer", "k": "text", "p": {"text": "Saved answer"}},
+		]}],
+		["settle", "reply"],
+	]});
+	feed(&mut app, pane, format!("\x1b_tsp;f;{frame}\x1b\\").as_bytes());
+	app.render();
+	frame_at(&mut app, 16.66);
+	assert!(!app.ui.rendered(version), "the saved reply hides the welcome");
+	assert_eq!(matches(&mut app, &query), 0);
+	assert_eq!(matches(&mut app, "Saved answer"), 1);
 }
 
 /// A chat that started in a tab the user had left still shows its welcome tip

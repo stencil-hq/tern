@@ -657,7 +657,7 @@ impl Screen {
 	/// below the last one holding selected text are dropped, a line ends in a
 	/// newline unless the next row continues it (so wrapped rows join), and
 	/// lines no longer kept contribute nothing. A surface anchor row the
-	/// selection touches contributes the surface's whole text.
+	/// selection touches contributes the surface's visible transcript.
 	pub(super) fn text_for_range(
 		&self,
 		selection: Selection,
@@ -693,7 +693,8 @@ impl Screen {
 			};
 			if let Some(surface) = line.surface.and_then(|key| self.tsp.surfaces.get(key)) {
 				// A lens block reads as its output, not its native view.
-				let mut text = surface.block_text().unwrap_or_else(|| surface.doc().text());
+				let transcript = || surface.doc().text_skipping(|n| surface.hides_welcome(n));
+				let mut text = surface.block_text().unwrap_or_else(transcript);
 				if !insert_newlines || abs == y_limit {
 					text.truncate(text.trim_end_matches('\n').len());
 				} else if !text.ends_with('\n') {

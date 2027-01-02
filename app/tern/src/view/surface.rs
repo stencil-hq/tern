@@ -4042,6 +4042,9 @@ pub fn find_hits(term: &Terminal, views: &Views, query: &Query) -> Vec<NodeHit> 
 		};
 		let mut stack = vec![root];
 		while let Some(node) = stack.pop() {
+			if surface.hides_welcome(node) {
+				continue;
+			}
 			let n = query.find_in(&stencil_term::searchable_text(node)).count();
 			hits.extend((0..n).map(|nth| NodeHit {
 				key,

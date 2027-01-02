@@ -343,11 +343,30 @@ fn an_empty_chat_keeps_startup_notices_in_place_as_the_draft_grows() {
 	assert!((before - after).abs() <= 1.0, "the notice jumped: {before} to {after}");
 
 	let respond = play("from 3 until 4");
-	for line in [&respond, "size 826 320", "wait 900"] {
+	for line in [&respond, "size 826 320", "wait 900", "scroll 1000", "wait 200"] {
 		run(&mut session, line);
 	}
 	let ui = &session.app().ui;
-	assert!(!ui.query_all(".tv-bar.has").unwrap().is_empty(), "the transcript overflows");
+	let main = ui.query_all(".sf-main").unwrap()[0];
+	let top = ui.rect_now(main).raw().y + ui.node(main).layout().padding.top;
+	let first = ui.query_all("[data-role='omp.notice.warning']").unwrap()[0];
+	let notice = ui.rect_now(first).raw();
+	let pane = ui.rect_now(ui.query_all(".tv").unwrap()[0]).raw();
+	assert!(
+		ui.visible(first) && notice.y >= pane.y && notice.bottom() <= pane.bottom(),
+		"{notice:?}"
+	);
+	assert!(
+		(notice.y - top).abs() <= 1.0,
+		"the welcome and its spacers left room before the first notice: {notice:?} vs {top}"
+	);
+	assert!(
+		ui.query_all("[data-role='omp.notice.info']")
+			.unwrap()
+			.into_iter()
+			.any(|el| ui.rendered(el)),
+		"the startup notice stays in the transcript"
+	);
 }
 
 /// The attachments fixture: omp's composer holding a picture (`IMG #1`)

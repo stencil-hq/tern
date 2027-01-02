@@ -3505,6 +3505,92 @@ fn a_page_read_uses_archive_relative_offsets_and_respects_section_bounds() {
 }
 
 #[test]
+fn frozen_find_omits_a_welcome_before_a_turn_in_another_chunk() {
+	let mut s = hibernation_screen(0);
+	s.feed(&msg(
+		"f",
+		&json!({"sf":"s1", "s":2, "ops":[
+			["add", "welcome", "main", null, {"id":"welcome", "k":"card", "p":{"role":"omp.welcome"}, "c":[
+				{"id":"version", "k":"text", "p":{"text":"v1.2.3"}}
+			]}]
+		]}),
+	));
+	let freeze = |s: &Screen| {
+		FrozenSurfaceArchive::from_surface(surface_s1(s), &HashMap::<String, f32>::new(), 1).unwrap()
+	};
+	assert_eq!(freeze(&s).search_text("v1.2.3", true, &[])[0].block_id, "welcome");
+	s.feed(&msg(
+		"f",
+		&json!({"sf":"s1", "s":3, "ops":[
+			["add", "prompt", "main", null, {"id":"prompt", "k":"text", "p":{"chatPart":"prompt", "text":"Hello"}}]
+		]}),
+	));
+	let archive = freeze(&s);
+	assert!(archive.search_text("v1.2.3", true, &[]).is_empty());
+	let first = [archive.decode_chunk(0).unwrap()];
+	let surface = Surface::from_frozen_tail(surface_s1(&s).key(), &archive.header, &first);
+	assert!(surface.hides_welcome(surface.doc().get("welcome").unwrap()));
+}
+
+#[test]
+fn legacy_frozen_find_and_select_all_follow_welcome_visibility() {
+	let mut s = hibernation_screen(0);
+	s.feed(&msg(
+		"f",
+		&json!({"sf":"s1", "s":2, "ops":[
+			["add", "intro", "main", null, {"id":"intro", "k":"card", "p":{"role":"omp.welcome"}, "c":[
+				{"id":"version", "k":"text", "p":{"spans":[{"t":"v1.2.3"}]}},
+				{"id":"tip", "k":"text", "p":{"text":"Startup tip"}}
+			]}],
+			["add", "offers", "main", null, {"id":"offers", "k":"suggestions"}],
+			["add", "news", "main", null, {"id":"news", "k":"card", "p":{"role":"omp.changelog"}, "c":[
+				{"id":"release", "k":"text", "p":{"text":"Changes in v1.2.3"}}
+			]}]
+		]}),
+	));
+	// Recreate the old format: index every block as for a non-chat, then
+	// restore the session role and read the header without the new marker.
+	let legacy = |s: &Screen| {
+		let mut surface = surface_s1(s).clone();
+		surface.chat = false;
+		let mut archive =
+			FrozenSurfaceArchive::from_surface(&surface, &HashMap::<String, f32>::new(), 1).unwrap();
+		let mut header = serde_json::to_value(&archive.header).unwrap();
+		header["role"] = json!("omp.session");
+		header.as_object_mut().unwrap().remove("visible_find");
+		archive.header = serde_json::from_value(header).unwrap();
+		archive
+	};
+	let selected = |s: &Screen| {
+		let config = Config { surfaces: true, ..Config::default() };
+		let mut kept = Screen::restore(&s.save(), config).unwrap();
+		kept.feed(&msg("x", &json!({"id":"s1", "keep":true})));
+		assert!(kept.select_all());
+		kept.selection_text().unwrap()
+	};
+	assert_eq!(legacy(&s).search_text("v1.2.3", true, &[]).len(), 2);
+	assert_eq!(selected(&s), "v1.2.3\nStartup tip\nChanges in v1.2.3");
+
+	s.feed(&msg(
+		"f",
+		&json!({"sf":"s1", "s":3, "ops":[
+			["add", "p1", "main", null, {"id":"p1", "k":"text", "p":{"chatPart":"prompt", "text":"Hello"}}],
+			["add", "p2", "main", null, {"id":"p2", "k":"text", "p":{"chatPart":"prompt", "text":"Again"}}]
+		]}),
+	));
+	let archive = legacy(&s);
+	let hits = archive.search_text("v1.2.3", true, &[1, 2]);
+	assert_eq!(hits.len(), 1);
+	assert_eq!(hits[0].block_id, "news");
+	assert!(
+		archive
+			.search_text("Startup tip", false, &[1, 2])
+			.is_empty()
+	);
+	assert_eq!(selected(&s), "Changes in v1.2.3\nHello\nAgain");
+}
+
+#[test]
 fn frozen_find_matches_styled_runs_data_and_unicode_without_decoding_pages() {
 	let mut s = hibernation_screen(1);
 	s.feed(&msg(

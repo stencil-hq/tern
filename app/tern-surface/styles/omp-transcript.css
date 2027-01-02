@@ -3289,6 +3289,13 @@
 	   wordmark, the version under it) and the tip of the session, which passes. The
 	   mark draws on in omp's colors and settles in the ink, so it suits every theme
 	   at rest. */
+	:scope.sf-main.sf-conversation {
+		> .sf-spacer:has(+ .sf-card[data-role='omp.welcome'][data-chat-part='welcome']),
+		> .sf-card[data-role='omp.welcome'][data-chat-part='welcome'],
+		> .sf-card[data-role='omp.welcome'][data-chat-part='welcome'] + .sf-spacer {
+			display: none;
+		}
+	}
 	.sf-card[data-role='omp.welcome'] {
 		overflow: visible;
 		border-radius: 0;
