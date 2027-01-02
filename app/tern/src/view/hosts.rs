@@ -58,7 +58,7 @@ use super::{
 	palette,
 	picture::Picture,
 	reactive::{self, Change, Phase, Reaction},
-	sessions, tabbar,
+	tabbar,
 };
 use crate::session::hosts::{self, Host, HostId, HostRef, HostState};
 
@@ -281,17 +281,17 @@ fn user_input(ui: &Document, card: NodeId) -> Option<NodeId> {
 		.and_then(|nodes| nodes.into_iter().next())
 }
 
-/// The remote button and peer stack sit immediately before the session
-/// button. Both keep their own identity as the active session changes.
+/// The remote button and peer stack lead the bar. Both keep their own
+/// identity as the active session changes.
 pub fn mount(app: &mut Tern) {
 	let lead = tabbar::lead(app);
-	let before = sessions::bar(app);
+	let before = app.ui.children(lead).first().copied();
 	let bar = ui!(retain &mut app.ui, lead =>
 		<button id="tn-host-tab" class="tn-host-tab" aria-haspopup="dialog" aria-expanded="false" on:click={ToggleHost}/>
 	);
 	let peers = render_stack(app);
 	for button in [bar, peers] {
-		app.ui.insert_before(lead, button, Some(before));
+		app.ui.insert_before(lead, button, before);
 		app.ui.on_action::<ToggleHost>(button, move |doc, _| {
 			super::defer(doc, move |app| toggle_popover(app, button));
 			true

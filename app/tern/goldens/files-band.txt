@@ -1,8 +1,8 @@
 # The Files pane's views in the title bar over it (tiles, horizontal tabs), beside the traffic lights and the
 # account: the views right-aligned over the shown pane (files-band); a click on Changes shows it
-# (files-band-changes), another on it hides the pane, the views fading from the title bar, the pane tools' Files
-# toggle left to open it (files-band-closed). With a second session its button's name leaves the views no room over the
-# 256px pane: the name folds away, the button keeping its glyph (files-band-icon). A narrower pane leaves no room
+# (files-band-changes), the sidebar button hides the pane and stays put to reopen it (files-band-closed).
+# With a second session its button's name leaves the views no room over the 288px pane:
+# the name folds away, the button keeping its glyph (files-band-icon). A narrower pane leaves no room
 # even so: the views leave the title bar, the name comes back and the header's title drops them down again
 # (files-band-fallback); a wider pane makes room beside the whole name (files-band-wide).
 ready
@@ -18,12 +18,13 @@ click ".tb-fv .fv-b:nth-child(2)"
 git wait
 wait 600
 shot files-band-changes
-click ".tb-fv .fv-b:nth-child(2)"
+click ".tb-lead .tn-files-t"
 move 640 500
 wait 800
 shot files-band-closed
 session new "api"
 session switch "Default"
+files width 288
 files show
 move 640 500
 wait 800

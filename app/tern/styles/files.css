@@ -200,8 +200,8 @@
 	}
 
 	/* ---------- header: title (glyph · root · host) · tools (shown on hover, so keyboard use keeps the whole name) */
-	/* the tools overlay the header's right end (.ft-tools): at rest the title keeps all but the Hide button's room (and a
-   pressed pin's, .pinned); on hover the rest fade in beside it with opacity alone. The header's padding gives them
+	/* The tools overlay the header's right end (.ft-tools). At rest only a pressed pin and, where the tab bar can
+   retreat or sits in a separate column, Hide keep their room. On hover the other tools fade in. The padding gives them
    their room and a long name gives way in its middle, keeping its tail (.mid: span.h ends in the ellipsis, span.t
    stays whole; view/files/mod.rs name_tail). The sums are of the tools' own sizes: a button and the gap after it
    (--ft-hs) and the overlay's inset from the header's end (--ft-he; the title's from its start is --ft-hx);
@@ -235,6 +235,16 @@
 		&.pinned {
 			--ft-kept: 2;
 			--ft-rv: 1;
+		}
+		/* With a persistent horizontal bar the same button hides and reopens the pane. */
+		html.tabs-h:is(.lay-tiles, .lay-studio, .lay-dock) & {
+			--ft-kept: 0;
+			&.pinned {
+				--ft-kept: 1;
+			}
+			.ft-hide {
+				display: none;
+			}
 		}
 		/* the switcher's three 22px segments, their gaps and its padding, and the gap after it; More holds the pin */
 		&.segmented {
@@ -440,7 +450,7 @@
 			display: flex;
 		}
 	}
-	/* A narrow pane keeps only More and Hide (and a pressed pin); More holds the rest. */
+	/* In a narrow pane More holds the unpressed pin. */
 	@container files-tree (width < 182px) {
 		.ft-head {
 			--ft-rv: 1;
@@ -1462,18 +1472,11 @@
 
 /* Files commands in the strip and its vertical rail. */
 @scope (#tabbar) {
-	.tn-files-t[aria-pressed='true'] {
-		color: var(--accent-ink);
-		background: var(--accent-tint);
-	}
+	/* The column layouts and Studio have their own Files row in the bar. */
 	.tb-fv,
-	.tb-fv-at {
-		display: none;
-	}
-	.tb-files {
-		display: none;
-	}
-	html.lay-rail .tb-tools .tn-files-t {
+	.tb-fv-at,
+	.tb-files,
+	html:is(.lay-rail, .lay-studio, .lay-float.tabs-v) .tb-lead .tn-files-t {
 		display: none;
 	}
 	html.lay-studio .tb-files {
@@ -1494,10 +1497,10 @@
 		&:hover {
 			color: var(--t1);
 		}
-		&[aria-pressed='true'] {
-			color: var(--accent-ink);
-			background: var(--accent-tint);
-		}
+	}
+	#tabbar .tn-files-t[aria-pressed='true'] {
+		color: var(--t1);
+		background: var(--fill-3);
 	}
 }
 

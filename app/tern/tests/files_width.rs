@@ -1,6 +1,7 @@
 //! Files pane layout and scrolling in a headless window.
 
 use stencil_harness::{Session, Viewport};
+use stencil_ui::css::Property;
 use tern::{
 	filetree::FilesTab,
 	settings::FilesSide,
@@ -267,6 +268,61 @@ fn narrowing_a_wide_window_floats_the_pane() {
 }
 
 #[test]
+fn the_same_button_hides_and_reopens_the_selected_files_view() {
+	let mut session = window("files-toggle", 1280.0);
+	for line in [
+		"ready",
+		"layout tiles",
+		"tabs horizontal",
+		"decorations lights",
+		"account signed-in ada",
+		"git open fixture",
+		"files show",
+		"files width 320",
+		"wait 600",
+	] {
+		run(&mut session, line);
+	}
+	for (index, tab) in [(1, FilesTab::Files), (2, FilesTab::Changes), (3, FilesTab::Refs)] {
+		let click = format!("click \".tb-fv:not(.out) .fv-b:nth-child({index})\"");
+		run(&mut session, &click);
+		run(&mut session, &click);
+		assert!(tern::view::files::is_open(session.app()));
+		assert_eq!(session.app().session.files.tab, tab);
+	}
+	let ui = &session.app().ui;
+	let toggle = ui.query_all(".tb-lead .tn-files-t").unwrap()[0];
+	let point = ui.rect_now(toggle).raw().center();
+	let click = format!("click {} {}", point.x, point.y);
+	for open in [false, true] {
+		run(&mut session, &click);
+		run(&mut session, "wait 600");
+		assert_eq!(tern::view::files::is_open(session.app()), open);
+	}
+	assert_eq!(session.app().session.files.tab, FilesTab::Refs);
+}
+
+#[test]
+fn float_hides_the_files_button_while_typing_and_reveals_it_on_pointer_motion() {
+	let mut session = window("files-float-typing", 1280.0);
+	for line in ["ready", "layout float", "style compact", "tabs horizontal", "ready"] {
+		run(&mut session, line);
+	}
+	for (action, opacity) in [("type hello", 0.0), ("move 400 300", 1.0)] {
+		run(&mut session, action);
+		run(&mut session, "wait 600");
+		let ui = &session.app().ui;
+		let button = ui.query_all(".tb-lead .tn-files-t").unwrap()[0];
+		assert!(ui.rect_now(button).raw().w > 0.0);
+		assert_eq!(
+			ui.node(button).style().computed.number(Property::Opacity),
+			Some(opacity),
+			"{action}"
+		);
+	}
+}
+
+#[test]
 fn the_side_tabs_switcher_stands_beside_hide_and_leaves_the_name_room() {
 	let mut session = window("files-side-room", 1280.0);
 	for line in [
@@ -404,8 +460,8 @@ fn side_tabs_keep_the_files_view_when_the_switcher_moves_to_the_dropdown() {
 	let selected = ".ft-fv:not(.out) .fv-b:nth-child(2)[aria-pressed=true]";
 	assert_eq!(session.app().ui.query_all(selected).unwrap().len(), 1);
 	run(&mut session, &format!("click \"{selected}\""));
-	assert!(!tern::view::files::is_open(session.app()), "clicking the active view hides Files");
-	run(&mut session, "files show");
+	assert!(tern::view::files::is_open(session.app()));
+	assert_eq!(session.app().session.files.tab, FilesTab::Changes);
 
 	let app = session.app();
 	app.session.settings.file_tree.view_tabs = false;

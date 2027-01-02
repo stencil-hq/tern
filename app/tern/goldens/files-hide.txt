@@ -1,9 +1,9 @@
-# The Files header's hide button (always visible, "Hide Files ⌃⌘E") and the pressed Files toggle; the second shot is after clicking it: the pane is gone and the toggle is unpressed.
+# The same sidebar button hides and reopens Files.
 ready
 files fixture small
 ready
 files wait
 shot files-hide
-click .ft-hide
+click ".tb-lead .tn-files-t"
 wait 400
 shot files-hidden

@@ -108,7 +108,7 @@
    either way, a touch pan; tabbar.rs sideways), the edges tabs hide past
    fading out (.more-start / .more-end, tabbar.rs follow); rail's column
    scrolls them down instead */
-	/* the host, peer and session buttons before the tabs (tabbar.rs): parts of
+	/* the host, peer, sidebar and session buttons before the tabs (tabbar.rs): parts of
    the strip, no box of their own, except where tiles' tabs keep clear of
    the Files pane (files.css) */
 	.tb-lead {
@@ -150,7 +150,7 @@
 	.tb-tools {
 		display: none;
 		align-items: center;
-		gap: 2px;
+		gap: var(--tb-gap);
 	}
 	/* the tab bar's icon buttons: --tb-btn their side (and the height of the
    New tab button's strip, which continues +), --tb-btn-r their corners;
@@ -205,7 +205,7 @@
 		&:active {
 			background: var(--fill-3);
 		}
-		/* Files while its tree shows, Find while the focused pane's find is open (tabbar.rs sync_find) */
+		/* Find and Settings while their surfaces show (tabbar.rs). */
 		&[aria-pressed='true'] {
 			color: var(--accent-ink);
 			background: var(--accent-tint);
@@ -276,29 +276,17 @@
 		}
 	}
 	#tabbar {
-		--hp-gap: 2px;
+		/* One pitch through the bell. The optional Inspector is first, so hiding it
+		   shifts every remaining plate equally without changing any distance. */
+		--hp-gap: var(--tb-gap);
 		--hp-d: calc(var(--tb-btn) + var(--hp-gap));
-		/* the tools sit in three groups by kind, a fixed space between them and no rule (apple-craft §5): the pane and
-	   view buttons (Files, the two splits), Find and the command palette, then Settings with the bell. --tb-grp is that
-	   space, 0 where a layout keeps one run (the plates then stay on the pitch) */
-		--tb-grp: 0px;
-		html:is(.lay-tiles, .lay-float) & {
-			--tb-grp: 12px;
-		}
-		/* each button's place along the group, which its plate rests at and the others' come from while it is hovered. The
-	   Agent Inspector's button stands second, and only while offered: what follows it moves on by --hp-insp */
 		.tb-in {
-			--hp-insp: 0px;
-			--hp-right: calc(var(--hp-d) + var(--hp-insp));
-			--hp-down: calc(2 * var(--hp-d) + var(--hp-insp));
-			--hp-find: calc(3 * var(--hp-d) + var(--hp-insp) + var(--tb-grp));
-			--hp-cmdk: calc(4 * var(--hp-d) + var(--hp-insp) + var(--tb-grp));
-			--hp-prefs: calc(5 * var(--hp-d) + var(--hp-insp) + 2 * var(--tb-grp));
-			/* the bell stands 2px further off the tools than they do off each other (inbox.css) */
-			--hp-bell: calc(6 * var(--hp-d) + var(--hp-insp) + 2 * var(--tb-grp) + 2px);
-			&:has(> .tb-tools > .tn-insp-t.offered) {
-				--hp-insp: var(--hp-d);
-			}
+			--hp-right: var(--hp-d);
+			--hp-down: calc(2 * var(--hp-d));
+			--hp-find: calc(3 * var(--hp-d));
+			--hp-cmdk: calc(4 * var(--hp-d));
+			--hp-prefs: calc(5 * var(--hp-d));
+			--hp-bell: calc(6 * var(--hp-d));
 		}
 		.tb-tools > .icon-btn {
 			&.tb-split {
@@ -309,28 +297,20 @@
 			}
 			&.tb-find {
 				--hp-x: var(--hp-find);
-				--hp-lead: var(--tb-grp);
-				margin-left: var(--tb-grp);
 			}
 			&.tb-cmdk {
 				--hp-x: var(--hp-cmdk);
 			}
 			&.tb-prefs {
 				--hp-x: var(--hp-prefs);
-				--hp-lead: var(--tb-grp);
-				margin-left: var(--tb-grp);
 			}
 		}
 		.tb-in > .tn-ib-badge {
-			--hp-lead: 2px;
 			--hp-x: var(--hp-bell);
 		}
 		.tb-in:has(> .tb-tools > .icon-btn:hover) {
 			--hp-out: 0s;
 			--hp-to: 0px;
-			&:has(> .tb-tools > .tn-insp-t:hover) {
-				--hp-to: var(--hp-d);
-			}
 			&:has(> .tb-tools > .tb-split:hover) {
 				--hp-to: var(--hp-right);
 			}
@@ -1142,7 +1122,9 @@
 			box-shadow: none;
 			transform: translateY(-6px);
 			pointer-events: none;
-			> * {
+			/* The lead is display: contents, so its buttons paint directly in the pill. */
+			> *,
+			> .tb-lead > * {
 				opacity: 0;
 			}
 		}
@@ -1235,7 +1217,7 @@
 	}
 
 	/* what the pill holds fades with it, but for a child that times its own transitions (a button) */
-	:where(html.lay-float .tb-in) > * {
+	:where(html.lay-float .tb-in, html.lay-float .tb-in > .tb-lead) > * {
 		transition: opacity 0.3s var(--ease);
 	}
 

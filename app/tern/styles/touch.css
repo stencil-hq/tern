@@ -240,7 +240,7 @@ html:is(.tn-phone, .tn-touch, .win-tablet) {
 			height: auto;
 			min-height: 48px;
 		}
-		#tabbar :is(.tb-row, .tb-tools .icon-btn) {
+		#tabbar :is(.tb-row, .tb-lead .tn-files-t, .tb-tools .icon-btn) {
 			width: 44px;
 			height: 44px;
 			.ico {

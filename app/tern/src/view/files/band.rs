@@ -5,10 +5,9 @@
 //! shows a git checkout, its views sit there as a small segmented control
 //! (`.tb-fv`, files.css), right aligned a gap before where the pane's edge
 //! lands, fading in there as the pane slides in: Files, Changes and
-//! Branches & tags (unless `file_tree.view_tabs` is off). A click on
-//! another view shows it; on the one shown, it hides the pane, and the
-//! control fades out where it stands: the pane tools' Files toggle opens it
-//! again.
+//! Branches & tags (unless `file_tree.view_tabs` is off). The segments
+//! only select views. The sidebar button stays in the lead whether the
+//! pane is open or closed.
 //!
 //! Where the band has no room for it beside the session button's name, the
 //! name folds away and the button keeps its glyph (its name still its
@@ -107,7 +106,11 @@ impl RetainedComponent for Segments {
 		Self::patch(doc, root, &mut (), props);
 		doc.on_action::<Pick>(root, |doc, pick| {
 			let tab = pick.0;
-			crate::view::defer(doc, move |app| self::pick(app, tab));
+			crate::view::defer(doc, move |app| {
+				if tab != super::tab(app) {
+					super::switch::choose(app, tab);
+				}
+			});
 			true
 		});
 		(root, ())
@@ -119,7 +122,6 @@ impl RetainedComponent for Segments {
 				Placement::Band => "fv-switch tb-fv",
 				Placement::Header => "fv-switch ft-fv",
 			};
-			let hide = shown.map_or_default(|_| super::toggle_title(true));
 			let views = VIEWS
 				.into_iter()
 				.map(|(tab, icon)| (tab, icon, view_name(tab), shown == Some(tab)));
@@ -129,7 +131,7 @@ impl RetainedComponent for Segments {
 					for (i, (tab, icon, name, on)) in views.enumerate(), key = i {
 						<button class="fv-b" class:on={on} type="button" aria-label={name.as_ref()}
 							aria-pressed={if on { "true" } else { "false" }}
-							title={if on { hide.as_str() } else { name.as_ref() }}
+							title={name.as_ref()}
 							on:click={Pick(tab)}><Icon props={icon}/></button>
 					}
 				</div>
@@ -165,16 +167,6 @@ pub fn mount(app: &mut Tern) {
 	let at = ui!(retain ui, lead => <span class="tb-fv-at" aria-hidden="true"/>);
 	app.tree.band = Band { root, at, ..Band::default() };
 	sync(app);
-}
-
-/// A click on `tab`'s segment: the view shown hides the pane; another view
-/// shows.
-fn pick(app: &mut Tern, tab: FilesTab) {
-	if tab == super::tab(app) {
-		super::toggle(app);
-	} else {
-		super::switch::choose(app, tab);
-	}
 }
 
 /// Whether the pane has views to switch: a git checkout, with View tabs on.

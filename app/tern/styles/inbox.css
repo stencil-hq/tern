@@ -88,7 +88,9 @@
 	}
 	#tabbar .tn-ib-badge {
 		flex: none;
-		margin-left: 2px;
+		html:not(.lay-tiles, .lay-float) & {
+			margin-left: 2px;
+		}
 	}
 	/* rail's column draws the badge as a labeled row (layouts.css .tb-row):
    the count follows the label instead of riding the bell */

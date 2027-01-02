@@ -523,7 +523,7 @@ fn child(ui: &Document, parent: NodeId, class: &str) -> NodeId {
 		.expect("tab bar slot")
 }
 
-/// `.tb-lead`, the host, peer and session buttons' box before the tabs.
+/// `.tb-lead`, the host, peer, sidebar and session buttons before the tabs.
 pub fn lead(app: &Tern) -> NodeId {
 	child(&app.ui, strip(app), "tb-lead")
 }
@@ -940,7 +940,11 @@ pub fn mount(app: &mut Tern) {
 	let bar = ui!(retain ui, body =>
 		<nav id="tabbar" aria-label={stencil_i18n::tr!("core.tabbar.tabs")}>
 			<div ref={&mut inner} class="tb-in" retain="fragment">
-				<div class="tb-lead"/>
+				<div class="tb-lead">
+					<button class="icon-btn tn-files-t" title={super::files::toggle_title(files)} aria-label={stencil_i18n::tr!("core.tabbar.files")}
+						aria-pressed={if files { "true" } else { "false" }}
+						on:click={|doc, _| super::defer(doc, |app| Command::Files.run(app))}><i:sidebar/></button>
+				</div>
 				<div ref={&mut tabs} class="tb-tabs"/>
 				<button ref={&mut add} class="icon-btn tb-row tb-add" title={Command::NewTab.title()} aria-label={stencil_i18n::tr!("core.tabbar.new_tab")}
 					on:click={|doc, ev| {
@@ -953,7 +957,7 @@ pub fn mount(app: &mut Tern) {
 				<button class="icon-btn tb-row tb-files tn-files-t" title={super::files::toggle_title(files)} aria-label={stencil_i18n::tr!("core.tabbar.files")}
 					aria-pressed={if files { "true" } else { "false" }}
 					on:click={|doc, _| super::defer(doc, |app| Command::Files.run(app))}>
-					<i:files/><span class="lbl">{stencil_i18n::tr!("core.tabbar.files")}</span><Kbds keys={&Command::Files.keys()}/>
+					<i:sidebar/><span class="lbl">{stencil_i18n::tr!("core.tabbar.files")}</span><Kbds keys={&Command::Files.keys()}/>
 				</button>
 				<button class="icon-btn tb-row tb-set" title={Command::Preferences.title()}
 					aria-label={stencil_i18n::tr!("core.tabbar.settings")} aria-pressed="false"
@@ -967,9 +971,6 @@ pub fn mount(app: &mut Tern) {
 					<Kbds keys={&keymap::shown_caps(&keymap::Action::Palette)}/>
 				</button>
 				<div class="tb-tools" role="group" aria-label={stencil_i18n::tr!("core.tabbar.blocks")}>
-					<button class="icon-btn tn-files-t" title={super::files::toggle_title(files)} aria-label={stencil_i18n::tr!("core.tabbar.files")}
-						aria-pressed={if files { "true" } else { "false" }}
-						on:click={|doc, _| super::defer(doc, |app| Command::Files.run(app))}><i:files/></button>
 					<button class="icon-btn tn-insp-t" title={stencil_i18n::tr!("core.inspector_dock.hide")}
 						aria-label={stencil_i18n::tr!("core.inspector_dock.hide")} aria-pressed="true"
 						on:click={|doc, _| super::defer(doc, |app| Command::AgentInspector.run(app))}><i:dock-right/></button>

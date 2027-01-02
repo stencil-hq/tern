@@ -8,6 +8,14 @@ keyboard there. It follows the block you work in; **Files: Pin folder /
 Follow block** keeps it on one folder, and **Files: Open folder…** picks one.
 **Files: Filter…** narrows the tree by name.
 
+Use the sidebar button to hide or reopen Files. It’s on the left of the
+horizontal tab bar. In Rail, use the **Files** row. In Float with Side tabs,
+look just after **New tab**. Float, Rail and Side tabs also have a **Hide**
+button in the pane header.
+
+**Files**, **Changes** and **Branches & Tags** switch views. Clicking the
+selected view again keeps the pane open.
+
 Drag the pane's edge to resize it, or double-click the edge to reset it.
 Each tab remembers its own width, even when two tabs show the same folder.
 
