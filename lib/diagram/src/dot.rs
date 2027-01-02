@@ -9,13 +9,18 @@
 //! Mermaid `flowchart <DIR>` syntax so it renders through the same
 //! [`crate::render`] pipeline with the host's theme tokens and fonts.
 
-use std::{fmt::Write as _, path::Path};
+use std::{
+	fmt::{self, Write as _},
+	path::Path,
+};
 
 use stencil_filetype::FileType;
 use stencil_hash::{HashMap, HashSet};
 
-/// Maximum DOT source size accepted (2 MiB).
+/// Maximum size of the DOT source and, independently, the translated Mermaid.
 const MAX_BYTES: usize = 2 * 1024 * 1024;
+/// Extra space for copied attributes, including the string headers in each map.
+const MAX_ATTR_COPY_BYTES: usize = 4 * MAX_BYTES;
 /// Maximum nested subgraph / brace depth.
 const MAX_DEPTH: usize = 64;
 /// Maximum unique nodes allowed in a single graph.
@@ -554,6 +559,7 @@ struct DotSubgraph {
 #[derive(Debug)]
 struct DotGraph {
 	directed:        bool,
+	attr_bytes_left: usize,
 	rankdir:         RankDir,
 	nodes:           Vec<DotNode>,
 	node_index:      HashMap<String, usize>,
@@ -567,6 +573,7 @@ impl DotGraph {
 	fn new(directed: bool) -> Self {
 		Self {
 			directed,
+			attr_bytes_left: MAX_ATTR_COPY_BYTES,
 			rankdir: RankDir::default(),
 			nodes: Vec::new(),
 			node_index: HashMap::default(),
@@ -577,27 +584,35 @@ impl DotGraph {
 		}
 	}
 
+	// The source bounds explicit attributes, but not copies inherited by nested
+	// scopes, individual nodes, or each edge of a Cartesian product.
+	fn copy_attrs(&mut self, attrs: &Attrs, line: usize) -> Result<Attrs, String> {
+		for (key, value) in attrs {
+			let bytes = size_of::<(String, String)>() + key.len() + value.len();
+			self.attr_bytes_left = self.attr_bytes_left.checked_sub(bytes).ok_or_else(|| {
+				format!("line {line}: copied DOT attributes exceed {MAX_ATTR_COPY_BYTES} bytes")
+			})?;
+		}
+		Ok(attrs.clone())
+	}
+
 	fn ensure_node(
 		&mut self,
 		raw_id: String,
 		defaults: &Attrs,
-		explicit: &Attrs,
+		explicit: Attrs,
 		scope: Option<usize>,
 		line: usize,
 	) -> Result<usize, String> {
 		if let Some(&idx) = self.node_index.get(&raw_id) {
-			for (k, v) in explicit {
-				self.nodes[idx].attrs.insert(k.clone(), v.clone());
-			}
+			self.nodes[idx].attrs.extend(explicit);
 			return Ok(idx);
 		}
 		if self.nodes.len() >= MAX_NODES {
 			return Err(format!("line {line}: DOT graph exceeds maximum of {MAX_NODES} nodes"));
 		}
-		let mut attrs = defaults.clone();
-		for (k, v) in explicit {
-			attrs.insert(k.clone(), v.clone());
-		}
+		let mut attrs = self.copy_attrs(defaults, line)?;
+		attrs.extend(explicit);
 		let idx = self.nodes.len();
 		self.node_index.insert(raw_id.clone(), idx);
 		self.nodes.push(DotNode { raw_id, attrs });
@@ -610,7 +625,7 @@ impl DotGraph {
 }
 
 /// Scoped default node/edge attributes inherited by nested subgraphs.
-#[derive(Clone, Default)]
+#[derive(Default)]
 struct ScopeDefaults {
 	node: Attrs,
 	edge: Attrs,
@@ -747,7 +762,7 @@ impl<'a> Parser<'a> {
 				let node_id = self.parse_node_id()?;
 				if matches!(self.cur.kind, TokenKind::Arrow | TokenKind::DashDash) {
 					let first =
-						graph.ensure_node(node_id, &defaults.node, &Attrs::default(), scope, line)?;
+						graph.ensure_node(node_id, &defaults.node, Attrs::default(), scope, line)?;
 					mentioned.push(first);
 					self.parse_edge_rhs(graph, defaults, scope, depth, vec![first], line)?;
 				} else {
@@ -756,7 +771,7 @@ impl<'a> Parser<'a> {
 					} else {
 						Attrs::default()
 					};
-					let idx = graph.ensure_node(node_id, &defaults.node, &attrs, scope, line)?;
+					let idx = graph.ensure_node(node_id, &defaults.node, attrs, scope, line)?;
 					mentioned.push(idx);
 				}
 				self.eat_sep()?;
@@ -815,7 +830,10 @@ impl<'a> Parser<'a> {
 			Some(parent) => graph.subgraphs[parent].children.push(sg_idx),
 			None => graph.top_subgraphs.push(sg_idx),
 		}
-		let mut sub_defaults = parent_defaults.clone();
+		let mut sub_defaults = ScopeDefaults {
+			node: graph.copy_attrs(&parent_defaults.node, line)?,
+			edge: graph.copy_attrs(&parent_defaults.edge, line)?,
+		};
 		let mentioned = self.parse_stmt_list(graph, &mut sub_defaults, Some(sg_idx), depth + 1)?;
 		self.expect(&TokenKind::RBrace, "'}'")?;
 		Ok(mentioned)
@@ -851,18 +869,19 @@ impl<'a> Parser<'a> {
 				let id_line = self.cur.line;
 				let node_id = self.parse_node_id()?;
 				let idx =
-					graph.ensure_node(node_id, &defaults.node, &Attrs::default(), scope, id_line)?;
+					graph.ensure_node(node_id, &defaults.node, Attrs::default(), scope, id_line)?;
 				vec![idx]
 			};
 			chain.push(group);
 		}
-		let explicit = if self.cur.kind == TokenKind::LBracket {
-			self.parse_attr_lists()?
+		let mut merged;
+		let attrs = if self.cur.kind == TokenKind::LBracket {
+			merged = defaults.edge.clone();
+			merged.extend(self.parse_attr_lists()?);
+			&merged
 		} else {
-			Attrs::default()
+			&defaults.edge
 		};
-		let mut attrs = defaults.edge.clone();
-		attrs.extend(explicit);
 		for pair in chain.windows(2) {
 			for &from in &pair[0] {
 				for &to in &pair[1] {
@@ -871,7 +890,8 @@ impl<'a> Parser<'a> {
 							"line {line}: DOT graph exceeds maximum of {MAX_EDGES} edges"
 						));
 					}
-					graph.edges.push(DotEdge { from, to, attrs: attrs.clone() });
+					let attrs = graph.copy_attrs(attrs, line)?;
+					graph.edges.push(DotEdge { from, to, attrs });
 				}
 			}
 		}
@@ -958,11 +978,33 @@ fn apply_graph_attrs(graph: &mut DotGraph, scope: Option<usize>, attrs: &Attrs) 
 	}
 }
 
+/// Bound every write, including repeated endpoint IDs, escaping and style
+/// lines.
+struct Mermaid(String);
+
+impl fmt::Write for Mermaid {
+	fn write_str(&mut self, text: &str) -> fmt::Result {
+		if text.len() > MAX_BYTES - self.0.len() {
+			return Err(fmt::Error);
+		}
+		self.0.push_str(text);
+		Ok(())
+	}
+}
+
 /// Translates a parsed [`DotGraph`] into Mermaid `flowchart <DIR>` source.
 fn emit_mermaid(graph: &DotGraph) -> Result<String, String> {
 	if graph.nodes.is_empty() && graph.edges.is_empty() {
 		return Err(String::from("DOT graph contains no nodes or edges"));
 	}
+	let mut out =
+		Mermaid(String::with_capacity(graph.nodes.len() * 24 + graph.edges.len() * 24 + 32));
+	write_mermaid(&mut out, graph)
+		.map_err(|_| format!("Translated DOT graph exceeds maximum size of {MAX_BYTES} bytes"))?;
+	Ok(out.0)
+}
+
+fn write_mermaid(out: &mut Mermaid, graph: &DotGraph) -> fmt::Result {
 	let mut used_ids = HashSet::default();
 	let node_ids: Vec<String> = graph
 		.nodes
@@ -980,23 +1022,22 @@ fn emit_mermaid(graph: &DotGraph) -> Result<String, String> {
 		})
 		.collect();
 
-	let mut out = String::with_capacity(graph.nodes.len() * 24 + graph.edges.len() * 24 + 32);
-	let _ = writeln!(out, "flowchart {}", graph.rankdir.mermaid());
+	writeln!(out, "flowchart {}", graph.rankdir.mermaid())?;
 
 	let mut plain_nodes = Vec::new();
 	for &idx in &graph.top_level_nodes {
-		write_node(&mut out, 2, &node_ids[idx], &graph.nodes[idx], &mut plain_nodes);
+		write_node(out, 2, &node_ids[idx], &graph.nodes[idx], &mut plain_nodes)?;
 	}
 	for &sg_idx in &graph.top_subgraphs {
-		write_subgraph(&mut out, 2, sg_idx, graph, &node_ids, &sg_ids, &mut plain_nodes);
+		write_subgraph(out, 2, sg_idx, graph, &node_ids, &sg_ids, &mut plain_nodes)?;
 	}
 	for edge in &graph.edges {
-		write_edge(&mut out, graph.directed, edge, &node_ids);
+		write_edge(out, graph.directed, edge, &node_ids)?;
 	}
 	for id in plain_nodes {
-		let _ = writeln!(out, "  style {id} fill:none,stroke:none");
+		writeln!(out, "  style {id} fill:none,stroke:none")?;
 	}
-	Ok(out)
+	Ok(())
 }
 
 fn subgraph_has_nodes(graph: &DotGraph, sg_idx: usize) -> bool {
@@ -1009,16 +1050,16 @@ fn subgraph_has_nodes(graph: &DotGraph, sg_idx: usize) -> bool {
 }
 
 fn write_subgraph(
-	out: &mut String,
+	out: &mut Mermaid,
 	indent: usize,
 	sg_idx: usize,
 	graph: &DotGraph,
 	node_ids: &[String],
 	sg_ids: &[String],
 	plain_nodes: &mut Vec<String>,
-) {
+) -> fmt::Result {
 	if !subgraph_has_nodes(graph, sg_idx) {
-		return;
+		return Ok(());
 	}
 	let sg = &graph.subgraphs[sg_idx];
 	let inner_indent = if sg.is_cluster {
@@ -1033,35 +1074,32 @@ fn write_subgraph(
 				})
 			})
 			.unwrap_or("");
-		let escaped = escape_mermaid_label(label);
-		let _ = writeln!(out, "{:indent$}subgraph {}[\"{escaped}\"]", "", sg_ids[sg_idx]);
+		write!(out, "{:indent$}subgraph {}[\"", "", sg_ids[sg_idx])?;
+		write_label(out, label.chars())?;
+		writeln!(out, "\"]")?;
 		indent + 2
 	} else {
 		indent
 	};
 	for &idx in &sg.nodes {
-		write_node(out, inner_indent, &node_ids[idx], &graph.nodes[idx], plain_nodes);
+		write_node(out, inner_indent, &node_ids[idx], &graph.nodes[idx], plain_nodes)?;
 	}
 	for &child in &sg.children {
-		write_subgraph(out, inner_indent, child, graph, node_ids, sg_ids, plain_nodes);
+		write_subgraph(out, inner_indent, child, graph, node_ids, sg_ids, plain_nodes)?;
 	}
 	if sg.is_cluster {
-		let _ = writeln!(out, "{:indent$}end", "");
+		writeln!(out, "{:indent$}end", "")?;
 	}
+	Ok(())
 }
 
 fn write_node(
-	out: &mut String,
+	out: &mut Mermaid,
 	indent: usize,
 	id: &str,
 	node: &DotNode,
 	plain_nodes: &mut Vec<String>,
-) {
-	let raw_label = node
-		.attrs
-		.get("label")
-		.map_or_else(|| node.raw_id.clone(), |l| l.replace("\\N", &node.raw_id));
-	let label = escape_mermaid_label(&raw_label);
+) -> fmt::Result {
 	let shape = node
 		.attrs
 		.get("shape")
@@ -1098,10 +1136,25 @@ fn write_node(
 			}
 		},
 	};
-	let _ = writeln!(out, "{:indent$}{id}{open}\"{label}\"{close}", "");
+	write!(out, "{:indent$}{id}{open}\"", "")?;
+	if let Some(label) = node.attrs.get("label") {
+		// Expand each \N into the escaping writer, never into a temporary string.
+		let mut parts = label.split("\\N");
+		let first = parts.next().unwrap_or_default();
+		let rest = parts.flat_map(|part| node.raw_id.chars().chain(part.chars()));
+		write_label(out, first.chars().chain(rest))?;
+	} else {
+		write_label(out, node.raw_id.chars())?;
+	}
+	writeln!(out, "\"{close}")
 }
 
-fn write_edge(out: &mut String, directed: bool, edge: &DotEdge, node_ids: &[String]) {
+fn write_edge(
+	out: &mut Mermaid,
+	directed: bool,
+	edge: &DotEdge,
+	node_ids: &[String],
+) -> fmt::Result {
 	let style = edge
 		.attrs
 		.get("style")
@@ -1127,8 +1180,7 @@ fn write_edge(out: &mut String, directed: bool, edge: &DotEdge, node_ids: &[Stri
 	};
 
 	if has_style_token(&style, "invis") || has_style_token(&style, "invisible") {
-		let _ = writeln!(out, "  {lhs} ~~~ {rhs}");
-		return;
+		return writeln!(out, "  {lhs} ~~~ {rhs}");
 	}
 
 	let undirected = !directed || dir == "none" || arrowhead == "none";
@@ -1162,10 +1214,11 @@ fn write_edge(out: &mut String, directed: bool, edge: &DotEdge, node_ids: &[Stri
 
 	let label = edge.attrs.get("label").map_or("", String::as_str);
 	if label.is_empty() {
-		let _ = writeln!(out, "  {lhs} {arrow} {rhs}");
+		writeln!(out, "  {lhs} {arrow} {rhs}")
 	} else {
-		let escaped = escape_mermaid_label(label);
-		let _ = writeln!(out, "  {lhs} {arrow}|\"{escaped}\"| {rhs}");
+		write!(out, "  {lhs} {arrow}|\"")?;
+		write_label(out, label.chars())?;
+		writeln!(out, "\"| {rhs}")
 	}
 }
 
@@ -1175,27 +1228,26 @@ fn has_style_token(style: &str, needle: &str) -> bool {
 		.any(|part| part == needle)
 }
 
-/// Escapes `label` for use inside a Mermaid double-quoted string `"..."`.
-fn escape_mermaid_label(label: &str) -> String {
-	let mut out = String::with_capacity(label.len());
-	let mut chars = label.chars().peekable();
+/// Escapes the expanded label inside a Mermaid double-quoted string `"..."`.
+fn write_label(out: &mut Mermaid, chars: impl Iterator<Item = char>) -> fmt::Result {
+	let mut chars = chars.peekable();
+	if chars.peek().is_none() {
+		return out.write_char(' ');
+	}
 	while let Some(ch) = chars.next() {
 		match ch {
-			'"' => out.push_str("#quot;"),
+			'"' => out.write_str("#quot;")?,
 			'\r' => {
 				if chars.peek() == Some(&'\n') {
 					chars.next();
 				}
-				out.push_str("<br/>");
+				out.write_str("<br/>")?;
 			},
-			'\n' => out.push_str("<br/>"),
-			other => out.push(other),
+			'\n' => out.write_str("<br/>")?,
+			other => out.write_char(other)?,
 		}
 	}
-	if out.is_empty() {
-		out.push(' ');
-	}
-	out
+	Ok(())
 }
 
 /// Allocates a deterministic, Mermaid-safe, unique identifier for `raw`.
@@ -1374,6 +1426,56 @@ mod tests {
 		assert!(mmd.contains("a[\"Header<br/>Line & 2\"]"), "{mmd}");
 		assert!(mmd.contains("b[\"Hello World\"]"), "{mmd}");
 		assert!(mmd.contains("a --> b"), "{mmd}");
+	}
+
+	#[test]
+	fn node_name_expansion_escapes_once_and_respects_the_output_limit() {
+		let src = r#"digraph { "a\"b" [label="\N/\N\n"]; b [label=""]; }"#;
+		let mmd = dot_to_mermaid(src).unwrap();
+		assert!(mmd.contains("a_b[\"a#quot;b/a#quot;b<br/>\"]"));
+		assert!(mmd.contains("b[\" \"]"));
+
+		let id = "a".repeat(4096);
+		let label = "\\N".repeat(MAX_BYTES / id.len());
+		let src = format!(r#"digraph {{ "{id}" [label="{label}"]; }}"#);
+		assert!(dot_to_mermaid(&src).is_err());
+	}
+
+	#[test]
+	fn output_limit_includes_repeated_edge_endpoints() {
+		let id = "a".repeat(MAX_BYTES / 16);
+		let src = format!("digraph {{ {id} -> {{ a b c d e f g h i j k l m n o p }} }}");
+		assert!(dot_to_mermaid(&src).is_err());
+	}
+
+	#[test]
+	fn inherited_attributes_are_bounded_even_when_not_rendered() {
+		let value = "a".repeat(MAX_ATTR_COPY_BYTES / 64);
+		let group = "a b c d e f g h i";
+		for body in [
+			format!("edge [tooltip={value}]; {{ {group} }} -> {{ {group} }}"),
+			format!("{{ {group} }} -> {{ {group} }} [tooltip={value}]"),
+			format!(
+				"node [tooltip={value}]; {}",
+				(0..65).map(|i| format!("n{i};")).collect::<String>()
+			),
+		] {
+			let src = format!("digraph {{ {body} }}");
+			assert!(dot_to_mermaid(&src).is_err());
+		}
+	}
+
+	#[test]
+	fn large_graph_with_edge_defaults_and_per_edge_labels_translates() {
+		let mut src = String::from(
+			"digraph { edge [color=\"#334455\",fontname=\"Helvetica\",fontsize=10,penwidth=1]; ",
+		);
+		for _ in 0..16_000 {
+			src.push_str("a -> b [label=x];\n");
+		}
+		src.push('}');
+		let mmd = dot_to_mermaid(&src).expect("16k edges with small defaults and labels fit");
+		assert!(mmd.contains("a -->|\"x\"| b"));
 	}
 
 	#[test]

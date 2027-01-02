@@ -210,6 +210,7 @@ versions (`src/changelog.rs`).
 - The window could freeze shortly after launch or while Carly saved task history on a slow disk, or when a window plugin listed panes as a remote pane processed output
 - Windows could stutter as a pane went to sleep, closed or failed to start, or as an image arrived in a chat
 - A file reopened while still opening, or opened just as another window closed it, could stay empty, stop updating or no longer save what you typed
+- Previewing a Graphviz file with repeated node names or many edges sharing a long label could exhaust memory and close Tern
 - Zooming or changing a setting could undo unrelated changes made in `settings.json` or from the tray, and another window could undo resizing the Files pane
 - Full-screen windows on macOS and Windows came back from an update or restart out of full screen, sometimes on another display and too large to move; windows also no longer jump from the default position when their saved one is ready at launch
 - Edit predictions could linger after Select All, a caret jump or typing over them on a phone, letting Tab insert text at the old spot, and could appear in unfocused editors or after being turned off in Settings
