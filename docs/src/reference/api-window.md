@@ -2030,7 +2030,9 @@ A selection's ranges are note ranges as they are (their other fields are
 ignored), so marking what the user selected is one call. On an `editor` or
 `input`, `of = "source"` counts the bytes of its `text`, as
 [`draft_changed`](events.md#draft_changed) gives a composer's, without the
-prompt or suggestion drawn beside it; a `secret` field takes no such range. Ranges past the
+prompt or suggestion drawn beside it; a `secret` field takes no such range. While
+the field draws typing its program doesn't have yet (the host's link is
+lost), such a range shows nothing. Ranges past the
 end of their node's text are cut to it; a range whose node isn't drawn
 shows nothing until it is. Overlapping notes all draw, the last set on top.
 Each tone wears its own tint in light and dark themes; `muted` takes the

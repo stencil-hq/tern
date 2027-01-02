@@ -582,6 +582,9 @@ struct Ed {
 	/// ([`go_offline`]), drawn in place of the program's text until the
 	/// program shows it ([`resend`]).
 	unsent:     Option<Unsent>,
+	/// A draft of this view's (unsent, queued or replayed) is drawn in place
+	/// of the program's text ([`local`]).
+	local:      bool,
 	/// The text's geometry as last read for the host's text system
 	/// ([`host_text`]); dropped when the text draws anew.
 	geom:       Option<Geom>,
@@ -1502,6 +1505,7 @@ pub fn render(cx: &mut Cx<'_>, node: &Node, m: &mut Mounted, pass: Pass) {
 	}
 	ed.cursor = shown_sel.head;
 	ed.reported = cursor;
+	ed.local = draft.is_some();
 	ed.anchor = anchor.map(|_| shown_sel.anchor);
 	ed.modal = mode.is_some() || readonly;
 	ed.prompt = prompt;
@@ -3013,15 +3017,24 @@ pub(crate) fn flow(m: &Mounted) -> Option<(NodeId, NodeId)> {
 	ed.scroll.zip(ed.text)
 }
 
-/// The document positions of bytes `from..to` of the text field `m` holds,
-/// clamped to it; `None` when that is nothing, or in a `secret` field.
+/// Whether field `m` draws a draft of this view's in place of the program's
+/// text, which the program's offsets don't count. `false` for other kinds.
+pub(crate) fn local(m: &Mounted) -> bool {
+	m.get::<Ed>().is_some_and(|ed| ed.local)
+}
+
+/// The document positions of bytes `from..to` of the program's text in field
+/// `m`, clamped to it; `None` when that is nothing, in a `secret` field or
+/// while a [`local`] draft draws in its place.
 pub(crate) fn text_span(
 	ui: &Document,
 	m: &Mounted,
 	from: usize,
 	to: usize,
 ) -> Option<(TextPos, TextPos)> {
-	let ed = m.get::<Ed>().filter(|ed| ed.secret.is_none())?;
+	let ed = m
+		.get::<Ed>()
+		.filter(|ed| ed.secret.is_none() && !ed.local)?;
 	let (flow, d) = (ed.text?, ed.drawn.as_ref()?);
 	let to = d.text.floor_char_boundary(to);
 	let from = d.text.floor_char_boundary(from);

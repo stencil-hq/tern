@@ -6,7 +6,8 @@
 //! - [`Of::Source`]: an `md` node's Markdown source (its `text` prop), so a
 //!   range over rendered Markdown names the Markdown that draws it, which a
 //!   redraw at another width draws again; an `editor` or `input`'s `text`,
-//!   without its prompt, ghost or what an IME composes.
+//!   without its prompt, ghost or what an IME composes. While the field draws a
+//!   draft the program hasn't (its link is lost), such a range shows nothing.
 //! - [`Of::Drawn`]: the text the node itself draws (its element's text without
 //!   its child nodes' or the view's decorations, as the find counts it): a
 //!   `text` node's spans, a `code` node's lines.
@@ -245,6 +246,9 @@ struct Stamp {
 	host:   NodeId,
 	layout: u64,
 	text:   u64,
+	/// A field's own draft is drawn, not the program's text: the program
+	/// can catch up with it without a redraw.
+	local:  bool,
 	rect:   gfx::Rect,
 	width:  f32,
 	zoom:   f32,
@@ -261,6 +265,7 @@ impl Stamp {
 			host,
 			layout: ui.layout_revision(el),
 			text: ui.text_revision(el),
+			local: kinds::editor::local(m),
 			rect: ui.rect_now(el).raw() - origin(ui, host),
 			width: ui.rect_now(host).raw().w,
 			zoom: ui.node(host).style().computed.zoom().max(f32::EPSILON),

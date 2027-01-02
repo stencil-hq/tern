@@ -7,7 +7,7 @@ use stencil_math::Vec2;
 use stencil_term::surface::part::Chat;
 use stencil_ui::{EditCommand, NodeId, NodeKind};
 use tern_surface::{
-	EditOp, Output,
+	EditOp, EditSent, Output,
 	notes::{Look, Note, NoteAct, Of, Selected, TextRange},
 };
 
@@ -585,6 +585,40 @@ fn a_marked_draft_edits_as_without_the_note() {
 		.and_then(|edited| edited.copy);
 	assert_eq!(copied.expect("a copy").text, "review");
 	assert!(!note_outputs(&mut pane).contains(&("review/c".into(), NoteAct::Click)));
+}
+
+/// A note's bytes count the program's text: over a draft kept here they
+/// would mark other words, so its marks wait until the program shows that.
+#[test]
+fn notes_on_a_field_wait_while_it_draws_a_local_draft() {
+	let mut pane = draft(&json!({"text": "/go", "cursor": 0}));
+	let marks = |pane: &mut Pane| {
+		pane.sync();
+		let marks = pane.app.ui.query_all(".sf-note-mark").expect("selector");
+		marks.len()
+	};
+	let set = |pane: &mut Pane, text: &str| {
+		let note = note("c", vec![word("ed", text, "/go")], None);
+		pane.view.set_notes(&mut pane.app.ui, vec![note]);
+	};
+	set(&mut pane, "/go");
+	assert_eq!(marks(&mut pane), 1);
+
+	let now = pane.app.ui.now;
+	pane.view.set_offline(true, now);
+	pane.view.sent(&mut pane.app.ui, EditSent::Text("see "));
+	assert_eq!(marks(&mut pane), 0, "`see` is not the command");
+	let ui = &pane.app.ui;
+	let flow = ui.query_all(".sf-ed-text").expect("selector")[0];
+	assert_eq!(ui.text_content(flow), "see /go");
+
+	// The program catches up with the very text drawn, its note already set.
+	pane.view.set_offline(false, now);
+	set(&mut pane, "see /go");
+	assert_eq!(marks(&mut pane), 0);
+	pane.frame(json!([["set", "ed", {"text": "see /go", "cursor": 4}]]));
+	assert_eq!(marks(&mut pane), 1);
+	assert!(!pane.view.unsent());
 }
 
 /// Notes in one view draw where their text is, each region its own; a
