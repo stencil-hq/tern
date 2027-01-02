@@ -3693,6 +3693,40 @@ fn text_box_trim_keeps_the_cut_ink_inside_an_overflow_clip() {
 }
 
 #[test]
+fn a_tightly_spaced_last_letter_stays_whole_inside_an_overflow_clip() {
+	// Negative spacing follows the last letter as well, as in Blink, so a box
+	// as wide as its line ends inside that letter.
+	let mut d = doc(
+		".t{width:max-content;font:40px/48px \
+		 sans-serif;letter-spacing:-4px;white-space:nowrap;overflow:clip}.r{width:200px;text-align:\
+		 right}.long{width:30px}.loose{letter-spacing:4px}.s{overflow:auto}.in{letter-spacing:0}.in \
+		 span{letter-spacing:-4px}",
+	);
+	let body = d.body();
+	let boxes = ["t", "t r", "t in", "t long", "t loose", "t s"].map(|class| {
+		let node = el(&mut d, body, Tag::Div, class);
+		let span = el(&mut d, node, Tag::Span, "");
+		d.append_text(span, "my");
+		node
+	});
+	let past = boxes.map(|node| {
+		let ink = d.glyph_ink(node).expect("letters").right();
+		let g = crate::paint::geometry::BoxGeom::of(&d, node, Vec2::ZERO, Vec2::ZERO, 1.0);
+		let (clip, padding) = (g.overflow_clip([true, true]).0, g.padding_box());
+		assert_eq!((clip.x, clip.y, clip.h), (padding.x, padding.y, padding.h));
+		(ink - padding.right() > 1.0, clip.right() - padding.right(), ink <= clip.right())
+	});
+	let [fits, right, inner, long, loose, scrolls] = past;
+	for (name, (sticks_out, more, whole)) in [("fits", fits), ("right", right), ("inner", inner)] {
+		assert!(sticks_out && whole, "{name}: the letter leaves the box and shows whole");
+		assert!(more <= 4.5, "{name}: the clip gives the spacing back, {more} px");
+	}
+	assert!(long.0 && long.1 == 0.0, "a line too long is cut at the box");
+	assert!(!loose.0 && loose.1 == 0.0, "loose letters end inside the box");
+	assert_eq!(scrolls.1, 0.0, "a scroller's line moves under its edge");
+}
+
+#[test]
 fn text_box_trim_cuts_only_the_outer_sides_of_a_paragraph() {
 	let mut d = text_box_doc("trim-both cap alphabetic");
 	let body = d.body();

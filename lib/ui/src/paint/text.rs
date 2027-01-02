@@ -2526,7 +2526,7 @@ fn showing_placeholder(doc: &Document, root: NodeId) -> bool {
 		&& doc.attr(root, "placeholder").is_some()
 }
 
-fn span_style_id(doc: &Document, root: NodeId, span: NodeId) -> NodeId {
+pub(super) fn span_style_id(doc: &Document, root: NodeId, span: NodeId) -> NodeId {
 	let node = doc.node(span);
 	if node.is_text() {
 		node.parent.unwrap_or(root)
@@ -2719,6 +2719,7 @@ fn inline_geom(
 		widths,
 		padding,
 		lines: None,
+		end: None,
 	}
 }
 

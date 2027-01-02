@@ -540,6 +540,43 @@ fn trimmed_lines(n: &Node) -> Option<(f32, f32)> {
 	Some((top, bottom))
 }
 
+/// Where the last letters of `node`'s own lines end from its border-box left,
+/// when they reach past a line that fits; `None` for a box that doesn't clip
+/// its sides or scrolls them, and for vertical text.
+///
+/// Blink counts `letter-spacing` after a line's last letter too, so a
+/// negative one ends the line, and a box as wide as it, inside that letter.
+/// As with [`trimmed_lines`] that is the line's ink, not overflow. What a
+/// line too long for the box loses at its edge is.
+fn tight_end(doc: &Document, node: NodeId) -> Option<f32> {
+	let n = doc.node(node);
+	let look = super::look::Look::of_node(n);
+	if !look.clip()[0]
+		|| look.scroll()[0]
+		|| crate::style::text_writing_mode(&n.style.computed).is_vertical()
+	{
+		return None;
+	}
+	let l = &n.layout;
+	// Boxes are as wide as their lines rounded up to a 1/64 px.
+	let room = l.width - l.border.right - l.padding.right + 1.0 / 64.0;
+	let ifcs = l.inline.as_deref().into_iter().chain(&l.anonymous);
+	ifcs
+		.flat_map(|i| i.paragraph.lines.iter().map(move |line| (i, line)))
+		.filter_map(|(i, line)| {
+			let (first, last) = (line.runs.first()?, line.runs.last()?);
+			let end = i.origin.x + first.x + line.width;
+			let style = super::text::span_style_id(doc, node, *i.spans.get(last.span as usize)?);
+			let spacing = doc
+				.node(style)
+				.style
+				.computed
+				.px(Property::LetterSpacing, 0.0);
+			(spacing < 0.0 && end <= room).then_some(end - spacing)
+		})
+		.reduce(f32::max)
+}
+
 /// Box edges of a laid-out element at `origin`.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct BoxGeom {
@@ -555,6 +592,9 @@ pub struct BoxGeom {
 	/// line boxes, when `text-box-trim` cut them to its content box
 	/// ([`trimmed_lines`]).
 	pub lines:   Option<(f32, f32)>,
+	/// The right end (from the border box's left) of the box's own tightly
+	/// spaced lines, past their width ([`tight_end`]).
+	pub end:     Option<f32>,
 }
 
 impl BoxGeom {
@@ -576,7 +616,14 @@ impl BoxGeom {
 		} else {
 			super::look::radii(n, border.w, border.h)
 		};
-		Self { border, radii, widths: l.border, padding: l.padding, lines: trimmed_lines(n) }
+		Self {
+			border,
+			radii,
+			widths: l.border,
+			padding: l.padding,
+			lines: trimmed_lines(n),
+			end: tight_end(doc, node),
+		}
 	}
 
 	/// Rect inset by per-side amounts.
@@ -626,7 +673,8 @@ impl BoxGeom {
 	/// not clip (reaching `FAR` past the box on both sides, wherever the box
 	/// sits: content a million px down a long scrollback still shows), and
 	/// along the block axis at least the box's own trimmed line boxes
-	/// ([`Self::lines`]).
+	/// ([`Self::lines`]) and along the inline axis its last letters
+	/// ([`Self::end`]).
 	pub fn overflow_clip(&self, axes: [bool; 2]) -> (gfx::Rect, gfx::Radii) {
 		const FAR: f32 = 1.0e6;
 		let pb = self.padding_box();
@@ -634,6 +682,8 @@ impl BoxGeom {
 		if !axes[0] {
 			r.x = pb.x - FAR;
 			r.w = pb.w + 2.0 * FAR;
+		} else if let Some(end) = self.end {
+			r.w = r.w.max(self.border.x + end - r.x);
 		}
 		if !axes[1] {
 			r.y = pb.y - FAR;
@@ -815,6 +865,7 @@ mod tests {
 				widths: gfx::Insets::ZERO,
 				padding: gfx::Insets::ZERO,
 				lines: None,
+				end: None,
 			};
 			clip_path(style, &b, gfx::Insets::ZERO)
 				.unwrap()
@@ -854,6 +905,7 @@ mod tests {
 			widths:  gfx::Insets::splat(5.0),
 			padding: gfx::Insets::splat(15.0),
 			lines:   None,
+			end:     None,
 		};
 		let clip = clip_path(&style, &bbox, gfx::Insets::ZERO).unwrap();
 		// 100×40 content box, center (110,55), radii (25,10).

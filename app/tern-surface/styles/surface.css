@@ -654,9 +654,10 @@
 		white-space: pre-wrap;
 		overflow-wrap: anywhere;
 	}
+	/* one line: cut at the end of its box, never through the bottoms of its letters */
 	.sf-text.nowrap {
 		white-space: pre;
-		overflow: hidden;
+		overflow: clip visible;
 	}
 	.sf-text.char {
 		word-break: break-all;

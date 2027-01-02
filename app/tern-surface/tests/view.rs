@@ -325,6 +325,98 @@ fn equal_card_keys_under_different_parents_keep_separate_folds() {
 	);
 }
 
+/// The heading of a new chat with agent `agent` in a window `width` px wide,
+/// with omp's logo or without.
+fn heading(chat: Chat, width: f32, agent: &str, logo: bool) -> Pane {
+	let mut pane = Pane::new();
+	pane.chat = chat;
+	pane.app.ui.set_viewport(width, 600.0, 1.0);
+	let mark = json!({"id": "mark", "k": "col", "p": {"role": "omp.welcome.mark"}, "c": [
+		{"id": "name", "k": "text", "p": {"role": "omp.welcome.wordmark",
+			"wrap": "none", "spans": [{"t": agent, "s": "strong"}]}},
+		{"id": "version", "k": "text", "p": {"role": "omp.welcome.version",
+			"wrap": "none", "spans": [{"t": "1.6.7", "s": "dim"}]}},
+	]});
+	let image = json!({"id": "logo", "k": "image",
+		"p": {"builtin": "omp", "w": 128, "role": "omp.welcome.logo"}});
+	let lockup = if logo {
+		json!([image, mark])
+	} else {
+		json!([mark])
+	};
+	pane.frame(json!([["add", "main", "s1", null, {"id": "main", "k": "col", "c": [
+		{"id": "welcome", "k": "card", "p": {"role": "omp.welcome"}, "c": [
+			{"id": "lockup", "k": "row", "p": {"role": "omp.welcome.lockup",
+				"align": "center", "gap": "md"}, "c": lockup},
+		]},
+	]}]]));
+	pane.sync();
+	// It slides in first.
+	pane.pass(3000.0);
+	pane
+}
+
+/// Whether `node` cuts what leaves it along `axis`.
+fn cuts(ui: &Document, node: NodeId, axis: Property) -> bool {
+	ui.node(node)
+		.style()
+		.computed
+		.keyword(axis)
+		.is_some_and(|k| k != Keyword::Visible)
+}
+
+/// No box around the heading cuts the bottoms of its letters, whose line is
+/// lower than they are, and none around the name's own ends inside the last
+/// one. (That one clips as wide as its letters: `lib/ui`'s
+/// `a_tightly_spaced_last_letter_stays_whole_inside_an_overflow_clip`.)
+#[test]
+fn a_chats_heading_shows_its_letters_whole_in_every_chat_style() {
+	for chat in [Chat::Reader, Chat::Spine, Chat::Console] {
+		for logo in [false, true] {
+			let mut pane = heading(chat, 800.0, "Antigravity", logo);
+			let name = pane.el("name").expect("the heading");
+			let ui = &mut pane.app.ui;
+			let letters = ui.glyph_ink(name).expect("its letters") + ui.rect(name).raw().origin();
+			assert!(cuts(ui, name, Property::OverflowX), "{chat:?}: a name too long ends at its box");
+			let boxes: Vec<NodeId> = ui.inclusive_ancestors(name).collect();
+			for node in boxes {
+				let around = ui.rect(node).raw();
+				assert!(
+					!cuts(ui, node, Property::OverflowY)
+						|| (around.y <= letters.y && letters.bottom() <= around.bottom()),
+					"{chat:?}, logo {logo}: {around:?} cuts {letters:?} above or below"
+				);
+				assert!(
+					node == name
+						|| !cuts(ui, node, Property::OverflowX)
+						|| (around.x <= letters.x && letters.right() <= around.right()),
+					"{chat:?}, logo {logo}: {around:?} cuts {letters:?} at a side"
+				);
+			}
+		}
+	}
+}
+
+#[test]
+fn a_chats_heading_yields_to_the_logo_in_a_narrow_pane() {
+	for chat in [Chat::Reader, Chat::Console] {
+		let mut pane = heading(chat, 130.0, "omp", true);
+		let [name, logo, lockup] =
+			["name", "logo", "lockup"].map(|id| pane.el(id).expect("a part of the heading"));
+		let ui = &mut pane.app.ui;
+		let letters = ui.glyph_ink(name).expect("its letters") + ui.rect(name).raw().origin();
+		let [logo, around] = [logo, lockup].map(|node| ui.rect(node).raw());
+		assert!(
+			logo.w > 0.0 && logo.y >= around.y && logo.bottom() <= around.bottom(),
+			"{chat:?}: the logo {logo:?} shows in {around:?}"
+		);
+		assert!(
+			letters.y >= around.bottom() && cuts(ui, lockup, Property::OverflowY),
+			"{chat:?}: the name {letters:?} goes below {around:?} and is cut there"
+		);
+	}
+}
+
 #[test]
 fn a_live_thought_shows_whole_in_every_chat_style() {
 	for chat in [Chat::Reader, Chat::Spine, Chat::Console] {

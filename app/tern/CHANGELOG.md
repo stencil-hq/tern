@@ -13,6 +13,13 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Fixed
+
+#### omp & agent chats
+
+- The name at the top of a new chat had the bottoms of its letters cut off, as in the "g" and "y" of Antigravity and the "p" of omp
+- omp's rewind view could hide the label above a branch, such as "1/2 · current"
+
 ## 1.1.0
 
 ### Added

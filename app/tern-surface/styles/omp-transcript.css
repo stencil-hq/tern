@@ -3301,14 +3301,15 @@
 		padding: 28px 16px 12px;
 	}
 	/* The mark wraps under the logo when the pane is too narrow for both; the
-	   lockup's fixed height clips that line, leaving the logo alone. */
+	   lockup's fixed height clips that line, leaving the logo alone. Its width clips nothing:
+	   it can be the name's, whose tightly set last letter ends past it. */
 	[data-role='omp.welcome.lockup'] {
 		flex-wrap: wrap;
 		justify-content: center;
 		align-items: center;
 		gap: 0 14px;
 		height: 52px;
-		overflow: hidden;
+		overflow: visible clip;
 	}
 	[data-role='omp.welcome.logo'] {
 		margin: 0;
