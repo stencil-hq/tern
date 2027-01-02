@@ -84,6 +84,32 @@ fn note(id: &str, ranges: Vec<TextRange>, badge: Option<&str>) -> Note {
 	}
 }
 
+#[test]
+fn same_looking_marks_are_selectable_by_owner() {
+	let mut pane = chat("Plain draft");
+	let range = TextRange { node: "m".into(), from: 0, to: 5, of: Of::Source };
+	let other = note("same", vec![range], None);
+	let own = Note { owner: "acp-pills".into(), ..other.clone() };
+	let selector = ".sf-note-mark[data-owner='acp-pills']";
+	pane
+		.view
+		.set_notes(&mut pane.app.ui, vec![own, other.clone()]);
+	pane.sync();
+	assert_eq!(marks(&mut pane).len(), 2);
+	assert_eq!(pane.app.ui.query_all(selector).expect("selector").len(), 1);
+	pane.view.set_notes(&mut pane.app.ui, vec![other]);
+	pane.sync();
+	assert_eq!(marks(&mut pane).len(), 1);
+	assert!(
+		pane
+			.app
+			.ui
+			.query_all(selector)
+			.expect("selector")
+			.is_empty()
+	);
+}
+
 /// The viewport boxes of the drawn note marks.
 fn marks(pane: &mut Pane) -> Vec<stencil_ui::gfx::Rect> {
 	let marks = pane.app.ui.query_all(".sf-note-mark").expect("selector");

@@ -19,7 +19,8 @@
 //! boxes anew when their node moved or laid out again (a wrap, a resize, a
 //! streamed append, a block laid out lazily once in reach), and draws them
 //! in overlays at the origins of `main` and `dock` (`div.sf-deco.sf-notes`): a
-//! `span.sf-note-mark` over each line box, `data-look` its look (a highlight or
+//! `span.sf-note-mark` over each line box, `data-owner` its plugin id,
+//! `data-look` its look (a highlight or
 //! an underline), `data-tone` its tone and `.muted` its quiet variant, and its
 //! badge, a flat chip (`button.sf-note-badge`) in the margin right of the node
 //! when there is room there, else after the range's last line. The marks take
@@ -456,6 +457,7 @@ fn draw(
 			ui.add_class(mark, "sf-note-mark");
 			ui.set_attr(mark, "aria-hidden", "true");
 			ui.set_attr(mark, "data-note", i.to_string());
+			ui.set_attr(mark, "data-owner", note.owner.clone());
 			ui.set_attr(mark, "data-look", note.look.name());
 			ui.set_attr(mark, "data-tone", tone.to_owned());
 			ui.toggle_class(mark, "muted", note.muted);

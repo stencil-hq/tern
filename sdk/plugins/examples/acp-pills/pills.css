@@ -1,6 +1,6 @@
 /* The dock paints its own annotations above the editor, independently of history. */
 .sf-dock[data-surface='omp.session'][data-app] > .sf-notes
-	> .sf-note-mark[data-look='highlight']:not(.muted):is([data-tone='info'], [data-tone='success']) {
+	> .sf-note-mark[data-owner='acp-pills'][data-look='highlight']:not(.muted):is([data-tone='info'], [data-tone='success']) {
 	pointer-events: none;
 	/* Leave a gap between wrapped lines without narrowing the mark. */
 	transform: scaleY(0.9);
