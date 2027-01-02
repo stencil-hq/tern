@@ -407,6 +407,17 @@ impl App {
 	fn dock(&mut self, ui: &mut Ui, action: dock::Action) {
 		match action {
 			dock::Action::Agents => self.open_roster(),
+			dock::Action::Look(name) => {
+				self.screen.look = match name.as_str() {
+					"" => None,
+					dock::FINISHED_REF => Some(dock::Look::Finished),
+					_ => self
+						.transcript
+						.observed()
+						.find(|a| a.name == name)
+						.map(|a| dock::Look::Child(a.tool.id.clone())),
+				};
+			},
 			dock::Action::NextJobs => self.transcript.next_jobs(),
 			dock::Action::View(id) => self.view_child(&id),
 			dock::Action::Task(id) => self.reveal(ui, &id),

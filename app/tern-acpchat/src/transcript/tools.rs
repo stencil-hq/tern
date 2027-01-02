@@ -13,6 +13,7 @@ impl Transcript {
 			return None;
 		};
 		let tool = slot_mut(turn, loc.slot)?;
+		let _ = tool.edit_counts.take();
 		item.rev += 1;
 		let out = f(tool);
 		let mut parent = tool.parent.clone();

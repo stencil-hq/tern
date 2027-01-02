@@ -322,6 +322,8 @@ pub struct SubagentRow {
 	pub depth:       usize,
 	/// What it has said so far.
 	pub output:      String,
+	/// The id of the model it runs on, empty when unknown.
+	pub model:       String,
 	/// Its session id (what `session/cancel` names).
 	pub session:     String,
 	/// The agent lets the client stop its current work

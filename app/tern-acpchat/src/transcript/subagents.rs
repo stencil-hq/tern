@@ -56,6 +56,8 @@ pub struct LocalLog {
 	deliveries: Vec<Delivery>,
 	/// Invalidates the view for messages after the last entry.
 	tail_rev:   u64,
+	/// The last request it made of a model.
+	request:    agy::Request,
 }
 
 #[derive(Debug)]
@@ -76,7 +78,12 @@ impl Deref for LocalLog {
 }
 
 impl LocalLog {
-	fn step(&mut self, step: agy::Step, parent: &str, child: &str) {
+	fn step(&mut self, mut step: agy::Step, parent: &str, child: &str) {
+		if let agy::Step::PlannerResponse { request, .. } = &mut step
+			&& !request.model.is_empty()
+		{
+			self.request = std::mem::take(request);
+		}
 		let Some((index, call, text)) = step.delivered(parent) else {
 			let last_delivery = self.deliveries.last().map(|d| (d.entry, d.block));
 			self
@@ -214,21 +221,31 @@ pub enum ChildPart<'a> {
 #[derive(Clone, Copy)]
 pub struct Observed<'a> {
 	/// Unique label used by the tray and the phone's agent switcher.
-	pub name:   &'a str,
+	pub name:       &'a str,
 	/// Launch card, showing the child's lifetime rather than the spawn duration.
-	pub tool:   &'a Tool,
+	pub tool:       &'a Tool,
 	/// The child's assignment.
-	pub prompt: &'a str,
+	pub assignment: &'a str,
+	/// The header prompt, omitted when the native transcript carries it.
+	pub prompt:     &'a str,
 	/// Its visible conversation, never submitted to the parent.
-	pub log:    &'a Log,
+	pub log:        &'a Log,
 	/// Where the child view looks up parent calls and messages.
-	pub parent: &'a Transcript,
+	pub parent:     &'a Transcript,
 	/// The revision of the turn containing the launch and all nested calls.
-	pub rev:    u64,
-	session:    &'a str,
+	pub rev:        u64,
+	session:        &'a str,
 }
 
 impl<'a> Observed<'a> {
+	/// The last request it made of a model, when its agent keeps record.
+	pub(crate) fn request(self) -> Option<&'a agy::Request> {
+		match self.log {
+			Log::Local(log) if !log.request.model.is_empty() => Some(&log.request),
+			_ => None,
+		}
+	}
+
 	/// The local view's revision for deliveries after its last entry.
 	pub(crate) fn tail_rev(self) -> u64 {
 		match self.log {
@@ -267,6 +284,38 @@ impl<'a> Observed<'a> {
 					&& !text.trim().is_empty())
 				.then_some((delivery.block, delivery.step, text))
 			})
+	}
+
+	/// Its `n` latest calls, oldest first.
+	pub(crate) fn latest_calls(self, n: usize) -> Vec<&'a Tool> {
+		let mut calls: Vec<&Tool> = match self.log {
+			Log::Native(_) => self
+				.parts()
+				.rev()
+				.filter_map(|part| match part {
+					ChildPart::Call(tool) => Some(tool),
+					_ => None,
+				})
+				.take(n)
+				.collect(),
+			Log::Local(log) => log
+				.items
+				.iter()
+				.rev()
+				.filter_map(|item| match &item.entry {
+					Entry::Turn(turn) => Some(turn),
+					_ => None,
+				})
+				.flat_map(|turn| turn.blocks.iter().rev())
+				.filter_map(|block| match block {
+					Block::Tool(tool) => Some(&**tool),
+					_ => None,
+				})
+				.take(n)
+				.collect(),
+		};
+		calls.reverse();
+		calls
 	}
 
 	/// Number of tools launched, including calls still running.
@@ -308,6 +357,22 @@ impl<'a> Observed<'a> {
 		})
 	}
 
+	/// Whether its latest activity is a call, not something it said.
+	pub fn calling(&self) -> bool {
+		let Log::Local(log) = self.log else {
+			return matches!(self.parts().next_back(), Some(ChildPart::Call(_)));
+		};
+		let latest = log.items.iter().rev().find_map(|item| match &item.entry {
+			Entry::Turn(turn) => turn
+				.blocks
+				.iter()
+				.rev()
+				.find(|block| matches!(block, Block::Text(..) | Block::Tool(_))),
+			_ => None,
+		});
+		matches!(latest, Some(Block::Tool(_)))
+	}
+
 	/// Latest activity, keeping reports in order with the calls that preceded
 	/// them.
 	pub fn activity(&self) -> &str {
@@ -317,7 +382,7 @@ impl<'a> Observed<'a> {
 				Some(
 					ChildPart::Reply(text) | ChildPart::Prompt(text) | ChildPart::Thought { text, .. },
 				) => text,
-				None => self.prompt,
+				None => self.assignment,
 			};
 		};
 		for item in log.items.iter().rev() {
@@ -341,7 +406,7 @@ impl<'a> Observed<'a> {
 				_ => {},
 			}
 		}
-		self.prompt
+		self.assignment
 	}
 }
 
@@ -675,9 +740,8 @@ impl Transcript {
 	pub(crate) fn observed(&self) -> impl Iterator<Item = Observed<'_>> {
 		self.agents.iter().filter_map(|a| {
 			let tool = self.tool(&a.call)?;
-			let prompt = match &a.log {
+			let assignment = match &a.log {
 				Log::Local(_) => a.task.as_str(),
-				Log::Native(_) if a.prompted => "",
 				Log::Native(_) => tool
 					.raw_input
 					.as_ref()
@@ -688,7 +752,12 @@ impl Transcript {
 			Some(Observed {
 				name: a.label(),
 				tool,
-				prompt,
+				assignment,
+				prompt: if a.prompted && matches!(&a.log, Log::Native(_)) {
+					""
+				} else {
+					assignment
+				},
 				log: &a.log,
 				parent: self,
 				rev: self.items[self.tools[&a.call].entry].rev,
@@ -797,6 +866,10 @@ impl Transcript {
 			output: match &agent.log {
 				Log::Local(log) if !status.settled() => log.last_assistant_text().unwrap_or_default(),
 				_ => tool.map_or_default(|tool| tool.said.clone()),
+			},
+			model: match &agent.log {
+				Log::Local(log) => log.request.model.clone(),
+				Log::Native(_) => String::new(),
 			},
 			session: agent.id.clone(),
 			cancellable: agent.cancellable && !status.settled(),

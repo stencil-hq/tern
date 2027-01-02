@@ -855,6 +855,19 @@ fn the_cards_fold_to_dots_with_the_composer_while_the_pane_is_unfocused() {
 }
 
 #[test]
+fn tray_enter_on_the_done_card_opens_the_roster_when_the_look_cannot_fit() {
+	let mut p = fleet(vec![card("a", "running"), summary()]);
+	room(&mut p, tray::FULL_H + 14.0);
+	bump(&mut p, 1);
+	key(&mut p, Key::End);
+	assert_eq!(selected(&p).as_deref(), Some("done"));
+	assert_eq!(key(&mut p, Key::Enter), [act("tray.open", "done")]);
+
+	room(&mut p, 400.0);
+	assert_eq!(key(&mut p, Key::Enter), [act("tray.peek", "done")]);
+}
+
+#[test]
 fn a_row_of_the_done_cards_closer_look_opens_its_agent() {
 	let mut p = pane(&[("a", "running"), ("done", "done")]);
 	p.frame(json!([

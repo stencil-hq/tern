@@ -614,6 +614,7 @@ impl App {
 		if load {
 			self.session.observer = None;
 			self.screen.child = None;
+			self.screen.look = None;
 			// A load replacing another keeps the chat set aside first.
 			if self.session.kept.is_none() {
 				self.session.kept = Some(self.transcript.set_aside());
@@ -874,6 +875,7 @@ impl App {
 			self.transcript.forget_observed();
 		}
 		if let Some(old) = self.session.id.take_if(|old| *old != id) {
+			self.screen.look = None;
 			self.prompts.claude = super::ClaudeCycle::default();
 			self.stop_asides();
 			self.close_session(old);

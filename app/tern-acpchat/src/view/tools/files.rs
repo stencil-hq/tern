@@ -959,7 +959,6 @@ pub(super) fn edit(tool: &Tool, cx: &Cx<'_>) -> Card {
 			// The link stays the bare file: Clawdi reads an edit's path
 			// (next to its `+a −r`) from it.
 			card.href = Some(file_href(&one.path, cx.cwd));
-			push_stats(&mut card, &changes);
 			card.body.push(one.diff("diff", cx));
 			card
 		},
@@ -970,7 +969,6 @@ pub(super) fn edit(tool: &Tool, cx: &Cx<'_>) -> Card {
 			// omp has no link here; the first file's keeps Clawdi's edit
 			// detection on a path.
 			card.href = Some(file_href(&many[0].path, cx.cwd));
-			push_stats(&mut card, &changes);
 			for change in many {
 				card.body.push(file_section(change, cx));
 			}
@@ -980,6 +978,8 @@ pub(super) fn edit(tool: &Tool, cx: &Cx<'_>) -> Card {
 	if failed {
 		card.meta.clear();
 		card.body.clear();
+	} else if !changes.is_empty() {
+		push_stats(&mut card, *tool.edit_counts.get_or_init(|| total(&changes)));
 	}
 	card
 }
@@ -1040,12 +1040,21 @@ fn file_names<'a>(paths: impl IntoIterator<Item = &'a str>) -> String {
 	names.join(", ")
 }
 
-/// Pushes the `+a −r` total of `changes` (a plain string: Clawdi reads it).
-fn push_stats(card: &mut Card, changes: &[Change]) {
-	let (added, removed) = changes
+/// How many lines `changes` add and remove.
+fn total(changes: &[Change]) -> (usize, usize) {
+	changes
 		.iter()
 		.map(|c| hunk_stats(&c.hunks))
-		.fold((0, 0), |(a, r), (x, y)| (a + x, r + y));
+		.fold((0, 0), |(a, r), (x, y)| (a + x, r + y))
+}
+
+/// How many lines an edit added and removed.
+pub(super) fn changed(tool: &Tool) -> (usize, usize) {
+	*tool.edit_counts.get_or_init(|| total(&changes(tool)))
+}
+
+/// Pushes the `+a −r` total (a plain string: Clawdi reads it).
+fn push_stats(card: &mut Card, (added, removed): (usize, usize)) {
 	if added + removed > 0 {
 		card.meta.push(diff_meta(added, removed).into());
 	}
@@ -1091,7 +1100,7 @@ pub(super) fn write(tool: &Tool, cx: &Cx<'_>) -> Card {
 		card.target = Some(display_path(&change.path, cx.cwd));
 		card.href = Some(file_href(&change.path, cx.cwd));
 		if !failed {
-			push_stats(&mut card, std::slice::from_ref(change));
+			push_stats(&mut card, hunk_stats(&change.hunks));
 			card.body.push(change.diff("diff", cx));
 		}
 		return card;

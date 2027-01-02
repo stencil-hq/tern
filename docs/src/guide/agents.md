@@ -108,13 +108,20 @@ another folder starts a new session there and names the folder that has the
 old one.
 
 In **Claude Code**, **Codex** and local **Antigravity** chats, each subagent
-gets a card above the composer. Click one to follow its tool calls and
-replies, or type `/agents` to pick from the list. The transcript is
-read-only. Click **Task** to find the launch in the main chat, or **Back**
-or Esc to return to your draft without stopping the parent. Finished cards
-fold into dots. Claude Code and Codex stream the work over ACP; for
-Antigravity, Tern reads the child transcripts, and the pictures the children
-looked at, saved on the machine running the chat.
+gets a card above the composer. Click it for a closer look at its task,
+model and latest steps. Double-click, press Enter on its card, or choose
+**Open transcript** to follow its tool calls and replies. If there's no
+room for a closer look, a click opens the transcript instead. You can
+also type `/agents` to pick from the list. The transcript is read-only.
+Click **Task** to find the launch in the main chat, or **Back** or Esc to
+return to your draft without stopping the parent.
+
+Finished cards fold into dots, and more than three share one card. Click
+that card or press Enter on it to see the latest finished subagents. When
+the closer look doesn't fit, it opens the full list instead. Claude Code
+and Codex stream the work over ACP; for Antigravity, Tern reads the child
+transcripts, and the pictures the children looked at, saved on the machine
+running the chat.
 
 In **Antigravity** chats, type `/btw` and a question to ask it on the side,
 even while a turn runs. A copy of the session answers in a note where you

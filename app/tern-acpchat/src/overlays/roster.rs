@@ -20,6 +20,8 @@ pub struct Roster {
 	rows:     Vec<SubagentRow>,
 	/// The highlighted row's id.
 	selected: Option<String>,
+	/// The pane has no room for columns beside the rows.
+	narrow:   bool,
 }
 
 impl Roster {
@@ -29,7 +31,14 @@ impl Roster {
 	/// The roster over `rows`, the first one highlighted.
 	pub fn new(rows: Vec<SubagentRow>) -> Self {
 		let selected = rows.first().map(|r| r.id.clone());
-		Self { rows, selected }
+		Self { rows, selected, narrow: false }
+	}
+
+	/// The roster for a `narrow` pane, or a wide one.
+	#[must_use]
+	pub const fn narrow(mut self, narrow: bool) -> Self {
+		self.narrow = narrow;
+		self
 	}
 
 	/// The row ids, in order.
@@ -45,14 +54,24 @@ impl Roster {
 			.map(|r| {
 				let (text, tone) = badge(r.status);
 				let took = r.took.unwrap_or_else(|| now.saturating_sub(r.started));
-				json!({
+				let mut item = json!({
 					"id": r.id,
 					"label": r.name,
 					"detail": r.task,
 					"depth": r.depth,
 					"badges": [{"text": text, "tone": tone}],
-					"facts": {"tools": r.tools, "time": elapsed(took)},
-				})
+				});
+				if !self.narrow {
+					item["facts"] = json!({"tools": r.tools, "time": elapsed(took)});
+				}
+				if !r.model.is_empty() {
+					if self.narrow {
+						item["detail"] = json!(format!("{} · {}", r.model, r.task));
+					} else {
+						item["facts"]["model"] = json!(r.model);
+					}
+				}
+				item
 			})
 			.collect()
 	}
@@ -167,15 +186,18 @@ impl Overlay for Roster {
 			.prop("focus", "list")
 			.prop("items", items)
 			.prop("order", self.ids())
-			.prop(
-				"columns",
-				json!([{"format": "num", "id": "tools"}, {"format": "elapsed", "id": "time"}]),
-			)
 			.prop("empty", stencil_i18n::tr!("overlays_roster.no_subagents_yet").into_owned())
 			.prop("total", self.rows.len())
 			.prop("actions", self.actions())
 			.on_select(move |item| on(Action::Select(item.to_owned())))
 			.on_activate(move |item| on(Action::Activate(item.to_owned())));
+		if !self.narrow {
+			picker = picker.prop(
+				"columns",
+				json!([{"format": "dim", "id": "model"}, {"format": "num", "id": "tools"},
+					{"format": "elapsed", "id": "time"}]),
+			);
+		}
 		for act in ["open", "close", "stop"] {
 			picker = picker.on_action_with(act, move |a| on(Action::Act(a.act.clone())));
 		}
@@ -220,7 +242,9 @@ impl Overlay for Roster {
 	}
 
 	fn feed(&mut self, feed: Feed) {
-		if let Feed::Agents(rows) = feed {
+		if let Feed::Narrow(narrow) = feed {
+			self.narrow = narrow;
+		} else if let Feed::Agents(rows) = feed {
 			self.rows = rows;
 			let kept = self
 				.selected
@@ -250,6 +274,7 @@ mod tests {
 			depth:       0,
 			output:      String::new(),
 			cancellable: false,
+			model:       String::new(),
 			session:     id.into(),
 		}
 	}
@@ -268,6 +293,19 @@ mod tests {
 		assert!(shown.contains("Check tests") && shown.contains("All green so far"));
 		let parent = preview(roster.selected_row().expect("the first row is selected"));
 		assert!(!parent.contains("All green so far"), "each row previews only itself");
+	}
+
+	#[test]
+	fn a_phone_shows_the_model_before_the_task_and_no_columns() {
+		let mut agent = row("a");
+		agent.model = "Gemini Neon".into();
+		let mut roster = Roster::new(vec![agent, row("b")]);
+		assert_eq!(roster.items(0)[0]["facts"]["model"], "Gemini Neon");
+		roster.feed(Feed::Narrow(true));
+		let items = roster.items(0);
+		assert_eq!(items[0]["detail"], "Gemini Neon · Explore");
+		assert_eq!(items[1]["detail"], "Explore");
+		assert!(items.iter().all(|item| item.get("facts").is_none()));
 	}
 
 	#[test]

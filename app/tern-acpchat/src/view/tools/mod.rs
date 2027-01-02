@@ -210,6 +210,63 @@ pub fn key(id: &str) -> String {
 	format!("tool:{id}")
 }
 
+/// A call in a few words, for its subagent's card.
+pub(super) struct Brief {
+	/// What omp calls the tool there (`Edit`), which Tern draws as its icon.
+	pub verb:    String,
+	/// The file's name, else what the agent says it does, else its command or
+	/// query.
+	pub subject: String,
+	/// The lines an edit added and removed.
+	pub changed: (usize, usize),
+}
+
+/// omp's name for `tool`, or the agent's own for one that omp doesn't have.
+pub(super) fn plain_name(tool: &Tool) -> &str {
+	let given = tool.given.as_deref().filter(|_| tool.name == "tool");
+	given.unwrap_or(&tool.name)
+}
+
+/// What `tool` does, in a few words.
+pub(super) fn brief(tool: &Tool) -> Brief {
+	let mut verb = plain_name(tool).replace('_', " ");
+	if let Some(first) = verb.get_mut(..1) {
+		first.make_ascii_uppercase();
+	}
+	let subject = file_name(tool).unwrap_or_else(|| summary(tool));
+	let changed = if tool.name == "edit" && tool.status == ToolStatus::Done {
+		files::changed(tool)
+	} else {
+		(0, 0)
+	};
+	Brief { verb, subject, changed }
+}
+
+/// The name of the file that `tool` reads or changes.
+fn file_name(tool: &Tool) -> Option<String> {
+	let path = match tool.name.as_str() {
+		"read" | "edit" | "write" | "notebook" => path_of(tool)?,
+		_ => return None,
+	};
+	Some(path.file_name()?.to_string_lossy().into_owned())
+}
+
+/// What the agent says `tool` is for, else its file or what it was given, on
+/// one line.
+pub(super) fn summary(tool: &Tool) -> String {
+	let first = |keys: &[&str]| {
+		let said = keys.iter().find_map(|key| input(tool, key));
+		said.map(str::to_owned)
+	};
+	let line = first(&["toolSummary", "description"])
+		.or_else(|| file_name(tool))
+		.or_else(|| first(&["CommandLine", "command", "Query", "query", "pattern"]))
+		.or_else(|| path_input(tool).map(str::to_owned))
+		.or_else(|| plain_title(tool))
+		.unwrap_or_default();
+	line.trim().lines().next().unwrap_or_default().to_owned()
+}
+
 /// The `tool` node of one call.
 pub fn node(tool: &Tool, cx: &Cx<'_>) -> Node<Msg> {
 	let mut card = match tool.name.as_str() {
@@ -678,10 +735,17 @@ pub fn lang_of(path: &Path) -> Option<&'static str> {
 // Diffs
 // ---------------------------------------------------------------------------
 
+#[cfg(test)]
+thread_local! {
+	pub(super) static DIFFS_BUILT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// The hunks of `old` → `new` (3 lines of context) as a `diff` node's
 /// `hunks` (omp's `nativeDiff` shape: `oldStart`, `newStart`, `+`/`-`/` `
 /// lines).
 fn diff_hunks(old: Option<&str>, new: &str) -> Vec<Hunk> {
+	#[cfg(test)]
+	DIFFS_BUILT.set(DIFFS_BUILT.get() + 1);
 	stencil_diff::structured_patch_hunks(old.unwrap_or(""), new, Some(3))
 		.into_iter()
 		.map(|h| Hunk {

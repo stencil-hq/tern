@@ -2,7 +2,7 @@
 //! updates (`transcript.rs`), never pre-rendered text. Views (`view/*`)
 //! derive TSP nodes from these.
 
-use std::{borrow::Cow, iter::Sum};
+use std::{borrow::Cow, iter::Sum, sync::OnceLock};
 
 use serde_json::Value;
 use stencil_acp::{acp, ext, news::Notes};
@@ -644,56 +644,58 @@ pub struct TermBuf {
 #[derive(Clone, Debug)]
 pub struct Tool {
 	/// `toolCallId`.
-	pub id:         String,
+	pub id:                 String,
 	/// omp's tool name (`bash`, `read`, `edit`, …; see [`tool_name`]).
-	pub name:       String,
+	pub name:               String,
 	/// The name the agent gave (`_meta.tool_name`, `_meta.claudeCode.toolName`
 	/// or `name`), before aliasing.
-	pub given:      Option<String>,
+	pub given:              Option<String>,
 	/// The call's `_meta`, merged across updates: top-level keys replace,
 	/// `claudeCode` merges by key (so `PostToolUse`'s
 	/// `claudeCode.toolResponse` stays next to `toolName`). Terminal output
 	/// is not kept here (see [`Tool::term`]).
-	pub meta:       acp::Meta,
+	pub meta:               acp::Meta,
 	/// The call that spawned this one (a subagent's call): Claude's
 	/// `_meta.claudeCode.parentToolUseId`, or the Codex collab call whose
 	/// receiver thread made it.
-	pub parent:     Option<String>,
+	pub parent:             Option<String>,
 	/// The ids of the calls this one's subagents made, in arrival order (they
 	/// live in [`Turn::nested`]).
-	pub children:   Vec<String>,
+	pub children:           Vec<String>,
 	/// What this call's subagents said (message chunks addressed to it).
-	pub said:       String,
+	pub said:               String,
 	/// What this call's subagents thought.
-	pub thought:    String,
+	pub thought:            String,
 	/// ACP's title.
-	pub title:      String,
+	pub title:              String,
 	/// ACP's kind.
-	pub kind:       acp::ToolKind,
+	pub kind:               acp::ToolKind,
 	/// Where it stands.
-	pub status:     ToolStatus,
+	pub status:             ToolStatus,
 	/// What it produced.
-	pub content:    Vec<acp::ToolCallContent>,
+	pub content:            Vec<acp::ToolCallContent>,
 	/// The files it touches.
-	pub locations:  Vec<acp::ToolCallLocation>,
+	pub locations:          Vec<acp::ToolCallLocation>,
 	/// Its raw input.
-	pub raw_input:  Option<Value>,
+	pub raw_input:          Option<Value>,
 	/// Its raw output.
-	pub raw_output: Option<Value>,
+	pub raw_output:         Option<Value>,
+	/// Added and removed lines, cleared when this call is revised.
+	pub(crate) edit_counts: OnceLock<(usize, usize)>,
 	/// When it started (wall-clock ms).
-	pub started:    u64,
+	pub started:            u64,
 	/// How long it ran, once settled (ms).
-	pub took:       Option<u64>,
+	pub took:               Option<u64>,
 	/// Terminal output streamed in `_meta`.
-	pub term:       Option<TermBuf>,
+	pub term:               Option<TermBuf>,
 	/// Uploaded images as (content index, blob id): `image` content items
 	/// (a live read's first one from the file it read), and `resource_link`
 	/// items naming a local image file (Codex's `view_image` sends only the
 	/// path), in content order.
-	pub images:     Vec<(usize, String)>,
+	pub images:             Vec<(usize, String)>,
 	/// A state note the card shows (`disconnected`: a subagent whose session
 	/// ended without a result, `needs input`: one waiting for the user).
-	pub note:       Option<&'static str>,
+	pub note:               Option<&'static str>,
 }
 
 impl Tool {
@@ -715,6 +717,7 @@ impl Tool {
 			locations: Vec::new(),
 			raw_input: None,
 			raw_output: None,
+			edit_counts: OnceLock::new(),
 			started: now,
 			took: None,
 			term: None,

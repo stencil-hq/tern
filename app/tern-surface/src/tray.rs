@@ -2430,7 +2430,13 @@ fn keydown(st: &mut State, ui: &mut UiDocument, id: &str, ev: &mut Event) -> Vec
 		// The done card has no agent to open: ⏎ looks closer, as a click,
 		// the keyboard staying for its rows.
 		Key::Enter if n > 0 && !on_main && t.cards[at.unwrap_or(0)].r#ref == "done" => {
-			(vec![Ask::Peek(String::from("done"))], Then::Stay)
+			let r = String::from("done");
+			let ask = if t.dom.as_ref().is_none_or(|d| fits(ui, regions, d.peek)) {
+				Ask::Peek(r)
+			} else {
+				Ask::Open(r)
+			};
+			(vec![ask], Then::Stay)
 		},
 		// An agent opens with the keyboard staying, to switch on with ←/→
 		// and ⏎; a job's sheet takes the keyboard itself.

@@ -6,7 +6,10 @@
 use std::path::PathBuf;
 
 use jiff::{SignedDuration, Timestamp};
-use serde::{Deserialize, Deserializer, de::Error};
+use serde::{
+	Deserialize, Deserializer,
+	de::{DeserializeOwned, Error},
+};
 use serde_json::{Map, Value, json};
 use stencil_acp::acp;
 
@@ -28,6 +31,8 @@ pub enum Step {
 		content:    Option<String>,
 		#[serde(default)]
 		tool_calls: Vec<Call>,
+		#[serde(flatten)]
+		request:    Request,
 	},
 	Generic {
 		step_index: u64,
@@ -128,6 +133,31 @@ impl Progress {
 			Step::SystemMessage { .. } => *self = Self::Started,
 			Step::ErrorMessage { .. } | Step::Ignored => {},
 		}
+	}
+}
+
+/// The model request a step came of.
+#[derive(Debug, Default, Deserialize)]
+pub struct Request {
+	/// The model's id with its thinking level (`gemini-4-neon-high`).
+	#[serde(default, deserialize_with = "usable")]
+	pub model:         String,
+	#[serde(default, deserialize_with = "usable")]
+	input_tokens:      u64,
+	#[serde(default, deserialize_with = "usable")]
+	cache_read_tokens: u64,
+}
+
+/// What a step says of its request is only for show: a value of another type
+/// must not cost the step.
+fn usable<'de, D: Deserializer<'de>, T: Default + DeserializeOwned>(d: D) -> Result<T, D::Error> {
+	Ok(serde_json::from_value(Value::deserialize(d)?).unwrap_or_default())
+}
+
+impl Request {
+	/// The tokens of the conversation the model read, 0 when agy didn't say.
+	pub const fn context(&self) -> u64 {
+		self.input_tokens.saturating_add(self.cache_read_tokens)
 	}
 }
 

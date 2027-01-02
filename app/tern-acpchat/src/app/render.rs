@@ -6,6 +6,8 @@ use tern_sdk::{View, ui};
 use super::{App, DIALOG_ID, INPUT_ID, Ui};
 use crate::{
 	config::{choices, current, current_name, select_of},
+	overlay::Feed,
+	overlays::roster::Roster,
 	transcript::now_ms,
 	view::{Context, dock},
 };
@@ -28,7 +30,21 @@ pub(super) fn placeholder(title: Option<&str>, agent: &str) -> ui::Text {
 	}
 }
 
+/// A pane with fewer columns is narrow: a phone has about 50.
+const NARROW: u32 = 72;
+
 impl App {
+	/// Takes the width the pane has now, in `columns`: it changes when a phone
+	/// opens the chat.
+	pub(super) fn fit(&mut self, columns: u32) {
+		let narrow = (1..NARROW).contains(&columns);
+		if narrow != self.screen.narrow {
+			self.screen.narrow = narrow;
+			self.screen.dirty = true;
+			self.overlays.feed(Roster::KEY, Feed::Narrow(narrow));
+		}
+	}
+
 	/// The active model's name, when the session reports one.
 	pub(super) fn active_model(&self) -> Option<&str> {
 		match select_of(&self.transcript.session.config, &acp::SessionConfigOptionCategory::Model) {
@@ -41,6 +57,15 @@ impl App {
 	pub(super) fn active_effort(&self) -> Option<&acp::SessionConfigSelectOption> {
 		select_of(&self.transcript.session.config, &acp::SessionConfigOptionCategory::ThoughtLevel)
 			.and_then(|(_, s)| current(s))
+	}
+
+	/// The models the agent lists by id, one for each thinking level.
+	pub(super) fn listed_models(&self) -> &[legacy::Model] {
+		self
+			.session
+			.legacy
+			.as_ref()
+			.map_or(&[], |models| &models.available)
 	}
 
 	/// Uploads what the open subagent looked at. The loop comes back for the
@@ -115,6 +140,12 @@ impl App {
 		});
 		let config = &self.transcript.session.config;
 		let model = self.active_model().unwrap_or(&self.launch.agent.name);
+		let legacy = self.session.legacy.as_ref();
+		let model_id =
+			select_of(&self.transcript.session.config, &acp::SessionConfigOptionCategory::Model)
+				.map(|(_, model)| &*model.current_value.0)
+				.or_else(|| legacy.map(|models| models.current.as_str()))
+				.unwrap_or_default();
 		let effort = self.active_effort();
 		let mode = match self
 			.session
@@ -171,9 +202,12 @@ impl App {
 				transcript: &self.transcript,
 				limits: self.limits(),
 				tray: ui.tern.caps().has_feature("tray"),
+				look: self.screen.look.as_ref(),
 				child,
 				now,
 				model,
+				model_id,
+				models: self.listed_models(),
 				effort,
 				mode,
 				context: usage.map(|u| (u.used, u.size)),
@@ -183,6 +217,11 @@ impl App {
 			},
 			self.overlays.dialog(DIALOG_ID),
 		);
+		// A card that folded into the aggregate must not reopen its look
+		// when it runs again.
+		if self.screen.look.is_some() && !dock.iter().any(|n| n.props().contains_key("peek")) {
+			self.screen.look = None;
+		}
 		let mut layer = self.overlays.nodes();
 		if !modal && let Some(node) = self.draft.completion.node(INPUT_ID) {
 			layer.push(node);
