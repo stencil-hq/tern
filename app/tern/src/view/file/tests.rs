@@ -4513,6 +4513,7 @@ fn scrolled(app: &mut Tern) {
 			dx: 0.0,
 			dy,
 			precise: true,
+			notches: 0.0,
 			phase,
 			momentum: ScrollPhase::None,
 			mods: NONE,
@@ -4677,7 +4678,8 @@ fn a_waiting_path_click_ends_at_the_next_press_or_key() {
 			|app, pos| {
 				let phase = stencil_platform::ScrollPhase::default();
 				let (dx, dy, precise, momentum, mods) = (0.0, -40.0, true, phase, NONE);
-				send(app, Event::Scroll { pos, dx, dy, precise, phase, momentum, mods });
+				let notches = 0.0;
+				send(app, Event::Scroll { pos, dx, dy, precise, notches, phase, momentum, mods });
 			},
 			true,
 		),

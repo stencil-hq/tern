@@ -1494,6 +1494,9 @@ struct Mouse {
 	/// The buttons reported to the program as held (mouse tracking), in the
 	/// order they went down.
 	held:          Vec<MouseButton>,
+	/// The pointer while it is captured for the program
+	/// ([`Grid::capture_pointer`]).
+	captured:      Option<pointer::Captured>,
 }
 
 /// Fingers on the grid: pans, flicks, touch selection and controls.

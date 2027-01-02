@@ -128,6 +128,12 @@ pub enum Event {
 		dy:       f64,
 		/// Pixel-precise (trackpad / Magic Mouse) deltas.
 		precise:  bool,
+		/// How far a wheel turned vertically, in notches (positive: toward the
+		/// end; a high-resolution wheel turns fractions of one), whatever the
+		/// system's lines per notch make of it and even when Shift turned the
+		/// scroll horizontal. 0 for other scrolls and where the system does not
+		/// tell.
+		notches:  f64,
 		/// Finger phase.
 		phase:    ScrollPhase,
 		/// Momentum (inertia) phase.

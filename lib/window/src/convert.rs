@@ -198,7 +198,7 @@ pub fn translate(event: Event) -> Option<InputEvent> {
 		},
 		Event::PointerCancel { id } => InputEvent::PointerCancel { id },
 		Event::PointerLeave => InputEvent::PointerLeave,
-		Event::Scroll { pos, dx, dy, precise, phase, momentum, mods } => InputEvent::Wheel {
+		Event::Scroll { pos, dx, dy, precise, phase, momentum, mods, .. } => InputEvent::Wheel {
 			x: pos.x,
 			y: pos.y,
 			dx: dx as f32,

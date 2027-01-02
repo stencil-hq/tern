@@ -224,11 +224,14 @@ impl Grid {
 	}
 
 	/// Tells the program whether it has the keyboard, which ends its keys
-	/// when it does not. [`Grid::tick`] does; hosts do for a grid that ticks no
-	/// more, hidden with the keyboard gone.
+	/// and its right to the pointer when it does not. [`Grid::tick`] does;
+	/// hosts do for a grid that ticks no more, hidden with the keyboard gone.
 	pub fn tell_focus(&mut self, term: &mut Terminal, focused: bool) {
 		if !focused {
 			self.typing.lift_all(term);
+			if term.with_screen_summary(|s| s.may_capture) {
+				term.screen_mut().allow_pointer(false);
+			}
 		}
 		let _ = term.focus(focused);
 	}

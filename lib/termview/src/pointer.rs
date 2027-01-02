@@ -127,7 +127,7 @@ impl Grid {
 		term: &Terminal,
 		x: f32,
 		y: f32,
-	) -> Option<((u16, u16), (u32, u32))> {
+	) -> Option<((u16, u16), (i32, i32))> {
 		let ((row, col), into) = self.range_at(ui, term, x, y)?;
 		let screen = term.screen();
 		let visible = row + i64::try_from(screen.display_offset()).unwrap_or(0);
@@ -136,12 +136,13 @@ impl Grid {
 		let visible = u16::try_from(visible.clamp(0, last)).unwrap_or(0);
 		#[expect(
 			clippy::cast_possible_truncation,
+			clippy::cast_possible_wrap,
 			clippy::cast_precision_loss,
 			clippy::cast_sign_loss,
 			reason = "a share of a cell's small pixel count"
 		)]
 		let offset = |cell: u16, into: f32, size: u32| {
-			u32::from(cell) * size + ((into * size as f32) as u32).min(size - 1)
+			(u32::from(cell) * size + ((into * size as f32) as u32).min(size - 1)) as i32
 		};
 		let cell = screen.cell_size();
 		let px = (offset(col, into.x, cell.width), offset(visible, into.y, cell.height));
@@ -282,6 +283,155 @@ impl Grid {
 			let root = self.root;
 			ui.after_for(root, AUTO_MS, move |doc| autoscroll(doc, root));
 		}
+	}
+}
+
+/// The pointer while it is captured for the program
+/// ([`Grid::capture_pointer`]).
+#[derive(Default)]
+pub struct Captured {
+	/// Where its travel took it, in device px from where it was captured.
+	at:      (f64, f64),
+	/// The buttons pressed since.
+	buttons: Vec<MouseButton>,
+}
+
+impl Captured {
+	/// The position reported to the program. Whole px of the travel's sum,
+	/// so slow motion adds up instead of being rounded away.
+	#[expect(clippy::cast_possible_truncation, reason = "saturates")]
+	pub(super) const fn px(&self) -> (i32, i32) {
+		(self.at.0.round() as i32, self.at.1.round() as i32)
+	}
+}
+
+impl Grid {
+	/// Captures the pointer for the program (`on`, once the host holds the
+	/// real one in place), or frees it
+	/// ([`stencil_term::Screen::pointer_capture`]).
+	///
+	/// Captured, its travel is reported as motion that starts at 0, 0 and
+	/// that no edge stops. A leave report goes ahead of the first and after
+	/// the last, so the program never takes the jump between a captured
+	/// position and a real one for motion.
+	pub fn capture_pointer(&mut self, term: Option<&mut Terminal>, on: bool) {
+		if self.mouse.captured.is_some() == on {
+			return;
+		}
+		let Some(term) = term else {
+			self.mouse.captured = None;
+			return;
+		};
+		if on {
+			let _ = term.mouse_leave(Mods::EMPTY, 0, 0);
+			self.mouse.captured = Some(Captured::default());
+			self.report_captured(term, MouseAction::Motion, None, Mods::EMPTY);
+			return;
+		}
+		while let Some(button) = self
+			.mouse
+			.captured
+			.as_mut()
+			.and_then(|captured| captured.buttons.pop())
+		{
+			self.report_captured(term, MouseAction::Release, Some(button), Mods::EMPTY);
+		}
+		if let Some(captured) = self.mouse.captured.take() {
+			let (x, y) = captured.px();
+			let _ = term.mouse_leave(Mods::EMPTY, x, y);
+		}
+	}
+
+	/// The captured pointer moved by `delta` CSS px at device scale `scale`.
+	pub fn move_captured(
+		&mut self,
+		term: &mut Terminal,
+		delta: (f64, f64),
+		scale: f32,
+		mods: Modifiers,
+	) {
+		let Some(captured) = &mut self.mouse.captured else {
+			return;
+		};
+		let was = captured.px();
+		captured.at.0 += delta.0 * f64::from(scale);
+		captured.at.1 += delta.1 * f64::from(scale);
+		if captured.px() == was {
+			return;
+		}
+		let held = captured
+			.buttons
+			.first()
+			.or_else(|| self.mouse.held.first())
+			.copied();
+		self.report_captured(term, MouseAction::Motion, held, self.reported_mods(mods));
+	}
+
+	/// `button` went `down` or up on the captured pointer; false for the
+	/// release of one pressed before, which is the document's to deliver.
+	pub fn press_captured(
+		&mut self,
+		term: &mut Terminal,
+		button: PointerButton,
+		down: bool,
+		mods: Modifiers,
+	) -> bool {
+		let button = mouse_button(button);
+		let Some(captured) = &mut self.mouse.captured else {
+			return false;
+		};
+		let held = captured.buttons.iter().position(|&b| b == button);
+		let action = match held {
+			None if down => {
+				captured.buttons.push(button);
+				MouseAction::Press
+			},
+			Some(at) if !down => {
+				captured.buttons.remove(at);
+				MouseAction::Release
+			},
+			Some(_) => return true,
+			None => return false,
+		};
+		self.report_captured(term, action, Some(button), self.reported_mods(mods));
+		true
+	}
+
+	/// The wheel turned by `notches` (positive: down) on the captured
+	/// pointer: one report each, for a program that counts them (a game's
+	/// next weapon) rather than scrolls by lines.
+	pub fn wheel_captured(&mut self, term: &mut Terminal, notches: f32, mods: Modifiers) {
+		let notches = self.whole_wheel(notches);
+		let button = if notches > 0 {
+			MouseButton::WheelDown
+		} else {
+			MouseButton::WheelUp
+		};
+		for _ in 0..notches.unsigned_abs() {
+			self.report_captured(term, MouseAction::Press, Some(button), self.reported_mods(mods));
+		}
+	}
+
+	/// The modifiers a report of the pointer carries.
+	const fn reported_mods(&self, mods: Modifiers) -> Mods {
+		term_mods(self.options.keyboard, mods)
+	}
+
+	/// Reports `action` where the captured pointer is.
+	fn report_captured(
+		&self,
+		term: &mut Terminal,
+		action: MouseAction,
+		button: Option<MouseButton>,
+		mods: Mods,
+	) {
+		let Some(captured) = &self.mouse.captured else {
+			return;
+		};
+		// The cell is no part of a report in pixels, the only kind a captured
+		// pointer sends.
+		let (x, y) = captured.px();
+		let _ = term.mouse(&MouseEvent { action, button, mods, col: 0, row: 0, x, y });
 	}
 }
 
@@ -642,6 +792,7 @@ fn grid_press(
 			if !grid.mouse.held.contains(&button) {
 				grid.mouse.held.push(button);
 			}
+			term.screen_mut().allow_pointer(true);
 			return Pressed::Done;
 		}
 	}
@@ -1035,6 +1186,9 @@ pub fn pointerup(doc: &mut Document, root: NodeId, ev: &Event) {
 			&& let Some((at, px)) = grid.cell_at(ui, term, ev.x, ev.y)
 		{
 			grid.mouse.held.remove(held);
+			// Pressed before the pointer was captured, it comes up where the
+			// captured pointer is.
+			let px = grid.mouse.captured.as_ref().map_or(px, Captured::px);
 			let _ = term.mouse(&MouseEvent {
 				action: MouseAction::Release,
 				button: Some(button),

@@ -327,6 +327,7 @@ fn a_click_outlasts_fingers_that_make_no_swipe() {
 		dx: 0.0,
 		dy,
 		precise: true,
+		notches: 0.0,
 		phase,
 		momentum: ScrollPhase::None,
 		mods: Modifiers::default(),

@@ -24,6 +24,7 @@ versions (`src/changelog.rs`).
 - **Resizable Summon**: drag the quick terminal's edges, or let it grow with its output (macOS, Windows, some Wayland desktops)
 - **Files pane your way**: put it on the right, exclude files by name or glob, and pick a default view for Files blocks (Settings › Files & Editor)
 - **Language servers** for Elixir and C#, or your own for any file extension in `settings.json`
+- **Games in the terminal**: a game that asks can hold the mouse once you click in it, so you can look around past the pane's edges; Ctrl+Alt+Esc gives it back
 - **Use .vimrc**: bring your Vim shortcuts and share the system clipboard (Settings › Files & Editor)
 - **Session start folder**: give a session its own folder to start in
 - **Pane and tab IDs**: paste one into the command palette or open a `tern://` link to go there

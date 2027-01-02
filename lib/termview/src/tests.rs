@@ -4613,3 +4613,52 @@ fn a_middle_press_scrolls_the_scrollback_unless_the_program_takes_the_mouse() {
 	let reports = String::from_utf8(sent.lock().clone()).unwrap();
 	assert!(reports.starts_with("\x1b[<1;") && reports.ends_with('m'), "{reports:?}");
 }
+
+/// A click lets the program capture the pointer, whose travel then starts at
+/// 0, 0 and adds up past every edge, the button of that click still held and
+/// released where the travel is; a leave report comes on either side.
+#[test]
+fn a_captured_pointer_reports_its_travel() {
+	let none = Modifiers::default();
+	let mut doc = Document::new();
+	let (grid, sent) = pointer_grid(&mut doc, b"\x1b[?1003h\x1b[?1006h\x1b[?1016h\x1b[?7502h");
+	let wants = |doc: &mut Document| {
+		grid
+			.with(doc, |_, _, term| term.unwrap().screen().wants_pointer())
+			.unwrap()
+	};
+	let capture = |doc: &mut Document, on| {
+		grid.with(doc, |grid, _, term| grid.capture_pointer(term, on));
+	};
+	assert!(!wants(&mut doc), "not before the user clicked");
+	button_input(&mut doc, PointerButton::Primary, true);
+	assert!(taken(&sent).starts_with("\x1b[<0;"), "the click itself is the program's");
+	assert!(wants(&mut doc));
+	capture(&mut doc, true);
+	assert_eq!(taken(&sent), "\x1b[<288;0;0M\x1b[<32;0;0M");
+	let travel = |doc: &mut Document, dx, dy| {
+		grid.with(doc, |grid, _, term| grid.move_captured(term.unwrap(), (dx, dy), 1.0, none));
+	};
+	travel(&mut doc, -300.4, 2.0);
+	button_input(&mut doc, PointerButton::Primary, false);
+	travel(&mut doc, -0.4, 0.0);
+	assert_eq!(taken(&sent), "\x1b[<32;-300;2M\x1b[<0;-300;2m\x1b[<35;-301;2M");
+
+	// The program lets go and captures again by itself, no button down.
+	capture(&mut doc, false);
+	assert_eq!(taken(&sent), "\x1b[<288;-301;2M");
+	assert!(wants(&mut doc));
+	capture(&mut doc, true);
+	assert_eq!(taken(&sent), "\x1b[<288;0;0M\x1b[<35;0;0M");
+
+	// Freed with a button pressed meanwhile, which comes up first.
+	grid.with(&mut doc, |grid, _, term| {
+		assert!(grid.press_captured(term.unwrap(), PointerButton::Primary, true, none));
+	});
+	capture(&mut doc, false);
+	assert_eq!(taken(&sent), "\x1b[<0;0;0M\x1b[<0;0;0m\x1b[<288;0;0M");
+
+	// Without the keyboard, the next click decides again.
+	grid.with(&mut doc, |grid, doc, term| grid.tick(doc, term, false));
+	assert!(!wants(&mut doc));
+}

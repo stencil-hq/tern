@@ -675,6 +675,11 @@ pub struct ScreenSummary<S> {
 	pub editing_id:      Option<crate::SurfaceId>,
 	/// Whether the program requested paste events (`Screen::paste_events`).
 	pub paste_events:    bool,
+	/// The user let the program capture the pointer
+	/// ([`Screen::pointer_allowed`]).
+	pub may_capture:     bool,
+	/// The pointer is to be captured for it ([`Screen::wants_pointer`]).
+	pub captures:        bool,
 	/// Only an outline of its program's screen ([`Screen::outline`]).
 	pub outline:         bool,
 	/// The running command draws its frames in the cells
@@ -722,6 +727,8 @@ impl<'a> ScreenSummary<&'a str> {
 			live_flows,
 			editing_id,
 			paste_events: screen.paste_events(),
+			may_capture: screen.pointer_allowed(),
+			captures: screen.wants_pointer(),
 			outline: screen.is_outline(),
 			drew: screen.command_drew(),
 			chat_doc: surfaces
@@ -757,6 +764,8 @@ impl<S> ScreenSummary<S> {
 			live_flows: self.live_flows,
 			editing_id: self.editing_id,
 			paste_events: self.paste_events,
+			may_capture: self.may_capture,
+			captures: self.captures,
 			outline: self.outline,
 			drew: self.drew,
 			chat_doc: self.chat_doc,
@@ -1655,7 +1664,7 @@ impl Terminal {
 	/// Only the SGR-pixel encoding (mode 1016) has a leave report; this writes
 	/// nothing in any other encoding. Returns whether a report was written.
 	#[must_use]
-	pub fn mouse_leave(&mut self, mods: crate::Mods, x: u32, y: u32) -> bool {
+	pub fn mouse_leave(&mut self, mods: crate::Mods, x: i32, y: i32) -> bool {
 		match crate::mouse::encode_mouse_leave(mods, x, y, self.screen().mouse_encoding()) {
 			Some(bytes) => {
 				self.write(&bytes);

@@ -553,8 +553,9 @@ fn event_json(event: &Event) -> Value {
 		}),
 		Event::PointerCancel { id } => json!({ "kind": "pointer-cancel", "id": id }),
 		Event::PointerLeave => json!({ "kind": "pointer-leave" }),
-		Event::Scroll { pos: p, dx, dy, precise, phase, momentum, mods: m } => json!({
+		Event::Scroll { pos: p, dx, dy, precise, notches, phase, momentum, mods: m } => json!({
 			"kind": "scroll", "pos": pos(p), "dx": dx, "dy": dy, "precise": precise,
+			"notches": notches,
 			"phase": debug(phase), "momentum": debug(momentum), "mods": mods(m),
 		}),
 		Event::Magnify { pos: p, delta, phase } => {

@@ -220,6 +220,7 @@ impl Screen {
 				2033 => set(self.modes.visibility),
 				2048 => set(self.modes.inband_resize),
 				5522 => set(self.modes.paste_events),
+				7502 => set(self.modes.pointer_capture),
 				_ => 0,
 			}
 		} else {
@@ -562,6 +563,32 @@ mod tests {
 		let mut s = Screen::new(5, 3);
 		s.feed(b"\x1b[3;1Habcde");
 		assert_eq!(replies(&mut s, "\x1b[6n"), b"\x1b[3;5R");
+	}
+
+	#[test]
+	fn pointer_capture_is_reported_and_needs_every_motion_in_pixels() {
+		let mut s = Screen::new(10, 2);
+		assert_eq!(replies(&mut s, "\x1b[?7502$p"), b"\x1b[?7502;2$y");
+		assert_eq!(replies(&mut s, "\x1b[?7502h\x1b[?7502$p"), b"\x1b[?7502;1$y");
+		assert!(!s.pointer_capture());
+		let _ = replies(&mut s, "\x1b[?1002h\x1b[?1016h");
+		assert!(!s.pointer_capture(), "only motion with a button down");
+		let _ = replies(&mut s, "\x1b[?1003h\x1b[?1006h");
+		assert!(!s.pointer_capture(), "in cells");
+		let _ = replies(&mut s, "\x1b[?1016h");
+		assert!(s.pointer_capture());
+
+		// The mode off and on again keeps what the user allowed; mouse
+		// reporting off ends it, however it goes.
+		s.allow_pointer(true);
+		let _ = replies(&mut s, "\x1b[?7502l\x1b[?7502h");
+		assert!(s.wants_pointer());
+		let _ = replies(&mut s, "\x1b[?1003l\x1b[?1003h");
+		assert!(!s.wants_pointer());
+		let _ = replies(&mut s, "\x1b[?1003l\x1b[?s\x1b[?1003h");
+		s.allow_pointer(true);
+		let _ = replies(&mut s, "\x1b[?r\x1b[?1003h\x1b[?1016h");
+		assert!(!s.wants_pointer(), "restored to none");
 	}
 
 	#[test]

@@ -258,6 +258,7 @@ fn mouse(
 			dx: f64::from(actor.axis_value(Axis::Hscroll)) * LINE,
 			dy: -f64::from(actor.axis_value(Axis::Vscroll)) * LINE,
 			precise: false,
+			notches: -f64::from(actor.axis_value(Axis::Vscroll)),
 			phase: ScrollPhase::None,
 			momentum: ScrollPhase::None,
 			mods,
