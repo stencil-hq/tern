@@ -82,6 +82,30 @@ pub fn label(svg: &str) -> Option<String> {
 	(!label.is_empty()).then(|| label.to_owned())
 }
 
+/// What figure `svg` draws in a narrow view.
+///
+/// These are the `<svg>`s in its root's `<metadata>`, each a document of its
+/// own with a [`size`], shown one under another where the first drawing would
+/// shrink too far. Renderers without a use for them draw the first alone.
+pub fn narrow(svg: &str) -> Vec<String> {
+	if !svg.contains("<metadata") {
+		return Vec::new();
+	}
+	let svg = normalize(svg);
+	let Ok(doc) = parse_figure_xml(&svg) else {
+		return Vec::new();
+	};
+	doc.root_element()
+		.children()
+		.filter(|node| node.has_tag_name("metadata"))
+		.flat_map(|node| node.children())
+		.filter(|node| node.has_tag_name("svg"))
+		.map(|node| &svg[node.range()])
+		.filter(|svg| size(svg).is_some())
+		.map(str::to_owned)
+		.collect()
+}
+
 fn parse_figure_xml(svg: &str) -> Result<Document<'_>, xml::Error> {
 	Document::parse_with_options(svg, ParsingOptions {
 		allow_dtd: true,
@@ -483,6 +507,27 @@ mod tests {
 		);
 		assert_eq!(label(r#"<svg viewBox="0 0 9 9" aria-label="x"#), None, "the tag is open");
 		assert_eq!(label(r#"<svg viewBox="0 0 9 9" aria-label=" "/>"#), None);
+	}
+
+	#[test]
+	fn drawings_for_narrow_views_come_from_the_metadata() {
+		let open = r#"<svg xmlns="http://www.w3.org/2000/svg" width="#;
+		let svg = format!(
+			r#"{open}"500" height="80"><rect width="9" height="9"/><metadata><title>both</title>{open}"200" height="90"><svg width="5" height="5"/></svg>{open}"200" height="40"/></metadata></svg>"#
+		);
+		let sizes: Vec<_> = narrow(&svg)
+			.iter()
+			.map(|svg| size(svg).map(|size| (size.w, size.h)))
+			.collect();
+		assert_eq!(sizes, [Some((200.0, 90.0)), Some((200.0, 40.0))]);
+		// One inside the drawing is a part of it, and a cut source has none yet.
+		let inner = format!(r#"{open}"50" height="8">{open}"5" height="8"/></svg>"#);
+		assert!(narrow(&inner).is_empty());
+		assert!(narrow(&svg[..svg.len() - 20]).is_empty());
+		// An empty one can't take the first one's place.
+		let empty =
+			format!(r#"{open}"50" height="8"><metadata>{open}"0" height="5"/></metadata></svg>"#);
+		assert!(narrow(&empty).is_empty());
 	}
 
 	#[test]

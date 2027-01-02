@@ -54,7 +54,7 @@ use stencil_thread::Qos;
 use stencil_ui::{ComputedStyle, Document, NodeId, PaintCx, Painted, VarColor, picture::Picture};
 
 use self::pen::Pen;
-pub use self::source::{Palette, TOKENS, label, repair, root_size, size};
+pub use self::source::{Palette, TOKENS, label, narrow, repair, root_size, size};
 
 /// Least time between two drawings of a figure still being written, in ms.
 pub const STREAM_MS: f64 = 200.0;
@@ -189,6 +189,8 @@ pub struct State {
 	phase:  Phase,
 	/// The `figure` element drawing it.
 	fig:    Option<NodeId>,
+	/// It is one of that figure's drawings for narrow views, not its source.
+	narrow: bool,
 	/// The palette its element holds.
 	vars:   PaletteVars,
 	/// The drawing shown and its key.
@@ -551,7 +553,17 @@ pub fn fence(doc: &Document, root: NodeId, at: usize, text: &str, phase: Phase) 
 
 /// Records `fig` as the `figure` element now drawing `state`.
 pub fn bind(state: &RefCell<State>, fig: NodeId) {
-	state.borrow_mut().fig = Some(fig);
+	let mut state = state.borrow_mut();
+	state.fig = Some(fig);
+	state.narrow = false;
+}
+
+/// Records `fig` as the `figure` element that draws `state` in narrow views
+/// ([`narrow`]): its source stays that of the state given to [`bind`].
+pub fn bind_narrow(state: &RefCell<State>, fig: NodeId) {
+	let mut state = state.borrow_mut();
+	state.fig = Some(fig);
+	state.narrow = true;
 }
 
 /// A state with nothing drawn.
@@ -561,6 +573,7 @@ fn fresh() -> State {
 		source: None,
 		phase:  Phase::Settled,
 		fig:    None,
+		narrow: false,
 		vars:   PaletteVars::default(),
 		shown:  None,
 		pen:    None,
@@ -704,21 +717,25 @@ pub fn source_at(doc: &Document, el: NodeId) -> Option<String> {
 		doc.inclusive_ancestors(el).find_map(|n| {
 			f.states
 				.values()
-				.find(|s| s.borrow().fig == Some(n))
-				.map(|s| s.borrow().text.clone())
+				.map(|s| s.borrow())
+				.find(|s| s.fig == Some(n) && !s.narrow)
+				.map(|s| s.text.clone())
 		})
 	})
 }
 
 /// The palette the figure element `el` is in draws with (its
-/// `--fig-<token>` properties); `None` when it is in no figure.
+/// `--fig-<token>` properties, as its last painted drawing read them); `None`
+/// when it is in no figure.
 pub fn palette_at(doc: &Document, el: NodeId) -> Option<Palette> {
 	FIGURES.with_borrow(|f| {
 		doc.inclusive_ancestors(el).find_map(|n| {
 			f.states
 				.values()
-				.find(|s| s.borrow().fig == Some(n))
-				.and_then(|s| s.borrow().vars.last())
+				.map(|s| s.borrow())
+				.filter(|s| s.fig == Some(n))
+				.max_by(|a, b| a.paints[0].total_cmp(&b.paints[0]))
+				.and_then(|s| s.vars.last())
 		})
 	})
 }

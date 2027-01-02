@@ -976,7 +976,8 @@
 		overflow: visible;
 	}
 	/* paragraphs have no top margin: keep what follows clear of the block */
-	:scope .sf-md .md :is(.code, .mfig):not(:last-child) {
+	:scope .sf-md .md :is(.code, .mfig):not(:last-child),
+	:scope .sf-md .md > .mfig-fit:not(:last-child) > .mfig {
 		margin-bottom: calc(0.5 * var(--sf-lh));
 	}
 	:scope .sf-md .md .mfig-head {

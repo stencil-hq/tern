@@ -8,6 +8,12 @@
 //! [`Hooks::on_zoom`], a complete figure's drawing (`.mfig-zoom`) reports a
 //! click on it.
 //!
+//! A complete figure that brings drawings for narrow views
+//! ([`figure::narrow`]) stands in a size container, `div.mfig-fit`, and its
+//! body holds them as well (`svg.narrow`): they show in place of the first
+//! where that would get narrower than `--mfig-min` ([`NARROW_BELOW`]), chosen
+//! by a container query as a diff's two layouts are.
+//!
 //! A fence still being written draws what has arrived, drawing each shape on
 //! as it comes ([`stencil_diagram_view::figure`]); a finished one whose SVG
 //! does not parse draws from its repaired source when that parses, and shows
@@ -20,6 +26,10 @@
 use stencil_diagram_view::figure::{self, Fence as FigureFence, Phase};
 
 use super::*;
+
+/// A figure with drawings for narrow views ([`figure::narrow`]) shows them
+/// where its first one would shrink below this share of its width.
+const NARROW_BELOW: f32 = 0.8;
 
 impl Builder<'_> {
 	/// Draws SVG fence `source` (`closed` once its fence ended), the source
@@ -66,7 +76,23 @@ impl Builder<'_> {
 			FigureFence::Figure { state, size } => (state, size),
 			FigureFence::Code => return self.code(parent, lang, source, true),
 		};
-		let fig = self.el(parent, Tag::Figure, &["mfig", "sfig"]);
+		let narrow = match size {
+			Some(size) if !partial => {
+				let narrow = figure::narrow(svg);
+				(!narrow.is_empty()).then_some((size, narrow))
+			},
+			_ => None,
+		};
+		// The room both drawings are chosen by: a figure is as wide as its own.
+		let fit = narrow.as_ref().map(|(size, _)| {
+			let fit = self.el(parent, Tag::Div, &["mfig-fit"]);
+			self
+				.doc
+				.style(fit)
+				.var("--mfig-min", format!("{:.0}px", size.w * NARROW_BELOW).as_str());
+			fit
+		});
+		let fig = self.el(fit.unwrap_or(parent), Tag::Figure, &["mfig", "sfig"]);
 		figure::bind(&state, fig);
 		let head = self.el(fig, Tag::Div, &["mfig-head"]);
 		self.icon(head, icon, &[]);
@@ -94,7 +120,17 @@ impl Builder<'_> {
 			let svg = self.el(body, Tag::Svg, &[]);
 			figure::attach(self.doc, svg, state, size);
 		}
-		fig
+		for source in narrow.iter().flat_map(|(_, narrow)| narrow) {
+			let at = self.next_figure();
+			if let FigureFence::Figure { state, size: Some(size) } =
+				figure::fence(self.doc, root, at, source, phase)
+			{
+				figure::bind_narrow(&state, fig);
+				let svg = self.el(body, Tag::Svg, &["narrow"]);
+				figure::attach(self.doc, svg, state, size);
+			}
+		}
+		fit.unwrap_or(fig)
 	}
 
 	/// Takes the next figure's position in this view. A fence's text can

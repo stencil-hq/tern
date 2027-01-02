@@ -485,6 +485,11 @@ code and list bullets in the theme's `mdHeading`, `mdCode` and `mdListBullet` an
 regions; Plain draws them in the text color. "Open links with" decides whether a plain click opens a link, as for
 spans.
 
+**Drawings for narrow columns.** An `svg` fence can bring a second drawing for a phone or a narrow pane: one or
+more complete `<svg>` documents in its root's `<metadata>`. They show one under another, in the same figure
+(`div.mfig-fit > figure.mfig.sfig`, `svg.narrow`), where the first one would shrink below four fifths of its
+width. Every window picks for itself, and an older Tern shows the first one.
+
 **Copy.** A code block's Copy button (`.code-copy`, in the head shown on hover or focus) puts the
 code on the clipboard. A mermaid figure's Open button (`.mfig-open`) or a click on its drawing shows the diagram
 large; a click on a complete SVG figure's drawing shows it large too, as it is drawn. On SVG, 3D and mermaid

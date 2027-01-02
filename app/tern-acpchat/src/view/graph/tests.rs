@@ -404,3 +404,217 @@ fn an_axis_spans_its_values_on_round_ticks() {
 	let times = svg(["800 ms", "1.2 s", "2 s"]);
 	assert!(times.contains(">0.0 s<") && times.contains(">2.0 s<"), "{times}");
 }
+
+/// What `svg` draws on a phone.
+fn phone(svg: &str) -> Vec<&str> {
+	let Some((_, rest)) = svg.split_once("<metadata>") else {
+		return Vec::new();
+	};
+	let (drawings, _) = rest.split_once("</metadata>").expect("its end");
+	drawings.split_inclusive("</svg>").collect()
+}
+
+/// A text in a drawing: what it says and the box it takes at most.
+#[derive(Debug)]
+struct Said<'a> {
+	text:   &'a str,
+	left:   f64,
+	right:  f64,
+	middle: f64,
+}
+
+/// Attribute `name` of the element `tag` starts with.
+fn attribute<'a>(tag: &'a str, name: &str) -> &'a str {
+	tag.split_once(&format!("{name}=\""))
+		.and_then(|(_, rest)| rest.split('"').next())
+		.unwrap_or_else(|| panic!("no {name} in {tag}"))
+}
+
+fn said(svg: &str) -> Vec<Said<'_>> {
+	let number = |tag, name| -> f64 { attribute(tag, name).parse().expect("a number") };
+	svg.split("<text ")
+		.skip(1)
+		.map(|element| {
+			let (tag, rest) = element.split_once('>').expect("a tag");
+			let text = rest.split('<').next().unwrap_or_default();
+			let (x, wide) = (number(tag, "x"), text.chars().count() as f64 * 6.8);
+			let left = match attribute(tag, "text-anchor") {
+				"start" => x,
+				"middle" => x - wide / 2.0,
+				_ => x - wide,
+			};
+			Said { text, left, right: left + wide, middle: number(tag, "y") }
+		})
+		.collect()
+}
+
+/// Every text and point of `svg` lies inside it, and no text on another.
+fn readable(svg: &str) {
+	let size = |name| attribute(svg, name).parse::<f64>().expect("a size");
+	let (width, height) = (size("width"), size("height"));
+	let texts = said(svg);
+	for (i, a) in texts.iter().enumerate() {
+		// A drawing's size is in whole pixels.
+		let inside = a.left >= 0.0 && a.right <= width + 0.5 && a.middle < height;
+		assert!(inside, "{a:?} in {width} × {height}");
+		for b in &texts[i + 1..] {
+			let apart = (a.middle - b.middle).abs() >= 12.0;
+			assert!(apart || a.right <= b.left || b.right <= a.left, "{a:?} covers {b:?}");
+		}
+	}
+	let mut last = 0.0;
+	for dot in svg.split("<circle ").skip(1) {
+		let x: f64 = attribute(dot, "cx").parse().expect("a number");
+		assert!((0.0..=width).contains(&x), "{x} in {width}");
+		// A new plot, or its name's mark, starts over at the left.
+		assert!(x > last || x < width / 2.0, "the line runs back from {last} to {x}");
+		last = x;
+	}
+}
+
+#[test]
+fn a_phone_gets_every_name_and_figure_in_drawings_its_screen_holds() {
+	let table = |head: &str, rows: usize, row: &dyn Fn(usize) -> String| {
+		let rule = "|-".repeat(head.matches('|').count() - 1);
+		format!("{head}\n{rule}|\n{}", (0..rows).map(row).collect::<String>())
+	};
+	let wide = "| Build | Startup | Recall | Requests | Peak memory | Cost per day |";
+	for (table, drawings_of, cells) in [
+		(
+			table(wide, 7, &|i| {
+				format!(
+					"| Reader large, batch of {i}, offline | 1{i}.5 s | 0.{}1 | {} | {i}.25 GiB | \
+					 $4{i} |\n",
+					i + 2,
+					1_200 + i * 40,
+				)
+			}),
+			3,
+			true,
+		),
+		// More rows than a screen holds.
+		(
+			table("| Crate | Build |", 24, &|i| format!("| crate {i} with its docs | {i}.5 s |\n")),
+			2,
+			true,
+		),
+		(
+			table("| Host | CPU | Free | Disk |", 4, &|i| {
+				format!("| h{i} | 1{i}% | {i}.5 GiB | 2{i} GB (fast) |\n")
+			}),
+			1,
+			true,
+		),
+		(
+			"| What is measured | Before | After |\n|-|-|-|\n| Cold start of the service | 12.4 s | \
+			 3.1 s |\n| Memory of an idle worker | 2.5 GiB | 310 MiB |\n| Lines in the lock file | \
+			 12,000 | 7,000 |"
+				.to_owned(),
+			1,
+			false,
+		),
+		(
+			"| Power limit | Clock | Draw at the wall |\n|-|-|-|\n| 500 W (before) | 1,987 MHz | \
+			 ~730 W |\n| 575 W (stock) | 2,602 MHz | ~805 W |\n| 600 W (most) | 2,745–2,835 MHz | \
+			 ~830 W |"
+				.to_owned(),
+			1,
+			false,
+		),
+	] {
+		let svg = drawings(&with_charts(&table, false)).remove(0);
+		let phone = phone(&svg);
+		assert_eq!(phone.len(), drawings_of, "drawings for {table}");
+		for svg in &phone {
+			readable(svg);
+			assert!(!svg.contains('…'), "{svg}");
+			let size = |name| attribute(svg, name).parse::<f64>().expect("a size");
+			assert!(size("width") <= 304.0 && size("height") <= 560.0, "{svg}");
+		}
+		let texts: Vec<&str> = phone
+			.iter()
+			.flat_map(|svg| said(svg))
+			.map(|t| t.text)
+			.collect();
+		for cell in table
+			.lines()
+			.skip(2)
+			.filter(|_| cells)
+			.flat_map(|l| l.split('|'))
+		{
+			let cell = cell.trim();
+			assert!(cell.is_empty() || texts.contains(&cell), "{cell} is missing in {texts:?}");
+		}
+	}
+	// One that a phone shows whole needs no second drawing.
+	let small = drawings(&with_charts("| N | A |\n|-|-|\n| a | 1 |\n| b | 2 |\n| c | 4 |", false));
+	assert_eq!(small.len(), 1);
+}
+
+#[test]
+fn an_axis_of_tiny_or_huge_numbers_leaves_room_for_its_line() {
+	let tiny = |last| format!("0.{}{last} s", "0".repeat(47));
+	let huge = |first| format!("{first}{}", "0".repeat(30));
+	let long = |n| format!("{n} answersfromeveryhostofthefleet");
+	for cells in [[1, 2, 3].map(tiny), [1, 2, 3].map(huge), [10, 20, 30].map(long)] {
+		let [a, b, c] = &cells;
+		let table = format!("| Day | V |\n|-|-|\n| Mon | {a} |\n| Tue | {b} |\n| Wed | {c} |\n");
+		let charts = drawings(&with_charts(&table, false));
+		let [svg] = &charts[..] else {
+			panic!("no chart for {table}");
+		};
+		let (wide, _) = svg.split_once("<metadata>").expect("a phone's too");
+		for svg in phone(svg).into_iter().chain([wide]) {
+			readable(svg);
+		}
+	}
+}
+
+#[test]
+fn names_that_start_alike_still_differ_once_cut() {
+	for names in [
+		// At their end, without and with a word before.
+		[
+			"reader-large-offline-int8-cosine-step-1000",
+			"reader-large-offline-int8-cosine-step-2000",
+			"Model reader-large-offline-int8-cosine-step-1000",
+			"Model reader-large-offline-int8-cosine-step-2000",
+		],
+		// In the middle, and two of them again at the end.
+		[
+			"Encoder (1280 wide, 124 frames) / int8 and the default attention, step 1",
+			"Encoder (1280 wide, 124 frames) / int8 and the default attention, step 2",
+			"Encoder (1280 wide, 124 frames) / bf16 and the default attention, step 1",
+			"Encoder",
+		],
+		// One is the start of another; one ends in an ellipsis itself.
+		[
+			"The very long name of a thing that is measured",
+			"The very long name of a thing that is measured twice",
+			"The very long name of a thing t…",
+			"The very long name of a…",
+		],
+	] {
+		let rows = [1, 2, 3, 4]
+			.map(|n| format!("| {} | {n} |\n", names[n - 1]))
+			.concat();
+		let svg = drawings(&with_charts(&format!("| Run | Score |\n|-|-|\n{rows}"), false)).remove(0);
+		let (wide, _) = svg.split_once("<metadata>").expect("a phone's too");
+		for svg in phone(&svg).into_iter().chain([wide]) {
+			readable(svg);
+			let mut drawn: Vec<&str> = said(svg)
+				.iter()
+				.filter(|t| t.left == 8.0 && t.text != "Score")
+				.map(|t| t.text)
+				.collect();
+			drawn.sort_unstable();
+			drawn.dedup();
+			assert_eq!(drawn.len(), 4, "{names:?} read {drawn:?}");
+		}
+	}
+	// Names that differ anyway keep their start.
+	let apart = "| Task | Time |\n|-|-|\n| Build of the chat and all it needs | 31 s |\n| Tests | \
+	             12 s |\n| Lint | 4 s |";
+	let svg = drawings(&with_charts(apart, false)).remove(0);
+	assert!(svg.contains(">Build of the chat and all it…<"), "{svg}");
+}

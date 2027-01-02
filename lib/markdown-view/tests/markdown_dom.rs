@@ -789,6 +789,41 @@ fn diff_lines_drop_shared_indentation_and_unknown_numbers() {
 	assert_eq!(nonum, [false, true]);
 }
 
+/// A figure with drawings for narrow views shows them, one under another, once
+/// its column is too narrow for the first, and the first again in a wide one.
+#[test]
+fn a_figure_shows_the_drawing_that_fits_its_column() {
+	let svg = |w: u32, h: u32, rest: &str| {
+		format!(
+			"<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{w}\" height=\"{h}\"><rect \
+			 width=\"{w}\" height=\"{h}\"/>{rest}</svg>"
+		)
+	};
+	let narrow = svg(200, 90, "") + &svg(200, 40, "");
+	let both = svg(500, 80, &format!("<metadata>{narrow}</metadata>"));
+	let (mut doc, md) = mount(&format!("```svg\n{both}\n```\n\nText."));
+	let phone = [(200.0, 90.0), (200.0, 40.0)];
+	// The first one shrinks to four fifths of its width, 36 px of padding aside.
+	for (width, shown) in
+		[(800.0, &[(500.0, 80.0)][..]), (300.0, &phone), (436.0, &[(400.0, 64.0)]), (435.0, &phone)]
+	{
+		doc.set_viewport(width, 900.0, 1.0);
+		doc.update(0.0);
+		let body = with_class(&doc, md, "sfig-body")[0];
+		let drawn: Vec<(f32, f32)> = elements(&doc, body)
+			.into_iter()
+			.map(|(_, svg)| doc.rect(svg).raw())
+			.filter(|rect| rect.w > 0.0)
+			.map(|rect| (rect.w, (rect.h * 100.0).round() / 100.0))
+			.collect();
+		assert_eq!(drawn, shown, "in {width}px");
+	}
+	assert_eq!(with_class(&doc, md, "mfig").len(), 1, "one card, with its tools once");
+	// Opened large from a narrow column too, it is the whole figure.
+	let part = with_class(&doc, md, "narrow")[1];
+	assert_eq!(stencil_diagram_view::figure::source_at(&doc, part), Some(both));
+}
+
 /// A diff's line numbers stay on one line however many digits they have, in
 /// both layouts, and side by side each half shows its own side's numbers.
 #[test]

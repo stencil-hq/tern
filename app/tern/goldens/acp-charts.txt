@@ -1,0 +1,22 @@
+# Charts under the tables of a reply in an ACP chat: one message, and every window shows the drawings that fit
+# its column. In a wide one names stand beside their bars (acp-charts). In a narrow pane and on a phone they
+# stand above them, and the rows a phone's screen can't hold go on in a second drawing in the same card
+# (acp-charts-pane, acp-charts-phone, and the card's end in acp-charts-phone-more).
+size 1000 1720
+ready
+surface-play "goldens/fixtures/acp-charts.jsonl"
+wait 400
+shot acp-charts
+size 460 1100
+wait 400
+shot acp-charts-pane
+size 390 844 3
+phone
+wait 400
+move 195 400
+wheel 0 -1180
+wait 600
+shot acp-charts-phone
+wheel 0 330
+wait 600
+shot acp-charts-phone-more

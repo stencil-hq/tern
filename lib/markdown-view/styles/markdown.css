@@ -893,6 +893,28 @@
 			height: auto;
 		}
 	}
+	/* a figure with drawings for narrow views too (figure::narrow): they take the first one's place where the
+	   column, less the card's padding, would shrink that one below its least width (--mfig-min) */
+	.mfig-fit {
+		container: mfig-fit / inline-size;
+		display: grid;
+		grid-template-columns: minmax(0, 1fr);
+	}
+	.sfig-body > svg.narrow {
+		display: none;
+	}
+	@container mfig-fit (width < calc(var(--mfig-min) + 36px)) {
+		.sfig-body > svg {
+			display: none;
+			&.narrow {
+				display: block;
+				margin: 0 auto;
+			}
+			&.narrow ~ .narrow {
+				margin-top: 20px;
+			}
+		}
+	}
 	/* 3D model figures (stencil-model's fence embeds): the mermaid figure's card; the stage fills the column
 	   at a fixed height (model::fence::HEIGHT) from the first streamed byte to the end. Unlit
 	   materials take --m3d-base: a light clay on dark pages, a mid gray on light ones */
