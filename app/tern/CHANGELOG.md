@@ -13,6 +13,10 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Fixed
+
+- Reload notebook from disk could empty a notebook that was never saved; it is now unavailable until the first save
+
 ## 1.1.0
 
 ### Added

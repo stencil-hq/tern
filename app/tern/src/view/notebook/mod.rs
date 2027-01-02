@@ -1527,15 +1527,19 @@ fn chord_in(app: &mut Tern, id: u64, chord: NotebookChord) {
 /// The chords the palette lists while a notebook block has focus (the
 /// double presses' keys aside: their chords are listed).
 pub fn palette_chords(app: &Tern) -> Vec<NotebookChord> {
-	let Some(view) = focused(app).and_then(|id| {
-		app.stage
-			.registered::<crate::view::notebook::NotebookView>(id)
-	}) else {
+	let Some(id) = focused(app) else {
+		return Vec::new();
+	};
+	let Some(view) = app
+		.stage
+		.registered::<crate::view::notebook::NotebookView>(id)
+	else {
 		return Vec::new();
 	};
 	if view.phase != Phase::Ready {
 		return vec![NotebookChord::Reload];
 	}
+	let has_file = io::has_file(app, id);
 	NotebookChord::ALL
 		.into_iter()
 		.filter(|c| {
@@ -1546,7 +1550,7 @@ pub fn palette_chords(app: &Tern) -> Vec<NotebookChord> {
 					| NotebookChord::ApplyMetadata
 					| NotebookChord::Complete
 					| NotebookChord::Inspect
-			)
+			) && (has_file || *c != NotebookChord::Reload)
 		})
 		.collect()
 }
@@ -1635,7 +1639,7 @@ fn more_items(app: &Tern, id: u64) -> Vec<MenuItem> {
 			Some(Icon::Revert),
 			ready && io::has_checkpoint(app, id),
 		),
-		row(NotebookChord::Reload, None, true),
+		row(NotebookChord::Reload, None, io::has_file(app, id)),
 		MenuItem::submenu(tr!("blocks.notebook.export_as"), vec![
 			row(NotebookChord::ExportPython, Some(Icon::FileCode), ready),
 			row(NotebookChord::ExportMarkdown, Some(Icon::Markdown), ready),

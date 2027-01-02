@@ -53,6 +53,7 @@ mod markdown_find;
 mod math_input;
 mod mission_blocks;
 mod monochrome;
+mod new_notebook;
 mod notebook_save_again;
 mod notebook_touch;
 mod notebook_unsaved_reload;

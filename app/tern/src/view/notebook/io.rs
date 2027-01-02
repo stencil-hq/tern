@@ -198,6 +198,12 @@ fn file_mut(app: &mut Tern, id: u64) -> Option<&mut File> {
 		.as_mut()
 }
 
+/// Whether block `id`'s notebook has a file: it was opened from one or
+/// saved.
+pub fn has_file(app: &Tern, id: u64) -> bool {
+	file_of(app, id).is_some_and(|(_, untitled)| !untitled)
+}
+
 /// Whether block `id`'s notebook has a checkpoint.
 pub fn has_checkpoint(app: &Tern, id: u64) -> bool {
 	app.stage
@@ -987,8 +993,12 @@ fn poll_revert(app: &mut Tern, id: u64) -> bool {
 	true
 }
 
-/// Reload from disk: asks first while there are unsaved changes.
+/// Reload from disk: asks first while there are unsaved changes. Nothing
+/// happens before the first save: there is no file to read.
 pub fn ask_reload(app: &mut Tern, id: u64) {
+	if !has_file(app, id) {
+		return;
+	}
 	if !app
 		.stage
 		.registered::<crate::view::notebook::NotebookView>(id)
