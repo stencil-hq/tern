@@ -1,5 +1,6 @@
 # A remote root: the pane on devbox's tree through its daemon (Fs messages), with the host chip.
 ready
+files side left
 remote loopback can@devbox
 files show
 files wait

@@ -1441,10 +1441,10 @@ impl FilesSort {
 #[serde(rename_all = "snake_case")]
 pub enum FilesSide {
 	/// Left of the panes, right of side tabs.
-	#[default]
 	#[op("left")]
 	Left,
 	/// At the window's right edge, beyond the Agent Inspector.
+	#[default]
 	#[op("right")]
 	Right,
 }
@@ -1620,7 +1620,7 @@ pub struct FileTreeSettings {
 	/// Its width in a new window (px, [`MIN_TREE_WIDTH`]–[`MAX_TREE_WIDTH`]).
 	pub width:          u16 = DEFAULT_TREE_WIDTH,
 	/// The side of the panes it stands on.
-	pub side:           FilesSide = FilesSide::Left,
+	pub side:           FilesSide = FilesSide::Right,
 	/// Dotfiles show (⇧⌘.).
 	pub hidden:         bool = true,
 	/// Git-ignored entries show, dimmed.

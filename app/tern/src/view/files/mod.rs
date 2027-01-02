@@ -2086,9 +2086,14 @@ mod tests {
 			app
 		};
 		let drag = |app: &mut Tern, by: f32| {
-			let pane = app.tree.root;
-			grip_down(app, pane, 500.0);
-			grip_move(app, 500.0 + by);
+			let grip = app.ui.query_all(".ft-grip").unwrap()[0];
+			let x = app.ui.rect(grip).raw().center().x;
+			let dx = match app.session.settings.file_tree.side {
+				FilesSide::Left => by,
+				FilesSide::Right => -by,
+			};
+			grip_down(app, grip, x);
+			grip_move(app, x + dx);
 			grip_up(app);
 			app.ui.update(0.0);
 		};
@@ -2243,30 +2248,34 @@ mod tests {
 
 	#[test]
 	fn first_open_slides_but_restoring_an_open_pane_does_not() {
-		for restored in [false, true] {
-			let mut settings = Settings::default();
-			settings.file_tree.open = restored;
-			let mut app = Tern::new(Session::new(settings, std::env::temp_dir(), true));
-			app.ui.update(0.0);
-			if !restored {
-				toggle(&mut app);
+		for side in [FilesSide::Left, FilesSide::Right] {
+			for restored in [false, true] {
+				let mut settings = Settings::default();
+				settings.file_tree.open = restored;
+				settings.file_tree.side = side;
+				let mut app = Tern::new(Session::new(settings, std::env::temp_dir(), true));
 				app.ui.update(0.0);
-			}
-			let pane = app.tree.root;
-			let start = app.ui.rect(pane).raw();
-			app.ui.update(100.0);
-			let mid = app.ui.rect(pane).raw();
-			app.ui.update(1000.0);
-			let end = app.ui.rect(pane).raw();
-			assert!(end.w > 0.0 && end.center().x > 0.0, "Files should land on screen: {end:?}");
-			if restored {
-				assert_eq!(start.x, end.x);
-				assert_eq!(mid.x, end.x);
-			} else {
-				assert!(
-					start.x < mid.x && mid.x < end.x,
-					"Files should slide: {start:?} → {mid:?} → {end:?}"
-				);
+				if !restored {
+					toggle(&mut app);
+					app.ui.update(0.0);
+				}
+				let pane = app.tree.root;
+				let start = app.ui.rect(pane).raw();
+				app.ui.update(100.0);
+				let mid = app.ui.rect(pane).raw();
+				app.ui.update(1000.0);
+				let end = app.ui.rect(pane).raw();
+				assert!(end.w > 0.0 && end.center().x > 0.0, "Files should land on screen: {end:?}");
+				if restored {
+					assert_eq!(start.x, end.x);
+					assert_eq!(mid.x, end.x);
+				} else {
+					let slid = match side {
+						FilesSide::Left => start.x < mid.x && mid.x < end.x,
+						FilesSide::Right => start.x > mid.x && mid.x > end.x,
+					};
+					assert!(slid, "{side:?}: Files should slide: {start:?} → {mid:?} → {end:?}");
+				}
 			}
 		}
 	}

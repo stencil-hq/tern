@@ -865,6 +865,21 @@ fn local_state_migrates_without_moving_preferences_or_unknown_fields() {
 
 #[cfg(native)]
 #[test]
+fn files_side_defaults_right_and_saves_left() {
+	let dir = tempfile::tempdir().unwrap();
+	let config = dir.path().join(FILE);
+	std::fs::write(&config, br#"{"file_tree":{"width":321}}"#).unwrap();
+	let mut settings = Settings::load_from(dir.path());
+	assert_eq!(settings.file_tree.side, FilesSide::Right);
+	settings.file_tree.side = FilesSide::Left;
+	write(dir.path(), settings.changes().unwrap()).unwrap();
+	let saved: Value = serde_json::from_slice(&std::fs::read(&config).unwrap()).unwrap();
+	assert_eq!(saved["file_tree"]["side"], "left");
+	assert_eq!(Settings::load_from(dir.path()).file_tree.side, FilesSide::Left);
+}
+
+#[cfg(native)]
+#[test]
 fn import_dialog_choices_stay_in_the_state_file() {
 	let dir = tempfile::tempdir().unwrap();
 	let state = br#"{"sqlite":{"dialogs":{"csv_trim":false}}}"#;

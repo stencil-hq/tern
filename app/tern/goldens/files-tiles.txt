@@ -1,6 +1,7 @@
 # Files in the tiles layout: the pane at the stage's left edge on a git fixture (modified, staged,
 # untracked, conflicted and ignored entries), src/view open, a file selected.
 ready
+files side left
 layout tiles
 ready
 files fixture git

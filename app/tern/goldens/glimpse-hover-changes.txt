@@ -1,11 +1,11 @@
 # The same hover card from the Files pane's Changes tab: the pointer resting on a changed file's row
 # shows the working-tree file, centered on its first change.
 ready
+files side left
 files fixture git
 ready
-click .ft-title
-wait 400
-click ".ft-views .ft-view:nth-child(2)"
+click ".tb-fv .fv-b:nth-child(2)"
+wait 300
 git wait
 hover ".ki-row.ki-file[data-path='src/view/rows.rs'] .ki-name"
 wait 1000

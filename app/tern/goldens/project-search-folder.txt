@@ -2,6 +2,7 @@
 # search over that folder alone, named by a chip before the query; the Replace bar previews every
 # match struck through with its replacement after it. The chip's × widens it to the project again.
 ready
+files side left
 run "cd {fixtures}" done
 files show
 files wait

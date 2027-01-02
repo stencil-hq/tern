@@ -1,11 +1,11 @@
 # A click on a changed file in the Files pane's Changes tab, with no git block open, glimpses a git
 # block on the repository showing the file's diff alone (no toolbar, no inspector).
 ready
+files side left
 files fixture git
 ready
-click .ft-title
-wait 400
-click ".ft-views .ft-view:nth-child(2)"
+click ".tb-fv .fv-b:nth-child(2)"
+wait 300
 git wait
 click ".ki-row.ki-file[data-path='src/view/rows.rs'] .ki-name"
 git wait

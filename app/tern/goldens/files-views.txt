@@ -3,6 +3,7 @@
 # a second session's button and a narrow pane leave the title bar over the pane no room for the views, even with the
 # session's name folded (files-band).
 ready
+files side left
 decorations lights
 session new "api"
 session switch "Default"

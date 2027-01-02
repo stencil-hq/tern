@@ -6,6 +6,7 @@
 # even so: the views leave the title bar, the name comes back and the header's title drops them down again
 # (files-band-fallback); a wider pane makes room beside the whole name (files-band-wide).
 ready
+files side left
 decorations lights
 account signed-in "ada"
 git open fixture

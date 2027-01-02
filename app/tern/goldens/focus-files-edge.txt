@@ -2,6 +2,7 @@
 # the shown Files pane (the pane stays shown), ⌥⌘→ from it goes back to the block along that
 # edge focused last, the lower of the two stacked on the left, whose prompt takes the typing.
 ready
+files side left
 files fixture small
 files show
 ready

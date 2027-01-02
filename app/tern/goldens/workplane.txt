@@ -13,6 +13,7 @@
 # answers and prompts again, so every command finds its sheets at a prompt.
 size 1280 800
 ready
+files side left
 agent-command "{fixtures}/../workplane/agent"
 workplane new
 wait 1800

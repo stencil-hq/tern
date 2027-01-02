@@ -1,5 +1,6 @@
 # The pane sliding in over the stage, held mid-way.
 ready
+files side left
 files fixture small
 ready
 files hide

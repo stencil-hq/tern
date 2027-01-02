@@ -3,6 +3,7 @@
 # with one click, the Changes sheet's ± gone (files-view-tabs-changes), and Focus File Tree from the palette back on the tree
 # (files-view-tabs-tree). Dark: files-view-tabs-dark.
 ready
+files side left
 git open fixture
 git wait
 palette "Focus File Tree"

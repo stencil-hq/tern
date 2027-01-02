@@ -1596,7 +1596,9 @@ mod tests {
 
 	/// A window laid out at 1280 × 800.
 	fn app() -> Tern {
-		let settings = Settings { shell: String::from("/bin/sh"), ..Settings::default() };
+		let mut settings = Settings { shell: String::from("/bin/sh"), ..Settings::default() };
+		// These tests place the Files pane at the left of the window.
+		settings.file_tree.side = FilesSide::Left;
 		let mut app = Tern::new(Session::new(settings, std::env::temp_dir(), true));
 		app.session.set_wake(stencil_thread::Wake::Noop);
 		app.ui.set_viewport(1280.0, 800.0, 1.0);

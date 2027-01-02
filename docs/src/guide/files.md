@@ -34,7 +34,7 @@ sign-ins, until you keep it open.
 Settings › Files & Editor › Files pane also sets:
 
 - **Side of the window**: Files stands left of your blocks, or right of
-  them at the window's edge.
+  them at the window's edge (right by default).
 - **Show hidden files**: dotfiles show. `.git` and `.DS_Store` never do.
 - **Show ignored files**: what git ignores shows dimmed.
 - **Exclude files**: hide names or glob patterns, separated by commas, even when

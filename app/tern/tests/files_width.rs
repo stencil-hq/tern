@@ -230,10 +230,15 @@ fn switching_tabs_mid_drag_cancels_the_files_resize_for_both_tabs() {
 		let ui = &session.app().ui;
 		ui.rect_now(ui.query_all(".ft.on").unwrap()[0]).raw().w
 	};
+	let side = session.app().session.settings.file_tree.side;
 	let ui = &session.app().ui;
 	let handle = ui.query_all(".ft-grip").unwrap()[0];
 	let grip = ui.rect_now(handle).raw().center();
-	let (x, y) = (grip.x + 60.0, grip.y);
+	let dx = match side {
+		FilesSide::Left => 60.0,
+		FilesSide::Right => -60.0,
+	};
+	let (x, y) = (grip.x + dx, grip.y);
 	run(&mut session, &format!("down {} {y}", grip.x));
 	run(&mut session, &format!("move {x} {y}"));
 	assert_eq!(width(&mut session), 380.0, "the grip moved before switching tabs");
@@ -314,6 +319,34 @@ fn the_focus_keys_enter_and_leave_the_pane_on_its_side() {
 		focus_dir(app, side.dir().opposite());
 		assert!(!pane::has_focus(app), "{word}: back to the block");
 	}
+}
+
+#[test]
+fn the_default_side_puts_files_on_the_right_and_the_setting_switches_it_left() {
+	let mut session = files("files-default-side", 1280.0);
+	run(&mut session, "wait 600");
+	assert_eq!(session.app().session.settings.file_tree.side, FilesSide::Right);
+	let boxes = |session: &mut Session<Tern>| {
+		let ui = &session.app().ui;
+		let rect = |selector: &str| ui.rect_now(ui.query_all(selector).unwrap()[0]).raw();
+		(rect(".tn-stage"), rect(".ft"))
+	};
+	let (stage, pane) = boxes(&mut session);
+	assert!((stage.max().x - pane.x).abs() < 0.5, "right of the stage: {stage:?}, {pane:?}");
+	assert!((pane.max().x - 1280.0).abs() < 8.0, "at the window's right edge: {pane:?}");
+	assert!(stage.x < 8.0, "the blocks keep the left: {stage:?}");
+
+	// Settings › Files & Editor › Files pane › Side of the window › Left.
+	run(&mut session, "prefs files");
+	run(&mut session, "wait 500");
+	run(&mut session, r#"click "[aria-label='Side of the window'] [role=radio]:nth-child(1)""#);
+	run(&mut session, "prefs close");
+	run(&mut session, "wait 600");
+	assert_eq!(session.app().session.settings.file_tree.side, FilesSide::Left);
+	let (stage, pane) = boxes(&mut session);
+	assert!((pane.max().x - stage.x).abs() < 0.5, "left of the stage: {pane:?}, {stage:?}");
+	assert!(pane.x < stage.x, "at the window's left edge: {pane:?}");
+	assert!((stage.max().x - 1280.0).abs() < 8.0, "the blocks keep the right: {stage:?}");
 }
 
 #[test]

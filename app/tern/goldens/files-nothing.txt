@@ -1,5 +1,6 @@
 # Nothing to follow: the tab has no block (every tab closed): "No folder" and Open folder….
 ready
+files side left
 files show
 tab close
 files wait

@@ -107,6 +107,7 @@ versions (`src/changelog.rs`).
 
 ### Changed
 
+- The Files pane now opens on the right of the window; choose Left in Settings › Files & Editor › Files pane › Side of the window to move it back
 - **New app icon**, with 10 alternates in Settings › Appearance › App icon
 - Tern opens faster, and uses less CPU, graphics power and memory, most of all in the background
 - Files search looks in the current folder and opens pasted paths; Recent keeps 10 files, which you can remove or clear
