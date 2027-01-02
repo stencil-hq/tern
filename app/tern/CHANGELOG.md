@@ -13,6 +13,12 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Changed
+
+#### omp & agent chats
+
+- Antigravity shows its own symbol in tabs, the agent picker and the Spine chat style, where it had a sparkle
+
 ## 1.1.0
 
 ### Added

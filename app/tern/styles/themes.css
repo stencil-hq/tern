@@ -398,6 +398,14 @@
 				var(--tn-grad-face) padding-box,
 				var(--grad) border-box;
 		}
+		/* Antigravity's symbol is a picture, which takes no color: the theme draws it in that ink */
+		.sf-chat-spine.sf-main[data-app='agy'] > [data-role='omp.assistant'] > .sf-md::before {
+			content: '';
+			background:
+				var(--tn-mark-antigravity) center / 17px 17px no-repeat,
+				var(--tn-grad-face) padding-box,
+				var(--grad) border-box;
+		}
 	}
 	/* Studio primary controls deliberately use the selection's tint instead of
    the accent fill; keep their foreground paired with that surface. */

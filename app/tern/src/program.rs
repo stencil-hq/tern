@@ -508,7 +508,8 @@ impl Program {
 			Self::Copilot => Icon::MiCopilot,
 			Self::CursorAgent => Icon::MiCursor,
 			Self::Opencode => Icon::ProviderOpencode,
-			Self::Antigravity | Self::Agent => Icon::Sparkle,
+			Self::Antigravity => Icon::AppAntigravity,
+			Self::Agent => Icon::Sparkle,
 			Self::Cargo => Icon::AppRust,
 			Self::Node => Icon::AppNode,
 			Self::Bun => Icon::AppBun,
@@ -1114,6 +1115,7 @@ mod tests {
 		assert_eq!(Program::of_line("/bin/tern plain /opt/bin/antigravity"), Program::Antigravity);
 		assert!(!Program::launches_chat("tern plain omp"));
 		assert_eq!(Program::Antigravity.icon(), Icon::TileAntigravity);
+		assert_eq!(Program::Antigravity.glyph(), Icon::AppAntigravity);
 	}
 
 	#[test]

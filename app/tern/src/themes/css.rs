@@ -132,6 +132,8 @@ impl Sheet {
 		for (slot, name) in variant.ansi.iter_mut().zip(ANSI_TOKENS) {
 			set(slot, name);
 		}
+		let ink = self.color("--grad-ink", &tokens, scheme);
+		variant.chrome.grad_ink = ink.or(variant.chrome.grad_ink);
 		variant
 	}
 
@@ -265,6 +267,34 @@ mod tests {
 		// Only bare :root rules count.
 		assert_eq!(v.cursor_text, titanium.variant.cursor_text);
 		assert_eq!(v.chrome.accent, titanium.variant.chrome.accent);
+	}
+
+	/// A sign that is a picture has the ink of those that are text, also where a
+	/// theme sets that ink itself.
+	#[test]
+	fn a_mark_is_drawn_in_the_ink_the_theme_sets() {
+		let themes = super::super::Themes::builtin();
+		let dark = themes
+			.get(themes.find("dark", true).expect("dark"))
+			.expect("theme")
+			.variant;
+		let inks = |variant: &super::Variant| {
+			let (_, ink) = variant
+				.tokens()
+				.find(|(name, _)| *name == "--grad-ink")
+				.expect("the ink");
+			let [(_, mark)] = variant.marks();
+			(
+				ink.rgb().to_string(),
+				mark.contains(&format!("fill='%23{}'", &ink.rgb().to_string()[1..])),
+			)
+		};
+		assert_eq!(inks(&dark), ("#000000".to_owned(), true));
+		let text = ":root { --pale: #fafafa; --grad-ink: var(--pale); }";
+		let (sheet, _) = Sheet::parse(text, "own.css").expect("parses");
+		assert_eq!(inks(&sheet.apply(dark, true)), ("#fafafa".to_owned(), true));
+		let (sheet, _) = Sheet::parse(":root { --a1: #223344; }", "own.css").expect("parses");
+		assert_eq!(inks(&sheet.apply(dark, true)), ("#000000".to_owned(), true));
 	}
 
 	/// The glow is worked out from the ends the stylesheets show, however a

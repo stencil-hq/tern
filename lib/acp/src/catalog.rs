@@ -200,7 +200,7 @@ pub const BUILTINS: &[Builtin] = &[
 		news:       news::Source::Changelog(
 			"https://raw.githubusercontent.com/google-antigravity/antigravity-cli/main/CHANGELOG.md",
 		),
-		icon:       None,
+		icon:       Some("app-antigravity"),
 		acp_bin:    None,
 		host_tools: true,
 	},

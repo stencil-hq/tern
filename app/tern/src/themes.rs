@@ -69,6 +69,7 @@ use serde::Deserialize;
 use serde_json::Value;
 use stencil_color::{ColorSpace, Lab, Oklab, Oklch, Rgb8, Rgba8};
 use stencil_thread::Wake;
+use tern_icons::Icon;
 use tern_surface::tokens::{OMP_TOKENS, is_fill};
 
 mod css;
@@ -163,6 +164,9 @@ pub struct Chrome {
 	pub accent_fill:    Rgb8,
 	/// `--a1`, `--a2`: the brand gradient's two stops.
 	pub grad:           [Rgb8; 2],
+	/// `--grad-ink` of a CSS theme that sets it. Else it is what reads best on
+	/// `grad`.
+	pub grad_ink:       Option<Rgb8>,
 	/// The theme's two hues (accent, then its second): studio's tinted
 	/// pills, the selection gradient and the screenshot backdrop.
 	pub wash:           [Rgb8; 2],
@@ -1813,6 +1817,7 @@ fn derive(json: &Json) -> (bool, Variant) {
 		accent_ink,
 		accent_fill: accent.with_contrast(Rgb8::WHITE, 4.5),
 		grad: [readable(second, 3.0), accent],
+		grad_ink: None,
 		wash: [accent, second],
 		status,
 		live: live(
@@ -2037,7 +2042,7 @@ impl Variant {
 			.into_iter()
 			.reduce(|a, b| if (a.1 < b.1) == dark { b } else { a })
 			.expect("six surfaces");
-		let (grad_ink, grad_face) = gradient_label(c.grad);
+		let (grad_ink, grad_face) = self.gradient_label();
 		let [glow_near, glow_mid, glow_far] = glow(c.accent, c.live);
 		[
 			("--live", c.live),
@@ -2082,6 +2087,27 @@ impl Variant {
 		.chain(ANSI_TOKENS.into_iter().zip(self.ansi))
 		.map(|(name, color)| (name, color.opaque()))
 		.chain([(GRAD_FACE_COLOR, grad_face.map_or(Rgba8::TRANSPARENT, Rgb8::opaque))])
+	}
+
+	/// The ink on the brand gradient, and the face it needs there if any.
+	fn gradient_label(&self) -> (Rgb8, Option<Rgb8>) {
+		let (ink, face) = gradient_label(self.chrome.grad);
+		(self.chrome.grad_ink.unwrap_or(ink), face)
+	}
+
+	/// The custom properties holding marks as pictures, which take no color from
+	/// the text around them: Antigravity's symbol in the ink of the other
+	/// agents' signs, for the circle beside its answers (themes.css).
+	pub fn marks(&self) -> [(&'static str, String); 1] {
+		let (ink, _) = self.gradient_label();
+		// A CSS string ends at a line's end.
+		let svg = Icon::AppAntigravity
+			.source()
+			.replace("currentColor", &ink.to_string())
+			.replace('\n', "")
+			.replace('#', "%23")
+			.replace('"', "'");
+		[("--tn-mark-antigravity", format!("url(\"data:image/svg+xml;utf8,{svg}\")"))]
 	}
 
 	/// The `--omp-<token>` properties of every omp text token

@@ -103,8 +103,10 @@ SOFTWARE.
 
 `provider-neuralwatt.svg` is the Terracotta logomark from [Neuralwatt's brand assets](https://neuralwatt.com/brand).
 
+`app-antigravity.svg` is the one-color symbol from [Google's Antigravity press kit](https://antigravity.google/press).
+
 `github.svg` is the `mark-github` icon of [Octicons](https://github.com/primer/octicons) (MIT,
 © 2023 GitHub Inc.), and `gitlab.svg` the outline of `provider-gitlab-duo.svg` in one color.
 
 Every `provider-*` logo, from LobeHub or drawn from the provider's own site or docs, and the
-`github` and `gitlab` marks are trademarks of their owners, shown only to name them.
+`app-antigravity`, `github` and `gitlab` marks are trademarks of their owners, shown only to name them.

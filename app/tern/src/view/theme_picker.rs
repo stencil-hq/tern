@@ -314,6 +314,9 @@ pub fn tint(app: &mut Tern, variant: &Variant, sheet: Option<&str>) {
 	for (name, color) in variant.tokens() {
 		style.var(name, Rgba::from(color));
 	}
+	for (name, mark) in variant.marks() {
+		style.var(name, &mark);
+	}
 	for (name, color) in variant.omp_tokens() {
 		match color {
 			Some(color) => style.var(name, Rgba::from(color)),
