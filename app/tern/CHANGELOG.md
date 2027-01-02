@@ -13,6 +13,12 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Fixed
+
+#### omp & agent chats
+
+- With swipe cards off, Note and No stood out over the other answers to omp's yes/no questions, and the progress dots were out of line with the form
+
 ## 1.1.0
 
 ### Added

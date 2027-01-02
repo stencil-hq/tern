@@ -5,7 +5,7 @@
 
 use serde_json::{Value, json};
 use stencil_math::Vec2;
-use stencil_ui::{InputEvent, Modifiers, Pointer, PointerButton};
+use stencil_ui::{InputEvent, Modifiers, Pointer, PointerButton, color::Rgba, css::Property};
 
 use crate::support::{FINGER, Pane};
 
@@ -341,21 +341,29 @@ fn the_card_deck_still_answers_by_swipe() {
 	assert_eq!(pane.events(), [json!({"ev": "action", "sf": "s1", "id": "top", "act": "no"})]);
 }
 
+/// Questions in [`verdicts`]: more dots than a line holds on a phone.
+const DOTS: usize = 24;
+
 /// An omp deck, with custom answer labels, a following question and its footer.
 fn verdicts() -> Value {
 	let buttons: Vec<_> = [
-		("undo", "↺", "Back  ↓"),
-		("no", "✕", "Leave it  ←"),
-		("note", "✎", "Note  ↑"),
-		("yes", "♥", "Fix it  →"),
-		("skip", "↑", "Skip  S"),
+		("undo", "↺", "Back  ↓", "default", "muted"),
+		("no", "✕", "Leave it  ←", "danger", "error"),
+		("note", "✎", "Note  ↑", "primary", "accent"),
+		("yes", "♥", "Fix it  →", "default", "success"),
+		("skip", "↑", "Skip  S", "default", "info"),
 	]
 	.into_iter()
-	.map(|(id, text, title)| {
-		json!({"id": id, "k": "button", "p": {"role": "omp.btn", "text": text,
-			"title": title, "actions": {"click": id}}})
+	.map(|(id, text, title, variant, tone)| {
+		json!({"id": id, "k": "button", "p": {"role": "omp.btn", "text": text, "title": title,
+			"variant": variant, "tone": tone, "actions": {"click": id}}})
 	})
 	.collect();
+	let dots: Vec<_> = (0..DOTS)
+		.map(
+			|n| json!({"id": format!("dot{n}"), "k": "text", "p": {"role": "omp.swipe.pips", "text": "●"}}),
+		)
+		.collect();
 	json!({"id":"ask", "k":"col", "p":{"role":"omp.ask.card"}, "c":[
 		{"id":"body", "k":"col", "p":{"role":"omp.ask.card.body"}, "c":[
 			{"id":"deck", "k":"col", "p":{"role":"omp.swipe.deck"}, "c":[
@@ -367,12 +375,23 @@ fn verdicts() -> Value {
 					{"id":"copy", "k":"text", "p":{"role":"omp.swipe.title", "text":"Fix the cache key?"}},
 				]},
 			]},
+			{"id":"pips", "k":"col", "p":{"align":"center"}, "c":[
+				{"id":"dots", "k":"row", "p":{"align":"center"}, "c":dots},
+			]},
 			{"id":"buttons", "k":"row", "p":{"role":"omp.swipe.buttons"}, "c":buttons},
 		]},
 		{"id":"actions", "k":"row", "p":{"role":"omp.actions"}, "c":[
 			{"id":"send", "k":"button", "p":{"role":"omp.btn", "text":"Submit", "actions":{"click":"submit"}}},
 		]},
 	]})
+}
+
+/// The background and text color of each answer button.
+fn answer_colors(pane: &Pane) -> [[Rgba; 2]; 5] {
+	["undo", "no", "note", "yes", "skip"].map(|id| {
+		let style = &pane.app.ui.node(pane.el(id).unwrap()).style().computed;
+		[Property::BackgroundColor, Property::Color].map(|p| style.color(p))
+	})
 }
 
 #[test]
@@ -387,6 +406,7 @@ fn plain_ask_buttons_keep_the_decks_labels_and_actions() {
 		};
 		let yes = pane.el("yes").unwrap();
 		assert_eq!(pane.app.ui.text_content(yes), "♥");
+		let deck = answer_colors(&pane);
 		pane.plain_ask = true;
 		pane.sync();
 		assert!(!pane.app.ui.rect(pane.el("copy").unwrap()).raw().is_empty());
@@ -396,6 +416,15 @@ fn plain_ask_buttons_keep_the_decks_labels_and_actions() {
 			pane.pass(FLOWN_MS);
 			assert!(pane.events().is_empty(), "a plain question drag must not answer");
 		}
+		let colors = answer_colors(&pane);
+		assert_eq!(colors, [colors[0]; 5], "no answer outranks another");
+		let mut at = |id: &str| pane.app.ui.rect(pane.el(id).unwrap()).raw().origin();
+		let (question, first) = (at("copy").x, at("dot0"));
+		assert_eq!(first.x, question, "the dots start where the question does");
+		let wrapped = (1..DOTS)
+			.map(|n| at(&format!("dot{n}")))
+			.find(|dot| dot.y > first.y);
+		assert_eq!(wrapped.map(|dot| dot.x), on_phone.then_some(question), "so does their next line");
 		for (id, label, action) in [
 			("undo", "Back", "undo"),
 			("no", "Leave it", "no"),
@@ -412,7 +441,9 @@ fn plain_ask_buttons_keep_the_decks_labels_and_actions() {
 
 		pane.plain_ask = false;
 		pane.sync();
+		pane.pass(FLOWN_MS);
 		assert_eq!(pane.app.ui.text_content(yes), "♥");
+		assert_eq!(answer_colors(&pane), deck);
 	}
 }
 
