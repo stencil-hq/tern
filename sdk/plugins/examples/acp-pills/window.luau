@@ -50,6 +50,11 @@ local function tokens(text: string): (Batches, Batches)
 			continue
 		end
 
+		-- A drive letter starts a path (C:/tmp), unlike a label (Try:/help).
+		if sigil == "/" and first >= 3 and text:find("^%f[%w_]%a:", first - 2) then
+			continue
+		end
+
 		local _, last = text:find("^/?%$[%w_][%w_%-]*", first)
 		if last then
 			-- Names can start with a digit, but a price isn't a skill.
