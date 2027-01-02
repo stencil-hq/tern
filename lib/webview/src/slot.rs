@@ -1472,7 +1472,10 @@ mod tests {
 
 	#[test]
 	fn web_frames_leave_accessibility_idle_but_page_changes_reach_the_tree() {
-		use stencil_ui::a11y::{Pending, accesskit, node_id};
+		use stencil_ui::{
+			AttrValue,
+			a11y::{Pending, accesskit, node_id},
+		};
 
 		fn exposed(tree: &accesskit::TreeUpdate, id: NodeId) -> Option<&accesskit::Node> {
 			tree
@@ -1486,7 +1489,7 @@ mod tests {
 		doc.set_attr(page, "role", "group");
 		doc.set_attr(page, "aria-label", "Browser");
 		doc.set_web_in_scene(page, true);
-		show_frame(&mut doc, page, 0);
+		crate::screen::sync(&mut doc, page);
 		let (screen, _) = doc.web_slot(page).unwrap().screen.unwrap();
 		// Give the screen a name so its absence really tests pruning.
 		doc.set_attr(screen, "role", "img");
@@ -1496,14 +1499,26 @@ mod tests {
 		assert_eq!(exposed(&tree, page).unwrap().label(), Some("Browser"));
 		assert!(exposed(&tree, screen).is_none());
 
-		let generation = doc.generation();
-		for red in [16, 32, 48] {
+		assert!(!doc.accessibility_dirty(None));
+		show_frame(&mut doc, page, 0);
+		assert!(doc.accessibility_dirty(None), "the first frame keeps normal invalidation");
+
+		for (red, hidden) in [(16, AttrValue::from("true")), (32, true.into()), (48, " TrUe ".into())]
+		{
+			// Drain the first frame or attribute change before replacing pixels.
+			doc.set_attr(screen, "aria-hidden", hidden);
+			let now = f64::from(red);
+			doc.update(now);
+			let tree = doc.accessibility_update(None, true).unwrap();
+			assert!(exposed(&tree, screen).is_none());
+
+			let generation = doc.generation();
 			show_frame(&mut doc, page, red);
-			doc.update(f64::from(red));
+			doc.update(now);
 			assert_eq!(doc.accessibility_pending(None), Pending::None);
 			assert!(!doc.accessibility_dirty(None));
+			assert_eq!(doc.generation(), generation);
 		}
-		assert_eq!(doc.generation(), generation);
 
 		doc.set_style(page, "position:relative;width:160px;height:100px");
 		show_frame(&mut doc, page, 64);
@@ -1519,13 +1534,19 @@ mod tests {
 		assert_eq!(exposed(&named, page).unwrap().label(), Some("Documentation"));
 		assert!(exposed(&named, screen).is_none());
 
-		doc.remove_attr(screen, "aria-hidden");
-		doc.update(96.0);
-		let shown = doc.accessibility_update(None, false).unwrap();
-		assert_eq!(exposed(&shown, screen).unwrap().label(), Some("Preview"));
-		assert!(!doc.accessibility_dirty(None));
-		show_frame(&mut doc, page, 112);
-		assert!(doc.accessibility_dirty(None), "an exposed screen keeps normal invalidation");
+		for (red, hidden) in [(96, Some("false")), (112, None)] {
+			if let Some(value) = hidden {
+				doc.set_attr(screen, "aria-hidden", value);
+			} else {
+				doc.remove_attr(screen, "aria-hidden");
+			}
+			doc.update(f64::from(red));
+			let shown = doc.accessibility_update(None, true).unwrap();
+			assert_eq!(exposed(&shown, screen).unwrap().label(), Some("Preview"));
+			assert!(!doc.accessibility_dirty(None));
+			show_frame(&mut doc, page, red);
+			assert!(doc.accessibility_dirty(None), "an exposed screen keeps normal invalidation");
+		}
 	}
 
 	#[cfg(native)]

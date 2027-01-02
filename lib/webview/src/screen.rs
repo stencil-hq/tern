@@ -14,7 +14,7 @@
 
 use stencil_platform::WebPixels;
 use stencil_ui::{
-	AttrValue, Document, NodeId, PaintCx, Painted, Tag,
+	Document, NodeId, PaintCx, Painted, Tag, a11y,
 	gfx::{self, ImageData, ImageFormat},
 };
 
@@ -168,7 +168,7 @@ pub fn show(doc: &mut Document, node: NodeId, pixels: WebPixels) {
 fn replaced(doc: &mut Document, node: NodeId) {
 	sync(doc, node, false);
 	if let Some((screen, _)) = doc.web_slot(node).and_then(|s| s.screen)
-		&& matches!(doc.attr(screen, "aria-hidden"), Some(AttrValue::Str(v)) if v == "true")
+		&& a11y::aria_hidden(doc, screen)
 	{
 		doc.mark_repaint(screen);
 	} else {
