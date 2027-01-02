@@ -15,7 +15,7 @@
 
 use std::collections::{HashSet, VecDeque};
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use super::attach::{SavedPane, SavedTab, Structure};
 use crate::layout::{Axis, Dir, Node, Sheet, Split};
@@ -98,6 +98,34 @@ impl LayoutSync {
 			.inspect_err(|error| tracing::warn!(error = %error, "cannot decode the kept layout"))
 			.unwrap_or_default()
 	}
+}
+
+/// Whether a window about to take structure `json` may leave it out, as
+/// `next` came right behind it: every structure is whole, so the newest says
+/// all there is to show. Not when `json` asks for a pane to be shown, which
+/// `next` does not repeat, nor when `next` holds no session, which a window
+/// may not take. Read off the text, as decoding each is what this saves.
+pub(super) fn superseded(json: &str, next: &str) -> bool {
+	!json.contains(r#""reveal":"#) && next.contains(r#""spaces":[{"#)
+}
+
+/// The panes structure `json` names, without decoding the rest of it.
+pub(super) fn named_panes(json: &str) -> impl Iterator<Item = u64> {
+	#[derive(Default, Deserialize)]
+	struct Named {
+		#[serde(default)]
+		panes: Vec<NamedPane>,
+	}
+	#[derive(Deserialize)]
+	struct NamedPane {
+		id: u64,
+	}
+	serde_json::from_str::<Named>(json)
+		.inspect_err(|error| tracing::warn!(error = %error, "cannot decode a layout's panes"))
+		.unwrap_or_default()
+		.panes
+		.into_iter()
+		.map(|pane| pane.id)
 }
 
 /// Structure `theirs`, which another client made over `base`, with this
