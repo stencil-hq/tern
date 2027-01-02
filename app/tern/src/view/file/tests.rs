@@ -3799,6 +3799,64 @@ fn drop_on(app: &mut Tern, block: u64, files: &[PathBuf]) {
 	deliver(app);
 }
 
+/// One drag can cross between splitting and linking without leaving a stale
+/// guide behind. Releasing at the edge opens a file without editing the note.
+#[test]
+fn a_file_drag_over_a_note_switches_between_split_and_insertion() {
+	use stencil_math::Vec2;
+	use stencil_ui::{DragData, DragOps, DropOp, InputEvent, Modifiers};
+
+	let dir = tempfile::tempdir().expect("tmp");
+	let (hub, _) = notes_hub(dir.path());
+	let (mut app, _) = window_on(&hub, dir.path());
+	let (note, _) = note_with_caret(&mut app);
+	let file = file_in(dir.path(), "sample.txt", "Separate document");
+	let data = DragData { files: vec![file.path.clone()], ..DragData::default() };
+	let (allowed, mods) = (DragOps::ALL, Modifiers::default());
+	frame(&mut app);
+	let editor = app.ui.query_all(".tn-pane.on .mde").unwrap()[0];
+	let r = app.ui.rect_now(editor).raw();
+	let Vec2 { x, y } = r.center();
+	let right = Vec2::new(r.x + r.w - 6.0, y);
+	let left = Vec2::new(r.x + 6.0, y);
+	let top = Vec2::new(x, r.y + 6.0);
+	let bottom = Vec2::new(x, r.y + r.h - 6.0);
+	app.ui
+		.handle_input(InputEvent::DragEnter { x: right.x, y, kinds: data.kinds(), allowed, mods });
+	for (at, split) in [
+		(right, true),
+		(Vec2::new(x, r.y + 40.0), false),
+		(top, true),
+		(left, true),
+		(bottom, true),
+		(Vec2::new(x, r.y + r.h - 40.0), false),
+		(right, true),
+	] {
+		app.ui
+			.handle_input(InputEvent::DragOver { x: at.x, y: at.y, allowed, mods });
+		deliver(&mut app);
+		assert_eq!(app.ui.input().drop_operation(), Some(DropOp::Copy), "{at:?}");
+		assert_eq!(!app.ui.query_all(".tn-drop.on").unwrap().is_empty(), split, "{at:?}");
+		assert_eq!(!app.ui.query_all(".mde-drop-line.on").unwrap().is_empty(), !split, "{at:?}");
+	}
+	app.ui
+		.handle_input(InputEvent::Drop { x: right.x, y, data, op: DropOp::Copy });
+	deliver(&mut app);
+	let opened = app
+		.session
+		.focused()
+		.and_then(|pane| pane.file())
+		.expect("the split file");
+	assert_eq!(opened.file.path, file.path);
+	assert_eq!(text(&app, note).as_deref().map(str::trim_end), Some("Look"));
+	assert!(
+		app.ui
+			.query_all(".tn-drop.on, .mde-drop-line.on")
+			.unwrap()
+			.is_empty()
+	);
+}
+
 /// Writes a small PNG at each of `files`.
 fn write_pngs(files: &[PathBuf]) {
 	for path in files {

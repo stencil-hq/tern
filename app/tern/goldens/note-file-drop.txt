@@ -1,0 +1,14 @@
+# The blank line takes a file link; the Note’s right edge opens a split.
+size 1280 800
+ready
+plugins run new_note
+file wait loaded
+drop ".mde .md p" file app/tern/goldens/fixtures/files/sample.rs hold
+wait 300
+shot note-file-drop-blank
+drop 1271 360 file app/tern/goldens/fixtures/files/sample.rs hold
+wait 300
+shot note-file-drop-edge
+drop 1271 360 file app/tern/goldens/fixtures/files/sample.rs
+file wait loaded
+shot note-file-drop-result

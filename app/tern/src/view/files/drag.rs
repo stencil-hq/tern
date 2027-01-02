@@ -52,9 +52,8 @@
 //!
 //! **Onto an editor block**, the same, except that the center opens the
 //! files (*Open here*): the first in that block (a dirty one splits
-//! instead), each next one split off the one before. A document that takes
-//! drops itself (the Markdown editor links them) answers first and keeps
-//! them.
+//! instead), each next one split off the one before. Editable Markdown keeps
+//! thin edge bands for splits and links dropped files in the interior.
 //!
 //! **Onto the New tab button** ([`attach_new_tab`]), files of the current
 //! session's host open each in a tab of its own (the button gets `.drop`);
@@ -217,6 +216,7 @@ struct PaneDropMeta {
 	is_canvas: bool,
 	is_page:   bool,
 	is_term:   bool,
+	splits:    bool,
 	upload_ok: bool,
 }
 
@@ -250,6 +250,7 @@ pub(super) fn sync_meta(app: &mut Tern) {
 			is_canvas: p.canvas().is_some(),
 			is_page: p.page().is_some(),
 			is_term: p.term.is_some(),
+			splits: !app.session.is_pip(p.id) && !p.is_fullscreen(),
 			upload_ok,
 		});
 	}
@@ -1005,9 +1006,6 @@ fn same_volume(items: &[PathBuf], dir: &Path) -> bool {
 /// Makes pane `pane`'s body (`.tn-body`) take dropped files: typed at a
 /// terminal's prompt, opened by a browser block.
 pub fn attach_pane_body(doc: &mut Document, body: NodeId, pane: u64) {
-	doc.on(body, EventKind::DragEnter, move |doc, ev| {
-		pane_over_event(doc, pane, body, ev);
-	});
 	doc.on(body, EventKind::DragOver, move |doc, ev| {
 		pane_over_event(doc, pane, body, ev);
 	});
@@ -1038,11 +1036,13 @@ fn pane_verdict_doc(meta: &DragMeta, pane: u64, ev: &Event) -> Option<bool> {
 }
 
 fn pane_over_event(doc: &mut Document, pane: u64, body: NodeId, ev: &mut Event) {
-	let meta = doc
-		.state::<DragMeta>(doc.root())
-		.cloned()
-		.unwrap_or_default();
-	let Some(ok) = pane_verdict_doc(&meta, pane, ev) else {
+	let Some(meta) = doc.state::<DragMeta>(doc.root()) else {
+		return;
+	};
+	let Some(ok) = pane_verdict_doc(meta, pane, ev) else {
+		if ev.is_prevented() {
+			crate::view::defer(doc, move |app| pane_leave(app, pane));
+		}
 		return;
 	};
 	ev.stop();
@@ -1059,11 +1059,11 @@ fn pane_over_event(doc: &mut Document, pane: u64, body: NodeId, ev: &mut Event) 
 }
 
 fn pane_drop_event(doc: &mut Document, pane: u64, body: NodeId, ev: &mut Event) {
-	let meta = doc
+	if doc
 		.state::<DragMeta>(doc.root())
-		.cloned()
-		.unwrap_or_default();
-	if pane_verdict_doc(&meta, pane, ev).is_none() {
+		.and_then(|meta| pane_verdict_doc(meta, pane, ev))
+		.is_none()
+	{
 		return;
 	}
 	ev.stop();
@@ -1138,11 +1138,42 @@ fn host_label(app: &Tern, host: HostId) -> String {
 		.map_or_else(|| String::from("the other host"), |h| h.name.clone())
 }
 
+/// Whether the Markdown editor should leave this file drop to its pane's
+/// split handler, without showing an insertion guide or consuming the files.
+pub(in crate::view) fn reserves_markdown_drop(
+	doc: &Document,
+	pane: u64,
+	editor: NodeId,
+	ev: &Event,
+) -> bool {
+	doc.state::<DragMeta>(doc.root()).is_some_and(|meta| {
+		meta.panes.get(&pane).is_some_and(|p| p.is_file && p.splits)
+			&& files_host_doc(meta, ev) == Some(hosts::host_of(pane))
+			&& markdown_edge(doc, editor, ev.x, ev.y).is_some()
+	})
+}
+
+/// The nearest edge within the editor's split band. Keep the bands thin
+/// even in a tall pane so the first and last lines remain reachable.
+fn markdown_edge(doc: &Document, editor: NodeId, x: f32, y: f32) -> Option<Dir> {
+	const BAND: f32 = 16.0;
+	let r = doc.rect_now(editor).raw();
+	let (x, y) = (x - r.x, y - r.y);
+	if !(0.0..r.w).contains(&x) || !(0.0..r.h).contains(&y) {
+		return None;
+	}
+	let (side, end) = (BAND.min(r.w / 4.0), BAND.min(r.h / 4.0));
+	[(x, side, Dir::Left), (r.w - x, side, Dir::Right), (y, end, Dir::Up), (r.h - y, end, Dir::Down)]
+		.into_iter()
+		.filter(|&(distance, band, _)| distance < band)
+		.min_by(|a, b| a.0.total_cmp(&b.0))
+		.map(|(_, _, dir)| dir)
+}
+
 /// The edge of pane `pane` a drop at `(x, y)` splits (`None`: the pane
-/// takes it), as a dragged pane's would ([`panedrag::edge_at`]). Only a
-/// pane on the files' host splits (a tab holds one host's blocks), a
-/// picture in picture never does, and neither does a drop on omp's
-/// composer.
+/// takes it). Editable Markdown keeps most of its viewport for links;
+/// other panes use [`panedrag::edge_at`]. A floating pane, another host's
+/// pane or omp's composer is not a split target.
 fn pane_edge(
 	app: &mut Tern,
 	pane: u64,
@@ -1157,6 +1188,13 @@ fn pane_edge(
 		|| on_composer(app, pane, target)
 	{
 		return None;
+	}
+	if app.session.pane(pane).is_some_and(|p| p.file().is_some())
+		&& let Some(editor) = app.ui.closest(target, ".mde.editable")
+	{
+		return (!app.session.indivisible(pane))
+			.then(|| markdown_edge(&app.ui, editor, x, y))
+			.flatten();
 	}
 	let r = app.ui.rect(app.stage.pane_root(pane).unwrap_or(body)).raw();
 	(r.w > 0.0 && r.h > 0.0)

@@ -152,6 +152,9 @@ pub(in crate::view) fn policy(app: &Tern, id: u64) -> EditorPolicy {
 			crate::view::defer(doc, move |app| pick_images(app, id));
 			true
 		})),
+		reserve_drop: Some(Rc::new(move |doc, root, ev| {
+			crate::view::files::drag::reserves_markdown_drop(doc, id, root, ev)
+		})),
 		take_files: Some(Rc::new(|doc, root, files| {
 			let remote_note = doc
 				.context::<RemoteNote>(root)
