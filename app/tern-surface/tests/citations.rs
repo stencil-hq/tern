@@ -46,6 +46,21 @@ fn a_chip_click_opens_its_own_source() {
 }
 
 #[test]
+fn dragging_a_citation_carries_the_specific_sources_address() {
+	for (look, selector, index, url) in [
+		("chip", ".sf-cite .n", 2, "https://pnpm.io/cli/install"),
+		("note", ".sf-cite-list .src", 1, "https://github.com/pnpm/pnpm/issues/7019"),
+	] {
+		let mut pane = pane(look);
+		let source = all(&pane, selector)[index];
+		let at = pane.app.ui.rect(source).raw().center();
+		pane.press(at, 1);
+		pane.move_to(at + stencil_math::Vec2::new(32.0, 0.0));
+		assert_eq!(pane.app.ui.input().drag_out().unwrap().data.urls, [url]);
+	}
+}
+
+#[test]
 fn sources_number_by_first_appearance_of_their_href() {
 	let pane = pane("chip");
 	let text: Vec<String> = all(&pane, ".sf-cite .n")

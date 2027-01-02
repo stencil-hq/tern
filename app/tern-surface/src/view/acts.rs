@@ -2,6 +2,8 @@
 //! document and resolved on the next sync, link clicks and context menus.
 
 use stencil_i18n::tr;
+use stencil_kit::drag::{Arm, Axis};
+use stencil_ui::{DragData, DragOps, DropOp, PointerType};
 
 use super::*;
 
@@ -698,6 +700,79 @@ pub fn queue_edit_paste(st: &mut State, id: &str, from: usize, mods: Modifiers) 
 	st.dirty = true;
 }
 
+/// An inline link, not the `href` of a whole node (a tool card, for example).
+fn inline_link(ui: &stencil_ui::Document, target: NodeId) -> Option<String> {
+	ui.closest(target, "a[href],.ilink,.sf-link,.sf-cite,.sf-cite-list .src")?;
+	// Each numbered chip inside a citation carries its own destination.
+	stencil_termview::link_at(ui, target)
+}
+
+/// A plain mouse press can drag the address regardless of the click setting.
+pub(super) struct LinkPress {
+	target: NodeId,
+	arm:    Arm,
+	url:    String,
+}
+
+impl LinkPress {
+	pub(super) fn new(ui: &stencil_ui::Document, ev: &Event) -> Option<Self> {
+		if ev.pointer.kind != PointerType::Mouse
+			|| ev.pointer.activating
+			|| ev.button != PointerButton::Primary
+			|| ev.clicks != 1
+			|| ev.mods != Modifiers::default()
+			|| ev.is_prevented()
+		{
+			return None;
+		}
+		let url = inline_link(ui, ev.target)?;
+		let (scheme, rest) = url.split_once("://")?;
+		if !(scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https"))
+			|| rest.is_empty()
+			|| rest.starts_with(['/', '\\', '?', '#'])
+			|| rest.chars().any(|c| c.is_whitespace() || c.is_control())
+			|| ui.closest(ev.target, ".sf-editor").is_some()
+		{
+			return None;
+		}
+		let arm = Arm::new(Vec2::new(ev.x, ev.y), crate::drag::THRESHOLD, Axis::Both);
+		Some(Self { target: ev.target, arm, url })
+	}
+}
+
+/// The press target implicitly captures moves, even outside the transcript.
+/// Don't extend a selection during click jitter. Once lifted, `start_drag`
+/// ends selection tracking and suppresses the click, even on a canceled drag.
+pub(super) fn drag_link(st: &mut State, ui: &mut stencil_ui::Document, ev: &mut Event) {
+	let Some(mut press) = st.pointer.link.take() else {
+		return;
+	};
+	if ev.pointer.kind != PointerType::Mouse
+		|| ev.mods != Modifiers::default()
+		|| ev.is_prevented()
+		|| ev.target != press.target
+		|| ui.input().press_target() != Some(press.target)
+		|| ui.input().pressed() != Some(PointerButton::Primary)
+	{
+		return;
+	}
+	ev.prevent();
+	if !press.arm.advance(Vec2::new(ev.x, ev.y)) {
+		st.pointer.link = Some(press);
+		return;
+	}
+	ev.stop();
+	ui.clear_selection();
+	let url = press.url;
+	let data = DragData { text: Some(url.clone()), urls: vec![url], ..DragData::default() };
+	ui.start_drag(data, None, DragOps::COPY.with(DropOp::Link));
+	// The native WebView2 child would handle an OLE drop itself, even
+	// pasting the address into an input instead of navigating the pane.
+	if cfg!(windows) {
+		ui.drag_inside();
+	}
+}
+
 impl State {
 	/// Runs node `id`'s click action as a click `ev` on its element would,
 	/// for a deco standing in for it (the composer bar's merged effort
@@ -748,8 +823,7 @@ impl State {
 		if !self.host.plain_links || ev.mods.shift || click_selected(ui) {
 			return None;
 		}
-		let inline = ui.closest(ev.target, "a[href],.ilink,.sf-link")?;
-		stencil_termview::link_at(ui, inline).map(open)
+		inline_link(ui, ev.target).map(open)
 	}
 
 	/// Whether a click with `mods` opens a link where one is (a mini

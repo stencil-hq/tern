@@ -39,10 +39,12 @@ mod mac {
 	const HTML: &str = r#"<body onload="document.title='ready'" onhashchange="document.title=location.hash">
 		<input style="position:fixed;top:0;left:0;width:345px;height:80px" oninput="document.title=this.value">"#;
 
-	// Supply only the external drag source. The destination, its hit testing and
-	// the asynchronous decision to edit, navigate or refuse are all WebKit's.
+	// Supply the drag source. External drops go to WebKit; local links
+	// and move-only text go back to the document even over a page input.
 	struct Source {
 		board:     Retained<NSPasteboard>,
+		local:     Option<Retained<NSView>>,
+		moving:    bool,
 		window:    Retained<NSWindow>,
 		point:     NSPoint,
 		valid:     Cell<isize>,
@@ -59,9 +61,13 @@ mod mac {
 		// SAFETY: these selectors have the NSDraggingInfo signatures.
 		impl Drag {
 			#[unsafe(method(draggingSource))]
-			fn source(&self) -> *mut AnyObject { std::ptr::null_mut() }
+			fn source(&self) -> *mut AnyObject {
+				self.ivars().local.as_ref().map_or(std::ptr::null_mut(), |view| Retained::as_ptr(view).cast_mut().cast())
+			}
 			#[unsafe(method(draggingSourceOperationMask))]
-			fn mask(&self) -> NSDragOperation { NSDragOperation::Copy | NSDragOperation::Link }
+			fn mask(&self) -> NSDragOperation {
+				if self.ivars().moving { NSDragOperation::Move } else { NSDragOperation::Copy | NSDragOperation::Link }
+			}
 			#[unsafe(method_id(draggingPasteboard))]
 			fn board(&self) -> Retained<NSPasteboard> { self.ivars().board.clone() }
 			#[unsafe(method_id(draggingDestinationWindow))]
@@ -90,6 +96,10 @@ mod mac {
 	}
 
 	fn enter(view: &NSView, y: f64, link: bool) -> Retained<Drag> {
+		begin(view, y, link, None)
+	}
+
+	fn begin(view: &NSView, y: f64, link: bool, local: Option<Retained<NSView>>) -> Retained<Drag> {
 		let board = BOARD.with(Clone::clone);
 		board.clearContents();
 		let item = NSPasteboardItem::new();
@@ -105,6 +115,8 @@ mod mac {
 		);
 		let drag = view.mtm().alloc::<Drag>().set_ivars(Source {
 			board,
+			moving: local.is_some() && !link,
+			local,
 			window: view.window().unwrap(),
 			point: view.convertPoint_toView(NSPoint::new(140., y), None),
 			valid: Cell::new(1),
@@ -173,6 +185,7 @@ mod mac {
 	}
 
 	struct Fixture {
+		local:    Vec<DropOp>,
 		inserted: bool,
 		rejected: bool,
 	}
@@ -201,8 +214,20 @@ mod mac {
 
 		fn event(&mut self, host: &mut Host, event: Event) -> bool {
 			match event {
-				Event::DragEnter { .. } | Event::DragOver { .. } => {
-					host.set_drop_operation(Some(DropOp::Copy))
+				Event::DragEnter { allowed, .. } | Event::DragOver { allowed, .. } => host
+					.set_drop_operation(Some(if allowed.contains(DropOp::Move) {
+						DropOp::Move
+					} else {
+						DropOp::Copy
+					})),
+				Event::Drop { data, op, .. } if !self.inserted => {
+					self.local.push(op);
+					if op == DropOp::Move {
+						assert_eq!(data.text.as_deref(), Some("Message subject"));
+					} else {
+						assert_eq!(data.urls, [format!("{PAGE}#link")]);
+					}
+					return true;
 				},
 				Event::Drop { data, .. } => {
 					assert_eq!(data.text.as_deref(), Some("Message subject"), "link escaped WebKit");
@@ -212,6 +237,22 @@ mod mac {
 				Event::WebView { event: WebViewEvent::Title(title), .. } => match title.as_str() {
 					"ready" => DispatchQueue::main().exec_async(|| {
 						let page = web();
+						let root = page.window().unwrap().contentView().unwrap();
+						for link in [true, false] {
+							let drag = begin(&page, 45., link, Some(root.clone()));
+							// SAFETY: The same drag entered this destination.
+							let op: NSDragOperation =
+								unsafe { msg_send![&*page, draggingUpdated: &*drag] };
+							assert_eq!(
+								op,
+								if link {
+									NSDragOperation::Copy
+								} else {
+									NSDragOperation::Move
+								}
+							);
+							assert!(release(&page, &drag));
+						}
 						let link = enter(&page, 45., true);
 						// No draggingUpdated: and no turn of the run loop before
 						// release.
@@ -229,6 +270,7 @@ mod mac {
 					"#link" => {
 						assert!(self.inserted, "the input must receive the label before navigation");
 						assert!(self.rejected);
+						assert_eq!(self.local, [DropOp::Copy, DropOp::Move]);
 						// SAFETY: the private pasteboard is no longer in use.
 						let () = BOARD.with(|board| unsafe { msg_send![&**board, releaseGlobally] });
 						std::process::exit(0);
@@ -248,7 +290,7 @@ mod mac {
 			.unwrap();
 		stencil_platform::run(
 			WindowOptions { size: Size::new(400., 260.), ..Default::default() },
-			Fixture { inserted: false, rejected: false },
+			Fixture { local: Vec::new(), inserted: false, rejected: false },
 		)
 	}
 }

@@ -73,6 +73,13 @@ impl View {
 			fault: Fault::None,
 		}));
 		crate::hold::listen(ui, &st, main);
+		on_doc(ui, &st, main, EventKind::PointerDown, |st, ui, ev| {
+			st.pointer.link = LinkPress::new(ui, ev);
+		});
+		on_doc(ui, &st, main, EventKind::PointerMove, drag_link);
+		for kind in [EventKind::PointerUp, EventKind::PointerCancel] {
+			on_doc(ui, &st, main, kind, |st, _, _| st.pointer.link = None);
+		}
 		let rc = Rc::clone(&st);
 		ui.on_event(dock, EventKind::PointerDown, move |doc, ev| {
 			if let Ok(mut st) = rc.try_borrow_mut() {

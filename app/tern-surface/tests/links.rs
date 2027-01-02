@@ -1,8 +1,10 @@
-//! An `md` node's claimed links (`links`): kept as links, theirs to act
-//! on, and never opened or offered by the host.
+//! Dragging web links and activating an `md` node's claimed links (`links`).
 
 use serde_json::{Value, json};
-use stencil_ui::{Modifiers, NodeId};
+use stencil_math::Vec2;
+use stencil_ui::{
+	DragOps, DropOp, InputEvent, Modifiers, NodeId, Pointer, PointerButton, input::selection_text,
+};
 use tern_surface::Output;
 
 use crate::support::Pane;
@@ -58,6 +60,105 @@ fn click(p: &mut Pane, el: NodeId, mods: Modifiers) -> (Vec<(String, String)>, b
 		})
 		.collect();
 	(acts, opened)
+}
+
+#[test]
+fn dragging_an_assistant_link_carries_its_address_without_selecting_or_opening_it() {
+	let url = "https://example.test/trellis?version=3#compatibility";
+	let mut p = Pane::new();
+	p.plain = true;
+	p.main(&[json!({"id": "reply", "k": "col", "p": {"role": "omp.assistant"}, "c": [
+		{"id": "say", "k": "md", "p": {
+			"text": format!("See [TRELLIS.3 compatibility page]({url}) for details."),
+		}},
+	]})]);
+	let link = links(&p).1[0];
+	let at = p.app.ui.rect(link).raw().center();
+	p.view.take();
+	p.press(at, 1);
+	p.move_to(at + Vec2::new(1.0, 0.0));
+	p.release(at);
+	p.sync();
+	assert_eq!(p.view.take(), [Output::Open { target: url.into(), mods: Modifiers::default() }]);
+
+	p.press(at, 1);
+	p.move_to(at + Vec2::new(32.0, 0.0));
+	let drag = p
+		.app
+		.ui
+		.input()
+		.drag_out()
+		.expect("drag the link, not its label");
+	assert_eq!(drag.data.urls, [url]);
+	assert_eq!(drag.data.text.as_deref(), Some(url));
+	assert_eq!(drag.allowed, DragOps::COPY.with(DropOp::Link));
+	assert_eq!(selection_text(&p.app.ui), "");
+	p.app.ui.handle_input(InputEvent::DragEnd(None));
+	p.release(at);
+	p.sync();
+	assert!(p.view.take().is_empty(), "canceling over the link must not open it");
+}
+
+#[test]
+fn a_drag_from_outside_a_web_link_still_selects_across_it() {
+	let mut p = pane(json!({
+		"text": "[Contact us](mailto:team@example.test) or [visit the site](https://example.test) today.",
+	}));
+	let all = links(&p).1;
+	let start = p.app.ui.rect(all[0]).raw().center();
+	let end = p.app.ui.rect(all[1]).raw();
+	let to = Vec2::new(end.right() + 8.0, end.center().y);
+	p.press(start, 1);
+	p.move_to(to);
+	p.release(to);
+	assert!(selection_text(&p.app.ui).contains("or visit the site"));
+	assert!(p.app.ui.input().drag_out().is_none());
+}
+
+#[test]
+fn a_code_url_drags_without_the_open_modifier_but_shift_still_selects() {
+	let mut p = Pane::new();
+	let url = "http://localhost:4301/guide";
+	p.main(&[json!({"id": "m", "k": "md", "p": {"text": format!("Visit `{url}`.")}})]);
+	let link = p.app.ui.query_all(".sf-md .sf-link").expect("selector")[0];
+	let r = p.app.ui.rect(link).raw();
+	let from = Vec2::new(r.x + 2.0, r.center().y);
+	let to = Vec2::new(r.right() - 2.0, from.y);
+	p.app.ui.handle_input(InputEvent::PointerDown {
+		x:       from.x,
+		y:       from.y,
+		button:  PointerButton::Primary,
+		clicks:  1,
+		pointer: Pointer::MOUSE,
+		mods:    Modifiers { shift: true, ..Modifiers::default() },
+	});
+	p.move_to(to);
+	p.release(to);
+	assert!(selection_text(&p.app.ui).contains("localhost"));
+	assert!(p.app.ui.input().drag_out().is_none());
+
+	p.press(from, 1);
+	p.move_to(to);
+	assert_eq!(p.app.ui.input().drag_out().expect("a plain drag").data.urls, [url]);
+	assert_eq!(selection_text(&p.app.ui), "");
+}
+
+#[test]
+fn neither_a_canceled_press_nor_a_touch_pan_lifts_a_web_link() {
+	let mut p = pane(json!({"text": "[A wide link to the guide](https://example.test)"}));
+	let link = links(&p).1[0];
+	let at = p.app.ui.rect(link).raw().center();
+	let to = at + Vec2::new(24.0, 0.0);
+	p.press(at, 1);
+	p.app
+		.ui
+		.handle_input(InputEvent::PointerCancel { id: Pointer::MOUSE.id });
+	p.move_to(to);
+	assert!(p.app.ui.input().drag_out().is_none());
+	p.touch_down(at);
+	p.drag_to(to);
+	assert!(p.app.ui.input().drag_out().is_none());
+	p.lift(to);
 }
 
 #[test]

@@ -2043,7 +2043,7 @@ impl StencilView {
 
 	/// A drag entered the view. Over a native page, offer the app only
 	/// potential links from other apps, never files or a page's own drags.
-	fn drag_entered(
+	pub(super) fn drag_entered(
 		&self,
 		info: &ProtocolObject<dyn NSDraggingInfo>,
 		over_page: bool,
@@ -2088,7 +2088,7 @@ impl StencilView {
 	}
 
 	/// Whether the app takes this drop, ending the drag if not.
-	fn accepts_drop(&self) -> bool {
+	pub(super) fn accepts_drop(&self) -> bool {
 		let accepted = self.ivars().drop_target.accepted().is_some();
 		if !accepted {
 			self.drag_left();
@@ -2097,7 +2097,7 @@ impl StencilView {
 	}
 
 	/// The app can still reject the drop once it sees the pasteboard data.
-	fn perform_drop(&self, info: &ProtocolObject<dyn NSDraggingInfo>) -> bool {
+	pub(super) fn perform_drop(&self, info: &ProtocolObject<dyn NSDraggingInfo>) -> bool {
 		let target = &self.ivars().drop_target;
 		let Some(op) = target.accepted() else {
 			self.drag_left();

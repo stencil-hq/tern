@@ -143,9 +143,10 @@ impl Tabs {
 	/// Moves tab `key` into `other` at gap `at` (0 through its length),
 	/// shown there under a fresh key; a last tab leaves a blank one in its
 	/// store behind (tabs are never empty). Its page goes whole (history
-	/// flags, title, icon) when it stays in the same store along the same
-	/// route (`same_route`), so the host may move its live web view too;
-	/// else only its address goes, into `other`'s store. The new key and
+	/// flags, title, icon) when it keeps its profile along the same
+	/// route (`same_route`), so the host may move its live web view too.
+	/// A private view carries its own isolated store. Across profiles or
+	/// routes only its address goes, into `other`'s store. The new key and
 	/// whether the page went whole; `None` when `key` is not open.
 	pub fn transfer(
 		&mut self,
@@ -292,6 +293,16 @@ mod tests {
 		assert_eq!(urls(&dst), ["d", "b", "f"]);
 		assert!(dst.shown().back);
 		assert_eq!(src.transfer(b, &mut dst, 1, true), None);
+	}
+
+	#[test]
+	fn moving_between_private_tabs_keeps_the_live_page_and_its_own_store() {
+		let profile = stencil_webview::WebProfile::Private;
+		let mut src = Tabs::new(Page { profile: profile.clone(), back: true, ..page("a") });
+		let mut dst = Tabs::new(Page { profile, ..page("b") });
+		assert_eq!(src.transfer(0, &mut dst, 0, true), Some((1, true)));
+		assert_eq!(dst.shown().url, "a");
+		assert!(dst.shown().back);
 	}
 
 	#[test]

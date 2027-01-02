@@ -2486,6 +2486,12 @@ impl Session {
 	/// opened over a pane ([`file::Where::Over`]) gives its slot back to
 	/// that pane instead ([`Self::uncover`]).
 	pub fn close_pane(&mut self, id: u64) {
+		self.remove_pane(id, false);
+	}
+
+	/// Retiring a pane after moving its contents must not end the tab's
+	/// hidden terminal or put an empty tab in the reopen history.
+	fn remove_pane(&mut self, id: u64, moved: bool) {
 		if self.uncover(id) {
 			tracing::debug!(id, "pane closed, the pane it covered back");
 			self.end(&[id]);
@@ -2523,9 +2529,13 @@ impl Session {
 			return;
 		}
 		if tab.root == Node::Leaf(id) {
-			if self.hand_over_pips(at, id, pip::OVER_CLOSED) {
+			if self.hand_over_pips(at, id, pip::OVER_CLOSED)
+				|| (moved && self.promote_terminal_glimpse(at))
+			{
 				self.end(&[id]);
 				self.touch();
+			} else if moved {
+				self.drop_tab(at);
 			} else {
 				self.close_tab(at);
 			}

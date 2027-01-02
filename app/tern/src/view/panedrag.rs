@@ -9,8 +9,9 @@
 //! can merge into another tab (its own tab closes). A press on a handle,
 //! mouse, pen or finger, arms the drag; past [`THRESHOLD`] px of travel the
 //! pane leaves as a system drag (`Document::start_drag`, HTML5 semantics)
-//! carrying `tern-pane:<id>` text, which on iOS, Android and the web stays
-//! inside the window, following the press. A click on the grip (no drag) opens
+//! carrying `tern-pane:<id>` text. On iOS, Android, the web, and for
+//! browser grips on Windows, it follows the press inside the window.
+//! A click on the grip (no drag) opens
 //! the pane menu under it ([`menus::grip_menu`](super::menus::grip_menu)).
 //!
 //! **Targets.** While the drag is over another pane of the tab, a
@@ -21,6 +22,8 @@
 //! panes fly to their new slots (`stage`'s motion). Tabs in the tab bar
 //! and the vertical tab list accept
 //! it too ([`attach_tab`]): the pane moves into that tab, in any session.
+//! On another browser a browser grip moves its tabs instead, unless Shift
+//! was held when picking up the grip.
 //! A drag that rests on another tab for [`SPRING_MS`] opens that tab under
 //! it, so what is dragged can land on a place of its choosing there.
 //! A Workplane and what lies on it take a drag their own way
@@ -138,28 +141,38 @@ pub struct Hover {
 /// The drag state.
 #[derive(Debug, Default)]
 pub struct PaneDrag {
-	/// A pressed handle: what it picks up and where the press started.
-	press:    Option<(Dragged, Arm)>,
+	/// What the handle picks up, where the press started and whether
+	/// Shift was held. The system's eventual drop carries no modifiers.
+	press:       Option<(Dragged, Arm, bool)>,
+	/// Shift-grip rearranges the layout even between browsers.
+	layout_only: bool,
 	/// What is being dragged.
-	dragging: Option<Dragged>,
+	dragging:    Option<Dragged>,
 	/// Where it would land.
-	hover:    Option<Hover>,
+	hover:       Option<Hover>,
+	/// The browser pane and strip marker receiving a whole browser.
+	tab_gap:     Option<(u64, NodeId)>,
 	/// `.tn-drop`, the overlay.
-	overlay:  NodeId,
+	overlay:     NodeId,
 	/// The overlay's label.
-	label:    NodeId,
+	label:       NodeId,
 	/// The pane the overlay shows dropped files landing on.
-	files_on: Option<u64>,
+	files_on:    Option<u64>,
 	/// The Workplane, or the card on one, the overlay shows a landing on.
-	on_plane: Option<u64>,
+	on_plane:    Option<u64>,
 	/// The tab the drag rests on (its stable id), and since when (app ms).
-	resting:  Option<(u64, f64)>,
+	resting:     Option<(u64, f64)>,
 }
 
 impl PaneDrag {
 	/// What is being dragged.
 	pub const fn dragging(&self) -> Option<Dragged> {
 		self.dragging
+	}
+
+	/// Whether the user asked to rearrange the layout instead of joining tabs.
+	pub const fn layout_only(&self) -> bool {
+		self.layout_only
 	}
 
 	/// Where it would land.
@@ -209,9 +222,11 @@ pub fn mount(app: &mut Tern) {
 		let (x, y) = (ev.x, ev.y);
 		super::defer_tracked(doc, move |app| pointermove_at(app, x, y));
 	});
-	app.ui.on_event(body, EventKind::PointerUp, |doc, _| {
-		super::defer(doc, |app| app.pane_drag.press = None);
-	});
+	for kind in [EventKind::PointerUp, EventKind::PointerCancel] {
+		app.ui.on_capture_event(body, kind, |doc, _| {
+			super::defer(doc, |app| app.pane_drag.press = None);
+		});
+	}
 	app.ui
 		.on_event(body, EventKind::DragEnd, |doc, _| super::defer(doc, end));
 }
@@ -268,6 +283,12 @@ pub fn attach_pane(ui: &mut Document, root: NodeId, pane: u64) {
 			// without a landing there, a block alone in its tab) holds
 			// until its answer to this one ([`over_pane`]).
 			let op = match doc.state::<DropAnswer>(root) {
+				_ if doc
+					.state::<super::browser::BlockedGroup>(root)
+					.is_some_and(|blocked| dragged == Dragged::Pane(blocked.0)) =>
+				{
+					None
+				},
 				Some(&DropAnswer(op)) => op,
 				None => {
 					(dragged != Dragged::Pane(pane) && !doc.has_class(root, "pip")).then(|| dragged.op())
@@ -279,15 +300,20 @@ pub fn attach_pane(ui: &mut Document, root: NodeId, pane: u64) {
 		});
 	}
 	ui.on_event(root, EventKind::DragLeave, move |doc, _| {
-		let _ = doc.take_state::<DropAnswer>(root);
-		super::defer(doc, move |app| leave(app, pane));
+		// A carried drag can send its last over and leave together. Clear
+		// the cached answer after that over has written it.
+		super::defer(doc, move |app| {
+			if app.ui.contains(root) {
+				let _ = app.ui.take_state::<DropAnswer>(root);
+			}
+			leave(app, pane);
+		});
 	});
 	ui.on_capture_event(root, EventKind::Drop, move |doc, ev| {
 		if dropped(ev).is_none() {
 			return;
 		}
 		ev.stop();
-		let _ = doc.take_state::<DropAnswer>(root);
 		let mut ev = ev.clone();
 		super::defer(doc, move |app| drop_on_pane(app, pane, &mut ev));
 	});
@@ -351,18 +377,23 @@ pub fn attach_tab(ui: &mut Document, node: NodeId, tab: u64) {
 	ui.on_event(node, EventKind::DragEnter, over);
 	ui.on_event(node, EventKind::DragOver, over);
 	ui.on_event(node, EventKind::DragLeave, move |doc, _| {
-		doc.remove_class(node, "drop");
 		super::defer(doc, move |app| {
+			// The final over and leave can arrive with the same pointer up.
+			if app.ui.contains(node) {
+				app.ui.remove_class(node, "drop");
+			}
 			app.pane_drag.resting.take_if(|(at, _)| *at == tab);
 		});
 	});
 	ui.on_event(node, EventKind::Drop, move |doc, ev| {
-		doc.remove_class(node, "drop");
 		let Some(pane) = payload(ev) else {
 			return;
 		};
 		ev.stop();
 		super::defer(doc, move |app| {
+			if app.ui.contains(node) {
+				app.ui.remove_class(node, "drop");
+			}
 			clear(app);
 			// A refusal (another host) toasts.
 			if let Some(index) = app.session.tab_index(tab)
@@ -534,23 +565,33 @@ pub fn middle_close(app: &mut Tern, pane: u64, ev: &mut Event) -> bool {
 /// drag of `dragged`.
 pub fn arm(app: &mut Tern, dragged: Dragged, ev: &Event) {
 	if ev.button == PointerButton::Primary && !ev.mods.secondary {
-		app.pane_drag.press = Some((dragged, Arm::new(Vec2::new(ev.x, ev.y), THRESHOLD, Axis::Both)));
+		let arm = Arm::new(Vec2::new(ev.x, ev.y), THRESHOLD, Axis::Both);
+		app.pane_drag.press = Some((dragged, arm, ev.mods.shift));
 	}
 }
 
 /// Past the threshold, an armed press starts the system drag.
 fn pointermove_at(app: &mut Tern, x: f32, y: f32) {
 	let _span = tracing::trace_span!("pane_drag").entered();
-	let Some((dragged, arm)) = &mut app.pane_drag.press else {
+	let Some((dragged, arm, shift)) = &mut app.pane_drag.press else {
 		return;
 	};
 	if !arm.advance(Vec2::new(x, y)) {
 		return;
 	}
 	let dragged = *dragged;
+	app.pane_drag.layout_only = *shift;
 	app.pane_drag.press = None;
 	app.edited();
 	start(app, dragged);
+	// WebView2's child window owns native OLE drops. Keep a browser grip
+	// on the captured pointer, so the document sees it even over a page.
+	if cfg!(windows)
+		&& let Dragged::Pane(id) = dragged
+		&& app.session.pane(id).is_some_and(|p| p.tabs().is_some())
+	{
+		app.ui.drag_inside();
+	}
 }
 
 /// Starts the system drag of `dragged`, from a handle's press past the
@@ -583,6 +624,9 @@ pub fn begin(app: &mut Tern, dragged: Dragged) {
 	let Dragged::Pane(pane) = dragged else {
 		return;
 	};
+	if app.session.pane(pane).and_then(|p| p.page()).is_some() {
+		super::browser::refresh_transfers(app);
+	}
 	let html = app.ui.root();
 	app.ui.add_class(html, "tn-dragging");
 	super::park::dragging(app, pane, true);
@@ -662,9 +706,34 @@ fn over_pane(app: &mut Tern, pane: u64, root: NodeId, ev: &Event) {
 	}
 }
 
+/// The insertion gap is the same one an individual browser tab lights.
+fn mark_gap(app: &mut Tern, next: Option<(u64, NodeId)>) {
+	if app.pane_drag.tab_gap == next {
+		return;
+	}
+	stencil_kit::browser::mark_drop(
+		&mut app.ui,
+		app.pane_drag.tab_gap.map(|(_, node)| node),
+		next.map(|(_, node)| node),
+	);
+	app.pane_drag.tab_gap = next;
+}
+
 /// [`over_pane`]'s showing; the operation it answers, if any.
 fn over_pane_op(app: &mut Tern, pane: u64, root: NodeId, ev: &Event) -> Option<Option<DropOp>> {
 	let dragged = app.pane_drag.dragging.filter(|_| ev.kinds.text)?;
+	let gap = dragged
+		.pane()
+		.and_then(|from| super::browser::pane_gap(app, from, pane, ev));
+	let marker = match gap {
+		Some(super::browser::StripDrop::Gap(_, node)) => Some((pane, node)),
+		_ => None,
+	};
+	mark_gap(app, marker);
+	if gap.is_some() {
+		set_hover(app, None);
+		return Some(marker.map(|_| DropOp::Move));
+	}
 	if let Some(plane) = app.session.workplane_of(pane) {
 		let landing = workplane::drop::landing(app, plane, pane, dragged, Vec2::new(ev.x, ev.y));
 		set_hover(app, None);
@@ -690,6 +759,9 @@ fn over_pane_op(app: &mut Tern, pane: u64, root: NodeId, ev: &Event) -> Option<O
 /// The drag left pane `pane`: its overlay goes (the next pane's enter
 /// comes first and its over re-shows one).
 fn leave(app: &mut Tern, pane: u64) {
+	if app.pane_drag.tab_gap.is_some_and(|(id, _)| id == pane) {
+		mark_gap(app, None);
+	}
 	if app.pane_drag.hover.is_some_and(|h| h.pane == pane) {
 		set_hover(app, None);
 	}
@@ -705,6 +777,16 @@ fn drop_on_pane(app: &mut Tern, pane: u64, ev: &mut Event) {
 		return;
 	};
 	ev.stop();
+	if let Dragged::Pane(from) = dropped
+		&& app.pane_drag.dragging == Some(dropped)
+		&& let Some(drop) = super::browser::pane_gap(app, from, pane, ev)
+	{
+		clear(app);
+		if let super::browser::StripDrop::Gap(at, _) = drop {
+			super::browser::move_tabs(app, from, None, pane, at);
+		}
+		return;
+	}
 	if let Some(plane) = app.session.workplane_of(pane) {
 		let landing = workplane::drop::landing(app, plane, pane, dropped, Vec2::new(ev.x, ev.y));
 		clear(app);
@@ -908,6 +990,7 @@ fn zone(r: Rect, place: Place, stage: Size, size: Size) -> Rect {
 /// Clears the drag: overlay, lifted pane or card, a dragged glimpse's lean,
 /// highlighted tabs.
 pub fn clear(app: &mut Tern) {
+	mark_gap(app, None);
 	let body = app.ui.body();
 	app.ui.set_state(body, ActiveDrag(None));
 	app.ui.hide_top_layer(app.pane_drag.overlay);
@@ -922,8 +1005,12 @@ pub fn clear(app: &mut Tern) {
 			app.ui.remove_class(view, "lifted");
 		}
 		super::park::dragging(app, pane, false);
+		if app.session.pane(pane).and_then(|p| p.page()).is_some() {
+			super::browser::refresh_transfers(app);
+		}
 	}
 	app.pane_drag.press = None;
+	app.pane_drag.layout_only = false;
 	let html = app.ui.root();
 	app.ui.remove_class(html, "tn-dragging");
 }

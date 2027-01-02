@@ -242,7 +242,7 @@ pub fn limit(app: &mut Tern, tab: u64, limits: Limits) {
 }
 
 /// Says that locked session `space` refuses to close.
-fn refuse_locked(app: &mut Tern, space: u64) {
+pub(super) fn refuse_locked(app: &mut Tern, space: u64) {
 	let name = app
 		.session
 		.space_of(space)
@@ -330,7 +330,7 @@ const fn asks(policy: ConfirmClose, running: usize) -> bool {
 /// The locked session `target` belongs to, if it does: for the window, a
 /// locked session of its own when closing it ends its sessions
 /// ([`super::windows::close_ends_sessions`]).
-fn locked(app: &Tern, target: Target) -> Option<u64> {
+pub(super) fn locked(app: &Tern, target: Target) -> Option<u64> {
 	let s = &app.session;
 	let space = match target {
 		Target::Pane(id) | Target::PaneThenWindow(id) => {

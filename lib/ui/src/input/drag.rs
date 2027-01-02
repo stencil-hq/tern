@@ -27,7 +27,6 @@
 
 use std::sync::Arc;
 
-use smallvec::{SmallVec, smallvec};
 use stencil_color::Rgba8;
 
 use super::{
@@ -69,7 +68,7 @@ pub struct DragOut {
 	started:     bool,
 	/// The pointer whose moves carry the drag inside the window, until it
 	/// lifts or is canceled ([`Document::drag_inside`]).
-	follows:     Option<u32>,
+	follows:     Option<(u32, super::PointerButton)>,
 }
 
 /// The system drag over the document, from `DragEnter` to `DragLeave` or
@@ -164,7 +163,10 @@ impl Document {
 	/// pointer. A drag asked for with no press to follow ends at once.
 	/// Returns whether a handler ran.
 	pub fn drag_inside(&mut self) -> bool {
-		let pointer = self.input.press.map(|press| press.pointer.id);
+		let pointer = self
+			.input
+			.press
+			.map(|press| (press.pointer.id, press.button));
 		let Some(out) = self.input.drag_out.as_mut().filter(|out| !out.started) else {
 			return false;
 		};
@@ -182,39 +184,71 @@ impl Document {
 /// drag with the target's operation; its cancel abandons the drag around
 /// its own delivery, and Esc abandons it swallowed, as a system drag
 /// swallows it.
-pub(super) fn carry(doc: &mut Document, event: &InputEvent) -> Option<SmallVec<[InputEvent; 3]>> {
-	let answer = doc.input.drop_operation();
-	let entered = doc.input.dropping.is_some();
+pub(super) fn carry(
+	doc: &mut Document,
+	event: &InputEvent,
+	hit_test: super::HitTest<'_>,
+) -> Option<bool> {
 	let out = doc.input.drag_out.as_mut()?;
-	let id = out.follows?;
-	let events = match *event {
-		InputEvent::PointerMove { x, y, pointer, mods } if pointer.id == id => {
+	let (id, held) = out.follows?;
+	let mut ran = false;
+	let answer = match *event {
+		// All buttons of a mouse share its pointer ID. A chord must
+		// neither replace the original press nor release its drag.
+		InputEvent::PointerDown { pointer, button, .. }
+		| InputEvent::PointerUp { pointer, button, .. }
+			if pointer.id == id && button != held =>
+		{
+			return Some(true);
+		},
+		InputEvent::PointerMove { x, y, pointer, mods }
+		| InputEvent::PointerUp { x, y, pointer, mods, .. }
+			if pointer.id == id =>
+		{
+			// The release can be the first event after lift or cross into
+			// another target without an intervening move. Ask it before
+			// deciding whether (and with which operation) to drop.
 			let allowed = out.allowed;
-			return Some(smallvec![if entered {
+			let over = if doc.input.dropping.is_some() {
 				InputEvent::DragOver { x, y, allowed, mods }
 			} else {
 				InputEvent::DragEnter { x, y, kinds: out.data.kinds(), allowed, mods }
-			}]);
-		},
-		InputEvent::PointerUp { x, y, pointer, .. } if pointer.id == id => {
+			};
+			ran |= super::handle(doc, over, hit_test);
+			if matches!(event, InputEvent::PointerMove { .. }) {
+				return Some(ran);
+			}
+			let answer = doc.input.drop_operation();
+			let out = doc
+				.input
+				.drag_out
+				.as_mut()
+				.filter(|out| out.follows == Some((id, held)))?;
+			out.follows = None;
 			let ends = answer.map_or(InputEvent::DragLeave, |op| InputEvent::Drop {
 				x,
 				y,
 				data: out.data.clone(),
 				op,
 			});
-			smallvec![ends, event.clone(), InputEvent::DragEnd(answer)]
+			let accepted = super::handle(doc, ends, hit_test);
+			ran |= accepted;
+			answer.filter(|_| accepted)
 		},
 		InputEvent::PointerCancel { id: canceled } if canceled == id => {
-			smallvec![InputEvent::DragLeave, event.clone(), InputEvent::DragEnd(None)]
+			out.follows = None;
+			ran |= super::handle(doc, InputEvent::DragLeave, hit_test);
+			None
 		},
 		InputEvent::KeyDown { key: Key::Escape, .. } => {
-			smallvec![InputEvent::DragLeave, InputEvent::DragEnd(None)]
+			out.follows = None;
+			ran |= super::handle(doc, InputEvent::DragLeave, hit_test);
+			return Some(ran | super::handle(doc, InputEvent::DragEnd(None), hit_test));
 		},
 		_ => return None,
 	};
-	out.follows = None;
-	Some(events)
+	ran |= super::handle(doc, event.clone(), hit_test);
+	Some(ran | super::handle(doc, InputEvent::DragEnd(answer), hit_test))
 }
 
 /// A drag event of `kind` at `target` carrying `d`'s details.

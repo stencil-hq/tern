@@ -1321,7 +1321,13 @@ impl Shared {
 				self.pointer_button(button, msg == WM_XBUTTONDOWN, lparam);
 				return Some(1);
 			},
-			WM_CAPTURECHANGED if lparam as HWND != self.hwnd() => self.buttons.set(0),
+			WM_CAPTURECHANGED if lparam as HWND != self.hwnd() => {
+				// Normal releases and the handoff to OLE clear the mask
+				// before ReleaseCapture. Otherwise the press lost its up.
+				if self.buttons.replace(0) != 0 {
+					self.dispatch(Event::PointerCancel { id: Pointer::MOUSE.id });
+				}
+			},
 			WM_POINTERDOWN | WM_POINTERUPDATE | WM_POINTERUP => {
 				return self.contact_message(msg, input::pointer_id(wparam));
 			},

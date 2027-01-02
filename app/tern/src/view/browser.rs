@@ -309,24 +309,196 @@ pub(super) fn edit_tabs(app: &mut Tern, id: u64, edit: TabEdit) {
 /// Applies a drop to both blocks together. Reparenting the page in this
 /// window keeps its history; other windows follow the new tab's address.
 fn transfer(app: &mut Tern, from: u64, key: u64, root: NodeId, at: usize) {
-	let Some(src) = web(app, from) else {
-		return;
-	};
-	let Some((to, dst)) = app
+	let Some(to) = app
 		.stage
 		.registered_entries::<Browser>()
-		.find_map(|(id, &view)| (view.root() == root).then_some((id, view)))
+		.find_map(|(id, &view)| (view.root() == root).then_some(id))
 	else {
 		return;
 	};
-	let Some((new, live)) = app.session.transfer_tab(from, key, to, at) else {
+	move_tabs(app, from, Some(key), to, at);
+}
+
+/// A newly opened pane can be swapped into a protected tab. Check the
+/// tab too if no split, PiP, covered block or shell takes over.
+fn retirement_target(app: &Tern, from: u64) -> Option<super::guard::Target> {
+	use super::guard::Target;
+	let tab = &app.session.tabs[app.session.tab_of(from)?];
+	Some(
+		if tab.root == crate::layout::Node::Leaf(from)
+			&& tab.pips.is_empty()
+			&& tab.terminal_glimpse.is_none()
+			&& !app
+				.session
+				.covered(from)
+				.is_some_and(|pane| app.session.parked(pane))
+		{
+			Target::Tab(tab.id)
+		} else {
+			Target::Pane(from)
+		},
+	)
+}
+
+/// A grip can follow the spring-loaded Tern tab over to a new browser.
+/// Only the receiver has to be on stage at that point.
+fn accepts_group(app: &Tern, from: u64, to: u64) -> bool {
+	from != to
+		&& !app.session.is_glimpse(from)
+		&& !app.automation.drives(from)
+		&& !app.automation.drives(to)
+		&& app.stage.registered::<Browser>(from).is_some()
+		&& !app.session.parked(from)
+		&& app.session.can_combine_browsers(from, to)
+		&& retirement_target(app, from)
+			.is_some_and(|target| super::guard::locked(app, target).is_none())
+}
+
+/// Refuse an incompatible browser drop rather than accidentally swapping
+/// or splitting the panes.
+#[derive(Clone, Copy)]
+pub(super) enum StripDrop {
+	Blocked,
+	Gap(usize, NodeId),
+}
+
+/// `None` leaves the gesture to the layout (cards, Glimpses and Workplane).
+fn group_drop(app: &Tern, from: u64, to: u64) -> Option<bool> {
+	if app.pane_drag.layout_only() || app.session.parked(from) || app.session.is_glimpse(from) {
+		return None;
+	}
+	app.session.pane(from)?.tabs()?;
+	split_peers(app, to)?;
+	Some(accepts_group(app, from, to))
+}
+
+/// Record compatibility before the first drag event, which must answer
+/// the OS synchronously. Recheck it at drop time.
+pub(super) struct BlockedGroup(pub(super) u64);
+
+fn blocked_group(app: &Tern, to: u64) -> Option<BlockedGroup> {
+	let from = app.pane_drag.dragging()?.pane()?;
+	(!group_drop(app, from, to)?).then_some(BlockedGroup(from))
+}
+
+fn track_group_drop(ui: &mut Document, root: NodeId, blocked: Option<BlockedGroup>) {
+	if let Some(blocked) = blocked {
+		ui.set_state(root, blocked);
+	} else {
+		let _ = ui.take_state::<BlockedGroup>(root);
+	}
+}
+
+pub(super) fn pane_gap(app: &Tern, from: u64, to: u64, ev: &Event) -> Option<StripDrop> {
+	let dst = web(app, to)?.view(&app.ui)?;
+	Some(if group_drop(app, from, to)? {
+		let (at, marker) = dst.tab_gap(&app.ui, ev.target, ev.x);
+		StripDrop::Gap(at, marker)
+	} else {
+		StripDrop::Blocked
+	})
+}
+
+/// A protected pane can still give up a tab if another one will remain.
+fn can_give_tab(app: &Tern, id: u64) -> bool {
+	app.session
+		.pane(id)
+		.and_then(Pane::tabs)
+		.is_some_and(|tabs| tabs.len() > 1)
+		|| retirement_target(app, id)
+			.is_some_and(|target| super::guard::locked(app, target).is_none())
+}
+
+/// Only the split tree shows the receiving strip, not a floating browser
+/// or a Workplane tile.
+fn split_peers(app: &Tern, id: u64) -> Option<&[(u64, crate::layout::Rect)]> {
+	let (_, panes) = app.stage.laid()?;
+	panes.iter().any(|&(p, _)| p == id).then_some(panes)
+}
+
+fn transfers(app: &Tern, id: u64) -> stencil_kit::browser::TabTransfers {
+	use stencil_kit::browser::TabTransfers::{Both, Off, Receive};
+
+	let Some(panes) = split_peers(app, id) else {
+		return Off;
+	};
+	if app.automation.drives(id) {
+		return Off;
+	}
+	for &(peer, _) in panes {
+		if peer == id
+			|| app.stage.registered::<Browser>(peer).is_none()
+			|| app.automation.drives(peer)
+		{
+			continue;
+		}
+		if can_give_tab(app, id) {
+			return Both;
+		}
+		if can_give_tab(app, peer) {
+			return Receive;
+		}
+	}
+	if app
+		.pane_drag
+		.dragging()
+		.and_then(|d| d.pane())
+		.is_some_and(|from| !app.pane_drag.layout_only() && accepts_group(app, from, id))
+	{
+		Receive
+	} else {
+		Off
+	}
+}
+
+/// Cancelling a drag or adopting an existing browser for automation
+/// changes the drop targets without necessarily rendering a new layout.
+pub(super) fn refresh_transfers(app: &mut Tern) {
+	for (id, &web) in app.stage.registered_entries::<Browser>() {
+		let on = transfers(app, id);
+		if let Some(root) = app.stage.pane_root(id) {
+			let blocked = blocked_group(app, id);
+			track_group_drop(&mut app.ui, root, blocked);
+		}
+		web.with(&mut app.ui, |ui, view| view.allow_transfers(ui, on));
+	}
+}
+
+/// Reuse the native pages, including the one that was in front when the
+/// whole pane (`None`) was picked up. Removing the empty split is a move,
+/// not a request to close a page, but session locks still protect it.
+pub(super) fn move_tabs(app: &mut Tern, from: u64, key: Option<u64>, to: u64, at: usize) {
+	let (Some(src), Some(dst)) = (web(app, from), web(app, to)) else {
 		return;
 	};
-	if live {
-		dst.adopt(&mut app.ui, src, key, new);
+	if app.automation.drives(from) || app.automation.drives(to) {
+		return;
 	}
-	app.session.focus(to);
-	app.render();
+	let last = key.is_none()
+		|| app
+			.session
+			.pane(from)
+			.and_then(Pane::tabs)
+			.is_some_and(|t| t.len() == 1);
+	if last {
+		let Some(target) = retirement_target(app, from) else {
+			return;
+		};
+		if let Some(space) = super::guard::locked(app, target) {
+			super::guard::refuse_locked(app, space);
+			return;
+		}
+	}
+	if app
+		.session
+		.transfer_tabs(from, key, to, at, |old, new| {
+			dst.adopt(&mut app.ui, src, old, new);
+		})
+		.is_some()
+	{
+		app.session.focus(to);
+		app.render();
+	}
 }
 
 /// The Web Inspector's page opens in a browser block beside block `id`; a
@@ -519,7 +691,10 @@ pub(in crate::view) static FACTORY: super::block::Factory = super::block::Factor
 	detach:  Some(|app, id| {
 		let Tern { ui, stage, .. } = app;
 		if let Some(&web) = stage.registered::<Browser>(id) {
-			web.with(ui, |ui, view| view.keep_still(ui));
+			web.with(ui, |ui, view| {
+				view.clear_tab_drag(ui);
+				view.keep_still(ui);
+			});
 		}
 	}),
 	focus:   None,
@@ -532,6 +707,13 @@ pub(in crate::view) static FACTORY: super::block::Factory = super::block::Factor
 /// out of sight too: a page pointed elsewhere in a tab not shown, or a PiP
 /// not placed, still loads.
 fn sync_page(app: &mut Tern, id: u64) {
+	if app.pane_drag.dragging().is_some()
+		&& let Some(root) = app.stage.pane_root(id)
+	{
+		let blocked = blocked_group(app, id);
+		track_group_drop(&mut app.ui, root, blocked);
+	}
+	let transfers = transfers(app, id);
 	let Tern { ui, stage, session, .. } = app;
 	let (Some(&web), Some(tabs)) =
 		(stage.registered::<Browser>(id), session.pane(id).and_then(Pane::tabs))
@@ -547,6 +729,7 @@ fn sync_page(app: &mut Tern, id: u64) {
 	let served = super::file::served::addresses(session, id);
 	sync_source(ui, web, id, session.page_file(id).is_some());
 	web.with(ui, |ui, view| {
+		view.allow_transfers(ui, transfers);
 		view.show(ui, tabs);
 		// The phone's address capsule names the shown page's site.
 		if let Some(fld) = ui.parent(view.field()) {
@@ -1119,7 +1302,7 @@ fn label(ui: &mut Document, fld: NodeId, page: &Page) -> NodeId {
 
 /// The first element under `root` matching `selector`: a part of the
 /// phone's toolbar.
-#[cfg(native)]
+#[cfg(any(native, test))]
 fn part(ui: &Document, root: NodeId, selector: &str) -> Option<NodeId> {
 	ui.query_all_in(root, selector)
 		.ok()
@@ -1376,15 +1559,6 @@ pub fn sync(app: &mut Tern) {
 			ui.set_web_hidden(page, away);
 		}
 	}
-	// Two browser blocks side by side trade tabs by dragging (not one
-	// scripts drive: its tabs are the script's).
-	let peers = stage.laid().is_some_and(|(_, panes)| {
-		panes
-			.iter()
-			.filter(|(id, _)| stage.registered::<Browser>(*id).is_some())
-			.nth(1)
-			.is_some()
-	});
 	for (id, &web) in stage.registered_entries::<Browser>() {
 		let want = !overlay && !away && focus == Some(id) && ui.focused() != Some(web.field());
 		let tabs = session.pane(id).and_then(Pane::tabs);
@@ -1393,11 +1567,13 @@ pub fn sync(app: &mut Tern) {
 			&& !(session.is_pip(id) && !pip.expanded_is(id))
 			&& session.workplane_of(id).is_none();
 		web.with(ui, |ui, view| {
-			view.allow_transfers(peers && !driven);
 			view.set_pinch_to_page(ui, pass_pinch);
 			let shown = view.page();
 			for (tab, page) in view.pages() {
 				ui.web_focus(page, want && page == shown);
+				if ui.web_slot(page).is_some() {
+					ui.set_web_escapes(page, view.dragging_tab() && page == shown);
+				}
 				ui.set_web_popups(page, !driven);
 				let own = tabs
 					.and_then(|tabs| tabs.get(tab))
@@ -1484,6 +1660,769 @@ mod tests {
 
 	use super::*;
 	use crate::{session::Session, settings::Settings};
+
+	fn split_browsers() -> (Tern, u64, u64) {
+		let settings = Settings { shell: String::from("/bin/sh"), ..Default::default() };
+		let mut app = Tern::new(Session::new(settings, std::env::temp_dir(), true));
+		app.ui.set_viewport(1280.0, 800.0, 1.0);
+		let left = app.session.new_browser("https://a.example/", Where::Tab);
+		let right = app.session.new_browser("https://b.example/", Where::Beside);
+		app.render();
+		app.ui.update(1000.0);
+		(app, left, right)
+	}
+
+	#[test]
+	fn combining_long_strips_reveals_the_incoming_active_tab() {
+		let (mut app, from, to) = split_browsers();
+		for id in [from, to] {
+			for _ in 1..8 {
+				app.session.edit_tabs(id, TabEdit::New);
+			}
+		}
+		app.render();
+		app.ui.update(1500.0);
+		move_tabs(&mut app, from, None, to, 8);
+		app.ui.update(2500.0);
+		app.ui.begin_layout_batch();
+		app.ui.finish_layout(|_| {});
+		let root = web(&app, to).unwrap().root();
+		let current = part(&app.ui, root, ".kit-web-tab.on").unwrap();
+		let strip = part(&app.ui, root, ".kit-web-tabs").unwrap();
+		let shown = app.ui.rect_now(current).raw();
+		let bounds = app.ui.rect_now(strip).raw();
+		assert_eq!(app.session.pane(to).unwrap().tabs().unwrap().shown_index(), 15);
+		assert!(shown.x >= bounds.x && shown.right() <= bounds.right(), "{shown:?} in {bounds:?}");
+	}
+
+	#[test]
+	fn swiping_across_a_restored_strip_scrolls_without_selecting_a_tab() {
+		use stencil_ui::{InputEvent, Modifiers, Pointer, PointerButton, PointerType};
+
+		let mut app = Tern::new(Session::new(Settings::default(), std::env::temp_dir(), true));
+		app.ui.set_viewport(680.0, 700.0, 1.0);
+		let id = app
+			.session
+			.new_browser("https://first.example/", Where::Tab);
+		for _ in 1..16 {
+			app.session.edit_tabs(id, TabEdit::New);
+		}
+		app.render();
+		app.ui.update(1000.0);
+		app.ui.begin_layout_batch();
+		app.ui.finish_layout(|_| {});
+		let root = web(&app, id).unwrap().root();
+		let strip = part(&app.ui, root, ".kit-web-tabs").unwrap();
+		let start = app.ui.node(strip).scroll.x;
+		assert!(start > 0.0);
+		let pointer = Pointer { kind: PointerType::Touch, id: 1, ..Pointer::MOUSE };
+		let button = PointerButton::Primary;
+		let mods = Modifiers::default();
+		let (x, y) = app.ui.rect(strip).raw().center().into();
+		app.ui
+			.handle_input(InputEvent::PointerDown { x, y, button, clicks: 1, pointer, mods });
+		app.ui
+			.handle_input(InputEvent::PointerMove { x: x + 110.0, y, pointer, mods });
+		app.ui
+			.handle_input(InputEvent::PointerUp { x: x + 110.0, y, button, pointer, mods });
+		app.drain_deferred();
+		assert!(app.ui.node(strip).scroll.x < start);
+		assert_eq!(app.session.pane(id).unwrap().tabs().unwrap().shown_index(), 15);
+
+		app.ui.set_scroll(strip, 0.0, 0.0);
+		let first = part(&app.ui, root, ".kit-web-tab").unwrap();
+		let (x, y) = app.ui.rect(first).raw().center().into();
+		app.ui
+			.handle_input(InputEvent::PointerDown { x, y, button, clicks: 1, pointer, mods });
+		app.ui
+			.handle_input(InputEvent::PointerUp { x: x + 24.0, y, button, pointer, mods });
+		app.drain_deferred();
+		assert_eq!(app.session.pane(id).unwrap().tabs().unwrap().shown_index(), 15);
+		app.ui
+			.handle_input(InputEvent::PointerDown { x, y, button, clicks: 1, pointer, mods });
+		app.ui
+			.handle_input(InputEvent::PointerMove { x, y: y + 5.0, pointer, mods });
+		app.ui
+			.handle_input(InputEvent::PointerUp { x, y: y + 5.0, button, pointer, mods });
+		app.drain_deferred();
+		assert_eq!(app.session.pane(id).unwrap().tabs().unwrap().shown_index(), 0);
+
+		app.ui.handle_input(InputEvent::Wheel {
+			x,
+			y,
+			dx: 0.0,
+			dy: 80.0,
+			precise: false,
+			phase: stencil_ui::ScrollPhase::None,
+			momentum: stencil_ui::ScrollPhase::None,
+			mods,
+		});
+		app.ui.update(2000.0);
+		assert!(app.ui.node(strip).scroll.x > 0.0);
+	}
+
+	#[test]
+	fn a_grip_moving_from_the_page_to_a_visible_gap_does_not_scroll_the_strip_back() {
+		use stencil_ui::{DragOps, InputEvent, Modifiers};
+
+		use super::super::panedrag::{self, Dragged};
+
+		let (mut app, from, to) = split_browsers();
+		for _ in 1..16 {
+			app.session.edit_tabs(to, TabEdit::New);
+		}
+		app.render();
+		app.ui.update(2000.0);
+		app.ui.begin_layout_batch();
+		app.ui.finish_layout(|_| {});
+		let dst = web(&app, to).unwrap();
+		let strip = part(&app.ui, dst.root(), ".kit-web-tabs").unwrap();
+		let plus = part(&app.ui, dst.root(), ".kit-web-new").unwrap();
+		let first = part(&app.ui, dst.root(), ".kit-web-tab").unwrap();
+		app.ui.set_scroll(strip, 0.0, 0.0);
+		panedrag::begin(&mut app, Dragged::Pane(from));
+		let data =
+			DragData { text: Some(format!("{}{from}", panedrag::PAYLOAD)), ..Default::default() };
+		let (x, y) = app
+			.ui
+			.rect(dst.page(&app.ui).unwrap())
+			.raw()
+			.center()
+			.into();
+		let allowed = DragOps::MOVE;
+		let mods = Modifiers::default();
+		app.ui
+			.handle_input(InputEvent::DragEnter { x, y, kinds: data.kinds(), allowed, mods });
+		app.drain_deferred();
+		assert!(app.ui.rect(plus).raw().right() > app.ui.rect(strip).raw().right());
+		assert!(app.ui.has_class(strip, "drop-before"));
+		assert_eq!(app.ui.node(strip).scroll.x, 0.0);
+		let r = app.ui.rect(first).raw();
+		let (x, y) = (r.x + r.w / 4.0, r.center().y);
+		app.ui
+			.handle_input(InputEvent::DragOver { x, y, allowed, mods });
+		app.drain_deferred();
+		assert!(!app.ui.has_class(strip, "drop-before"));
+		assert!(app.ui.has_class(first, "drop-before"));
+		assert_eq!(app.ui.node(strip).scroll.x, 0.0);
+		app.ui.handle_input(InputEvent::DragLeave);
+		app.drain_deferred();
+		assert!(!app.ui.has_class(first, "drop-before"));
+	}
+
+	#[test]
+	fn the_insertion_gap_slides_the_tabs_and_new_button_together() {
+		let (mut app, _, to) = split_browsers();
+		let root = web(&app, to).unwrap().root();
+		let [head, end] = [".kit-web-tab", ".kit-web-new"].map(|s| part(&app.ui, root, s).unwrap());
+		let positions = |app: &Tern| [head, end].map(|node| app.ui.rect_now(node).raw().x);
+		let [tab, plus] = positions(&app);
+		stencil_kit::browser::mark_drop(&mut app.ui, None, Some(head));
+		app.ui.update(1000.0);
+		app.ui.update(1050.0);
+		let [moving, trailing] = positions(&app);
+		app.ui.update(1400.0);
+		let [moved, shifted] = positions(&app);
+		assert!(tab < moving && moving < moved);
+		assert!(plus < trailing && trailing < shifted);
+		assert!(((moved - tab) - (shifted - plus)).abs() < 0.01);
+
+		stencil_kit::browser::mark_drop(&mut app.ui, Some(head), Some(end));
+		app.ui.update(1400.0);
+		app.ui.update(1800.0);
+		assert_eq!(positions(&app), [tab, shifted]);
+	}
+
+	#[test]
+	fn dragging_the_only_tab_keeps_its_live_page_and_removes_the_empty_split() {
+		use stencil_ui::{InputEvent, Modifiers, Pointer, PointerButton};
+
+		let (mut app, from, to) = split_browsers();
+		let src = web(&app, from).unwrap();
+		let dst = web(&app, to).unwrap();
+		let page = src.page(&app.ui).unwrap();
+		let head = part(&app.ui, src.root(), ".kit-web-tab").unwrap();
+		let end = part(&app.ui, dst.root(), ".kit-web-new").unwrap();
+		let r = app.ui.rect(head).raw();
+		assert!(r.w > 0.0 && r.h > 0.0);
+		let (x, y) = r.center().into();
+		let (pointer, mods, button) = (Pointer::MOUSE, Modifiers::default(), PointerButton::Primary);
+		app.ui.focus(src.field());
+		assert_eq!(app.ui.focused(), Some(src.field()));
+		app.ui
+			.handle_input(InputEvent::PointerDown { x, y, button, clicks: 1, pointer, mods });
+		app.drain_deferred();
+		assert_ne!(app.ui.focused(), Some(src.field()));
+		let (x, y) = app.ui.rect(end).raw().center().into();
+		app.ui
+			.handle_input(InputEvent::PointerMove { x, y, pointer, mods });
+		assert!(app.ui.has_class(end, "drop-before"));
+		assert!(stencil_ui::input::selection_text(&app.ui).is_empty());
+		app.ui
+			.handle_input(InputEvent::PointerUp { x, y, button, pointer, mods });
+		app.drain_deferred();
+		assert!(app.session.pane(from).is_none());
+		assert_eq!(app.session.focus_id(), Some(to));
+		assert_eq!(dst.page(&app.ui), Some(page));
+		let tabs = app.session.pane(to).unwrap().tabs().unwrap();
+		assert_eq!(tabs.shown_index(), 1);
+		assert_eq!(tabs.shown().url, "https://a.example/");
+		assert!(!app.ui.has_class(end, "drop-before"));
+	}
+
+	#[test]
+	fn a_lower_tab_or_grip_can_drop_on_the_page_of_a_tabbed_browser_above() {
+		use stencil_ui::{InputEvent, Modifiers, Pointer, PointerButton};
+
+		#[derive(Clone, Copy)]
+		enum Action {
+			Tab,
+			Grip,
+			Swap,
+			Cancel,
+			Close,
+		}
+		use Action::*;
+		for action in [Tab, Grip, Swap, Cancel, Close] {
+			let grip = matches!(action, Grip | Swap);
+			let shift = matches!(action, Swap);
+			let mut app = Tern::new(Session::new(Settings::default(), std::env::temp_dir(), true));
+			app.ui.set_viewport(960.0, 1100.0, 1.0);
+			let to = app.session.new_browser("https://a.example/", Where::Tab);
+			let profile = WebProfile::Named("work".into());
+			app.session.set_page_profile(to, profile.clone());
+			app.session.open_web_tab(to, "https://b.example/", 0);
+			let from = app
+				.session
+				.new_browser("http://localhost:4188/models/trellis-3", Where::Below);
+			app.render();
+			app.ui.update(1000.0);
+			let src = app.stage.pane_root(from).unwrap();
+			let dst = web(&app, to).unwrap();
+			let handle = part(&app.ui, src, if grip { ".tn-grip" } else { ".kit-web-tab" }).unwrap();
+			let start = app.ui.rect(handle).raw().center();
+			let end = app.ui.rect(dst.page(&app.ui).unwrap()).raw().center();
+			assert!(start.y > end.y);
+			let pointer = Pointer::MOUSE;
+			let button = PointerButton::Primary;
+			let mods = Modifiers { shift, ..Modifiers::default() };
+			let input = |app: &mut Tern, event| {
+				app.ui.handle_input(event);
+				app.drain_deferred();
+			};
+			let (x, y) = start.into();
+			input(&mut app, InputEvent::PointerMove { x, y, pointer, mods });
+			input(&mut app, InputEvent::PointerDown { x, y, button, clicks: 1, pointer, mods });
+			input(&mut app, InputEvent::PointerMove { x, y: y - 16.0, pointer, mods });
+			if grip {
+				app.ui.drag_inside();
+			}
+			let (x, y) = end.into();
+			input(&mut app, InputEvent::PointerMove { x, y, pointer, mods });
+			let plus = part(&app.ui, dst.root(), ".kit-web-new").unwrap();
+			assert_eq!(app.ui.has_class(plus, "drop-before"), !shift);
+			if matches!(action, Close) {
+				app.session.close_pane(from);
+				app.render();
+				app.ui.update(2000.0);
+				assert!(!app.ui.has_class(plus, "drop-before"));
+				assert_eq!(app.session.pane(to).unwrap().tabs().unwrap().len(), 2);
+				continue;
+			}
+			if matches!(action, Cancel) {
+				input(&mut app, InputEvent::KeyDown {
+					key: stencil_ui::Key::Escape,
+					mods,
+					repeat: false,
+					physical: Default::default(),
+				});
+				assert!(!app.ui.has_class(plus, "drop-before"));
+			}
+			input(&mut app, InputEvent::PointerUp { x, y, button, pointer, mods });
+			assert!(!app.ui.has_class(plus, "drop-before"));
+			let tabs = app.session.pane(to).unwrap().tabs().unwrap();
+			if matches!(action, Cancel) {
+				assert_eq!(tabs.len(), 2);
+				assert!(app.session.pane(from).is_some());
+			} else if shift {
+				assert_eq!(tabs.len(), 2);
+				app.ui.update(2000.0);
+				assert!(app.ui.rect(src).raw().y < app.ui.rect(dst.root()).raw().y);
+			} else {
+				assert!(app.session.pane(from).is_none());
+				assert_eq!(app.session.focus_id(), Some(to));
+				assert_eq!(tabs.shown_index(), 2);
+				assert_eq!(tabs.shown().url, "http://localhost:4188/models/trellis-3");
+				assert_eq!(tabs.shown().profile, profile);
+			}
+		}
+	}
+
+	#[test]
+	fn losing_capture_before_lift_does_not_drag_the_browser_on_the_next_move() {
+		use stencil_ui::{InputEvent, Modifiers, Pointer, PointerButton};
+
+		let (mut app, from, to) = split_browsers();
+		let grip = part(&app.ui, app.stage.pane_root(from).unwrap(), ".tn-grip").unwrap();
+		let (x, y) = app.ui.rect(grip).raw().center().into();
+		let pointer = Pointer::MOUSE;
+		let mods = Modifiers::default();
+		let button = PointerButton::Primary;
+		app.ui
+			.handle_input(InputEvent::PointerDown { x, y, button, clicks: 1, pointer, mods });
+		app.drain_deferred();
+		app.ui
+			.handle_input(InputEvent::PointerCancel { id: pointer.id });
+		app.drain_deferred();
+		let (x, y) = app
+			.ui
+			.rect(web(&app, to).unwrap().root())
+			.raw()
+			.center()
+			.into();
+		app.ui
+			.handle_input(InputEvent::PointerMove { x, y, pointer, mods });
+		app.drain_deferred();
+		assert!(app.pane_drag.dragging().is_none());
+		assert!(!app.ui.has_class(app.ui.root(), "tn-dragging"));
+	}
+
+	#[test]
+	fn cancelling_a_live_reorder_restores_the_strip_and_releases_the_page_keys() {
+		use stencil_ui::{InputEvent, Key, Modifiers, Pointer, PointerButton};
+
+		for (escape, changed_elsewhere) in [(true, false), (false, false), (true, true)] {
+			let (mut app, from, _) = split_browsers();
+			app.session.open_web_tab(from, "https://other.example/", 0);
+			app.render();
+			app.ui.update(1800.0);
+			let src = web(&app, from).unwrap();
+			let head = part(&app.ui, src.root(), ".kit-web-tab").unwrap();
+			let (x, y) = app.ui.rect(head).raw().center().into();
+			let pointer = Pointer::MOUSE;
+			let mods = Modifiers::default();
+			let button = PointerButton::Primary;
+			app.ui
+				.handle_input(InputEvent::PointerDown { x, y, button, clicks: 1, pointer, mods });
+			app.drain_deferred();
+			let page = src.page(&app.ui).unwrap();
+			let add = part(&app.ui, src.root(), ".kit-web-new").unwrap();
+			let x = app.ui.rect(add).raw().center().x;
+			app.ui
+				.handle_input(InputEvent::PointerMove { x, y, pointer, mods });
+			app.drain_deferred();
+			sync(&mut app);
+			assert!(app.ui.web_slot(page).unwrap().escapes);
+			assert_eq!(
+				app.session
+					.pane(from)
+					.unwrap()
+					.tabs()
+					.unwrap()
+					.shown_index(),
+				1
+			);
+			if changed_elsewhere {
+				app.session.edit_tabs(from, TabEdit::New);
+				app.render();
+			}
+			let cancel = if escape {
+				InputEvent::KeyDown {
+					key: Key::Escape,
+					mods,
+					repeat: false,
+					physical: Default::default(),
+				}
+			} else {
+				InputEvent::PointerDown {
+					x,
+					y: y + 120.0,
+					button: PointerButton::Secondary,
+					clicks: 1,
+					pointer,
+					mods,
+				}
+			};
+			app.ui.handle_input(cancel);
+			app.drain_deferred();
+			sync(&mut app);
+			assert!(!app.ui.web_slot(page).unwrap().escapes);
+			let tabs = app.session.pane(from).unwrap().tabs().unwrap();
+			if changed_elsewhere {
+				assert_eq!(tabs.iter().next().unwrap().1.url, "https://other.example/");
+			} else {
+				assert_eq!(tabs.shown_index(), 0);
+				assert_eq!(src.page(&app.ui), Some(page));
+			}
+		}
+	}
+
+	#[test]
+	fn an_individual_tab_can_land_under_the_tablet_grip() {
+		use stencil_ui::{InputEvent, Modifiers, Pointer, PointerButton};
+
+		let (mut app, from, to) = split_browsers();
+		let html = app.ui.root();
+		app.ui.add_class(html, "tn-touch");
+		app.ui.update(1100.0);
+		let src = web(&app, from).unwrap().root();
+		let dst = web(&app, to).unwrap().root();
+		let head = part(&app.ui, src, ".kit-web-tab").unwrap();
+		let strip = part(&app.ui, dst, ".kit-web-tabs").unwrap();
+		let r = app.ui.rect(head).raw();
+		let (x, y) = (r.x + r.w / 4.0, r.center().y);
+		let (pointer, mods, button) = (Pointer::MOUSE, Modifiers::default(), PointerButton::Primary);
+		app.ui
+			.handle_input(InputEvent::PointerDown { x, y, button, clicks: 1, pointer, mods });
+		app.drain_deferred();
+		app.ui.update(1200.0);
+		let (x, y) = app.ui.rect(strip).raw().center().into();
+		app.ui
+			.handle_input(InputEvent::PointerMove { x, y, pointer, mods });
+		app.ui
+			.handle_input(InputEvent::PointerUp { x, y, button, pointer, mods });
+		app.drain_deferred();
+		assert!(app.session.pane(from).is_none());
+		assert_eq!(app.session.pane(to).unwrap().tabs().unwrap().len(), 2);
+	}
+
+	#[test]
+	fn dropping_a_private_browser_on_a_shared_strip_does_not_rearrange_the_split() {
+		use stencil_ui::{DragOps, InputEvent, Modifiers};
+
+		use super::super::panedrag::{self, Dragged};
+
+		let (mut app, from, to) = split_browsers();
+		app.session.set_page_profile(from, WebProfile::Private);
+		app.render();
+		app.ui.update(1500.0);
+		let [src, dst] = [from, to].map(|id| web(&app, id).unwrap().root());
+		let bounds = |app: &Tern| [src, dst].map(|node| app.ui.rect_now(node).raw());
+		let before = bounds(&app);
+		panedrag::begin(&mut app, Dragged::Pane(from));
+		let tab = part(&app.ui, dst, ".kit-web-tab").unwrap();
+		let r = app.ui.rect(tab).raw();
+		let (x, y) = (r.x + r.w / 4.0, r.center().y);
+		let data =
+			DragData { text: Some(format!("{}{from}", panedrag::PAYLOAD)), ..Default::default() };
+		app.ui.handle_input(InputEvent::DragEnter {
+			x,
+			y,
+			kinds: data.kinds(),
+			allowed: DragOps::MOVE,
+			mods: Modifiers::default(),
+		});
+		assert_eq!(app.ui.input().drop_operation(), None);
+		app.drain_deferred();
+		assert!(app.pane_drag.hover().is_none());
+		assert!(!app.ui.has_class(tab, "drop-before"));
+		app.ui
+			.handle_input(InputEvent::Drop { x, y, data, op: DropOp::Move });
+		app.drain_deferred();
+		app.ui.update(2000.0);
+		assert_eq!(app.session.pane(to).unwrap().tabs().unwrap().len(), 1);
+		assert_eq!(bounds(&app), before);
+	}
+
+	#[test]
+	fn an_incompatible_strip_in_another_tern_tab_refuses_the_grip() {
+		use stencil_ui::{DragOps, InputEvent, Modifiers};
+
+		use super::super::panedrag::{self, Dragged};
+
+		let mut app = Tern::new(Session::new(Settings::default(), std::env::temp_dir(), true));
+		app.ui.set_viewport(1280.0, 800.0, 1.0);
+		let to = app.session.new_browser("https://dest.example/", Where::Tab);
+		app.session.edit_tabs(to, TabEdit::New);
+		app.render();
+		app.ui.update(1000.0);
+		let from = app
+			.session
+			.new_browser("https://source.example/", Where::Tab);
+		app.session.set_page_profile(from, WebProfile::Private);
+		app.render();
+		app.ui.update(2000.0);
+		let original = app.session.tab_of(from).unwrap();
+		panedrag::begin(&mut app, Dragged::Pane(from));
+		let target = app.session.tab_of(to).unwrap();
+		super::super::tabbar::select(&mut app, target);
+		app.ui.update(3000.0);
+		super::super::stage::tick(&mut app);
+		app.ui.update(3000.0);
+		let tab = part(&app.ui, web(&app, to).unwrap().root(), ".kit-web-tab").unwrap();
+		let pos = app.ui.rect(tab).raw().center();
+		let (x, y) = (pos.x, pos.y);
+		let data =
+			DragData { text: Some(format!("{}{from}", panedrag::PAYLOAD)), ..Default::default() };
+		app.ui.handle_input(InputEvent::DragEnter {
+			x,
+			y,
+			kinds: data.kinds(),
+			allowed: DragOps::MOVE,
+			mods: Modifiers::default(),
+		});
+		app.drain_deferred();
+		assert!(app.pane_drag.hover().is_none());
+		app.ui
+			.handle_input(InputEvent::Drop { x, y, data, op: DropOp::Move });
+		app.drain_deferred();
+		assert_eq!(app.session.tab_of(from), Some(original));
+		assert_eq!(app.session.tab_of(to), Some(target));
+		assert_eq!(app.session.pane(to).unwrap().tabs().unwrap().len(), 2);
+	}
+
+	#[test]
+	fn a_grip_drag_can_join_a_single_browser_in_another_tern_tab() {
+		use stencil_ui::{DragOps, InputEvent, Modifiers};
+
+		use super::super::panedrag::{self, Dragged};
+
+		let mut app = Tern::new(Session::new(Settings::default(), std::env::temp_dir(), true));
+		app.ui.set_viewport(1280.0, 800.0, 1.0);
+		let to = app.session.new_browser("https://dest.example/", Where::Tab);
+		app.render();
+		app.ui.update(1000.0);
+		let from = app
+			.session
+			.new_browser("https://source.example/", Where::Tab);
+		app.render();
+		app.ui.update(2000.0);
+		let page = web(&app, from).unwrap().page(&app.ui).unwrap();
+		let dst = web(&app, to).unwrap();
+		let strip = part(&app.ui, dst.root(), ".kit-web-tabs").unwrap();
+		for cancel in [true, false] {
+			let index = app.session.tab_of(from).unwrap();
+			app.session.select_tab(index);
+			app.render();
+			panedrag::begin(&mut app, Dragged::Pane(from));
+			let index = app.session.tab_of(to).unwrap();
+			super::super::tabbar::select(&mut app, index);
+			// The spring-loaded tab first paints its selection, then the stage.
+			let now = if cancel { 3000.0 } else { 4000.0 };
+			app.ui.update(now);
+			super::super::stage::tick(&mut app);
+			app.ui.update(now);
+			let head = part(&app.ui, dst.root(), ".kit-web-tab").unwrap();
+			let r = app.ui.rect(head).raw();
+			assert!(r.w > 0.0 && r.h > 0.0);
+			let (x, y) = (r.x + r.w / 4.0, r.center().y);
+			let data =
+				DragData { text: Some(format!("{}{from}", panedrag::PAYLOAD)), ..Default::default() };
+			app.ui.handle_input(InputEvent::DragEnter {
+				x,
+				y,
+				kinds: data.kinds(),
+				allowed: DragOps::MOVE,
+				mods: Modifiers::default(),
+			});
+			app.drain_deferred();
+			assert!(app.ui.has_class(head, "drop-before"));
+			assert!(app.pane_drag.hover().is_none());
+			if cancel {
+				assert!(panedrag::cancel(&mut app));
+				assert!(app.ui.attr(strip, "hidden").is_some());
+				assert!(app.session.pane(from).is_some());
+			} else {
+				app.ui
+					.handle_input(InputEvent::Drop { x, y, data, op: DropOp::Move });
+				app.drain_deferred();
+			}
+		}
+		assert!(app.session.pane(from).is_none());
+		let tabs = app.session.pane(to).unwrap().tabs().unwrap();
+		assert_eq!(
+			tabs
+				.iter()
+				.map(|(_, page)| page.url.as_str())
+				.collect::<Vec<_>>(),
+			["https://source.example/", "https://dest.example/"]
+		);
+		assert_eq!(dst.page(&app.ui), Some(page));
+		assert_eq!(app.session.focus_id(), Some(to));
+	}
+
+	#[test]
+	fn a_floating_browser_cannot_swallow_a_pane_into_its_hidden_strip() {
+		use stencil_ui::{DragOps, InputEvent, Modifiers};
+
+		use super::super::panedrag::{self, Dragged};
+
+		let (mut app, from, _) = split_browsers();
+		let to = app
+			.session
+			.new_browser_pip("https://floating.example/")
+			.unwrap();
+		app.render();
+		app.ui.update(2000.0);
+		let page = web(&app, to).unwrap().page(&app.ui).unwrap();
+		let (x, y) = app.ui.rect(page).raw().center().into();
+		let data =
+			DragData { text: Some(format!("{}{from}", panedrag::PAYLOAD)), ..Default::default() };
+		panedrag::begin(&mut app, Dragged::Pane(from));
+		app.ui.handle_input(InputEvent::DragEnter {
+			x,
+			y,
+			kinds: data.kinds(),
+			allowed: DragOps::MOVE,
+			mods: Modifiers::default(),
+		});
+		app.drain_deferred();
+		app.ui.handle_input(InputEvent::DragOver {
+			x,
+			y,
+			allowed: DragOps::MOVE,
+			mods: Modifiers::default(),
+		});
+		app.drain_deferred();
+		assert_eq!(app.ui.input().drop_operation(), None);
+		app.ui
+			.handle_input(InputEvent::Drop { x, y, data, op: DropOp::Move });
+		app.drain_deferred();
+		assert!(app.session.pane(from).is_some());
+		assert_eq!(app.session.pane(to).unwrap().tabs().unwrap().len(), 1);
+	}
+
+	#[test]
+	fn a_grip_drop_inserts_the_group_in_order_and_keeps_the_active_page() {
+		use stencil_ui::{DragOps, InputEvent, Modifiers};
+
+		use super::super::panedrag::{self, Dragged};
+
+		let (mut app, from, to) = split_browsers();
+		app.session.open_web_tab(from, "https://c.example/", 0);
+		app.session.edit_tabs(from, TabEdit::Select(0));
+		app.render();
+		app.ui.update(1500.0);
+		let src = web(&app, from).unwrap();
+		let dst = web(&app, to).unwrap();
+		let pages: Vec<_> = src
+			.view(&app.ui)
+			.unwrap()
+			.pages()
+			.map(|(_, el)| el)
+			.collect();
+		let head = part(&app.ui, dst.root(), ".kit-web-tab").unwrap();
+		let r = app.ui.rect(head).raw();
+		let (x, y) = (r.x + r.w / 4.0, r.center().y);
+		let data =
+			DragData { text: Some(format!("{}{from}", panedrag::PAYLOAD)), ..Default::default() };
+		let enter = || InputEvent::DragEnter {
+			x,
+			y,
+			kinds: data.kinds(),
+			allowed: DragOps::MOVE,
+			mods: Modifiers::default(),
+		};
+		panedrag::begin(&mut app, Dragged::Pane(from));
+		app.ui.handle_input(enter());
+		app.drain_deferred();
+		assert!(app.ui.has_class(head, "drop-before"));
+		assert!(app.pane_drag.hover().is_none());
+		assert!(panedrag::cancel(&mut app));
+		assert!(!app.ui.has_class(head, "drop-before"));
+		assert!(app.session.pane(from).is_some());
+
+		panedrag::begin(&mut app, Dragged::Pane(from));
+		app.ui.handle_input(enter());
+		app.drain_deferred();
+		app.ui
+			.handle_input(InputEvent::Drop { x, y, data, op: DropOp::Move });
+		app.drain_deferred();
+		assert!(app.session.pane(from).is_none());
+		let tabs = app.session.pane(to).unwrap().tabs().unwrap();
+		let urls: Vec<_> = tabs.iter().map(|(_, page)| page.url.as_str()).collect();
+		assert_eq!(urls, ["https://a.example/", "https://c.example/", "https://b.example/"]);
+		assert_eq!(dst.page(&app.ui), Some(pages[0]));
+		assert!(
+			dst.view(&app.ui)
+				.unwrap()
+				.pages()
+				.take(2)
+				.map(|(_, el)| el)
+				.eq(pages)
+		);
+	}
+
+	#[test]
+	fn a_new_browser_cannot_take_a_protected_tab_with_it() {
+		let mut app = Tern::new(Session::new(Settings::default(), std::env::temp_dir(), true));
+		let first = app.session.focus_id().unwrap();
+		let tab = app.session.tab().unwrap().id;
+		app.session.set_locked(app.session.space, true);
+		let from = app.session.new_browser("https://a.example/", Where::Tab);
+		app.render();
+		assert!(
+			app.session
+				.move_pane(from, first, crate::layout::Place::Swap)
+		);
+		let to = app.session.new_browser("https://b.example/", Where::Tab);
+		app.render();
+		move_tabs(&mut app, from, None, to, 0);
+		assert_eq!(app.session.tab_by_id(tab).unwrap().focus, from);
+		assert_eq!(app.session.pane(to).unwrap().tabs().unwrap().len(), 1);
+	}
+
+	#[test]
+	fn a_dealt_cover_cannot_replace_a_browser_in_a_protected_tab() {
+		let mut app = Tern::new(Session::new(Settings::default(), std::env::temp_dir(), true));
+		let first = app.session.focus_id().unwrap();
+		let tab = app.session.tab().unwrap().id;
+		app.session.set_locked(app.session.space, true);
+		let from = app
+			.session
+			.new_browser("https://a.example/", Where::Over(first));
+		app.render();
+		let to = app.session.new_browser("https://b.example/", Where::Tab);
+		assert!(app.session.move_pane(
+			first,
+			to,
+			crate::layout::Place::Edge(crate::layout::Dir::Down)
+		));
+		app.render();
+		move_tabs(&mut app, from, None, to, 0);
+		assert_eq!(app.session.tab_by_id(tab).unwrap().focus, from);
+		assert_eq!(app.session.pane(to).unwrap().tabs().unwrap().len(), 1);
+	}
+
+	#[test]
+	fn a_protected_single_page_can_receive_a_tab_but_not_give_its_own() {
+		use stencil_kit::browser::TabTransfers::{Both, Receive};
+		let mut app = Tern::new(Session::new(Settings::default(), std::env::temp_dir(), true));
+		app.ui.set_viewport(1280.0, 800.0, 1.0);
+		let protected = app.session.new_browser("https://a.example/", Where::Tab);
+		app.session.set_locked(app.session.space, true);
+		let other = app.session.new_browser("https://b.example/", Where::Beside);
+		app.render();
+		app.ui.update(1000.0);
+		assert_eq!(transfers(&app, protected), Receive);
+		assert_eq!(transfers(&app, other), Both);
+		move_tabs(&mut app, other, Some(0), protected, 0);
+		assert_eq!(app.session.pane(protected).unwrap().tabs().unwrap().len(), 2);
+	}
+
+	#[test]
+	fn merging_a_browser_cannot_close_a_protected_pane_or_reopen_private_pages() {
+		let (mut app, from, to) = split_browsers();
+		let space = app.session.space;
+		app.session.set_locked(space, true);
+		assert!(!accepts_group(&app, from, to));
+		assert_eq!(transfers(&app, from), stencil_kit::browser::TabTransfers::Off);
+		assert_eq!(transfers(&app, to), stencil_kit::browser::TabTransfers::Off);
+		move_tabs(&mut app, from, Some(0), to, 0);
+		assert!(app.session.pane(from).is_some());
+		app.session.set_locked(space, false);
+		app.session.set_page_profile(from, WebProfile::Private);
+		move_tabs(&mut app, from, None, to, 0);
+		assert_eq!(app.session.pane(from).unwrap().page().unwrap().profile, WebProfile::Private);
+		assert_eq!(app.session.pane(to).unwrap().tabs().unwrap().len(), 1);
+		app.session.set_page_profile(to, WebProfile::Private);
+		app.render();
+		let page = web(&app, from).unwrap().page(&app.ui).unwrap();
+		move_tabs(&mut app, from, None, to, 0);
+		assert!(app.session.pane(from).is_none());
+		assert_eq!(app.session.pane(to).unwrap().tabs().unwrap().len(), 2);
+		assert_eq!(web(&app, to).unwrap().page(&app.ui), Some(page));
+	}
 
 	#[test]
 	fn dropping_a_link_navigates_the_shown_tab_of_the_target_block() {
@@ -1874,6 +2813,23 @@ mod tests {
 		Command::FontUp.run(&mut app);
 		assert!(app.session.settings.font_size > font);
 		assert_eq!(zoom(&mut app), factor(&app) * 1.5, "⌘+ still zooms it with the window");
+	}
+
+	#[cfg(native)]
+	#[test]
+	fn adopting_a_browser_retires_both_single_page_drop_targets_until_release() {
+		let (mut app, from, to) = split_browsers();
+		let strips = [from, to]
+			.map(|id| part(&app.ui, web(&app, id).unwrap().root(), ".kit-web-tabs").unwrap());
+		let hidden = |app: &Tern| strips.map(|strip| app.ui.attr(strip, "hidden").is_some());
+		let lua = mlua::Lua::new();
+		assert_eq!(hidden(&app), [false; 2]);
+		let drive = serde_json::json!({ "op": "dialogs", "block": to, "policy": "default" });
+		super::super::automation::call(&mut app, &lua, 1, &drive);
+		assert_eq!(hidden(&app), [true; 2]);
+		let release = serde_json::json!({ "op": "release", "block": to });
+		super::super::automation::call(&mut app, &lua, 1, &release);
+		assert_eq!(hidden(&app), [false; 2]);
 	}
 
 	/// Sign-in popups need windows of the engine's own, but none may open

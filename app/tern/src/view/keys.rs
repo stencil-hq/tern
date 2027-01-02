@@ -1679,6 +1679,10 @@ fn recorded_event(doc: &mut Document, ev: &mut Event) {
 
 fn interrupt_event(doc: &mut Document, ev: &mut Event) {
 	let press = ev.key_press();
+	if ev.key == Some(Key::Escape) && stencil_kit::browser::cancel_tab_drag(doc) {
+		ev.prevent();
+		ev.stop();
+	}
 	// Only the taps under way change; nothing shows them.
 	super::defer_tracked(doc, move |app| interrupt(app, press.as_ref()));
 }

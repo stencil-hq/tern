@@ -2252,6 +2252,8 @@ pub struct Editing {
 /// for the document.
 #[derive(Default)]
 struct Pointer {
+	/// A web link pressed in the transcript, until it lifts or the press ends.
+	link:    Option<LinkPress>,
 	/// Pointer actions waiting for the document.
 	acts:    Vec<Act>,
 	/// `actions` of nodes that have them.

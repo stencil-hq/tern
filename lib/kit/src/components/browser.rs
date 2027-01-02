@@ -13,8 +13,8 @@
 //!
 //! A view holds its pages as tabs ([`Tabs`]), each in a page area with a web
 //! view of its own, the shown one displayed and the others kept live out of
-//! sight. The toolbar's + opens a blank tab; from two tabs on, a strip over
-//! the toolbar lists them as Chrome's does, each with an icon (a spinner
+//! sight. The toolbar's + opens a blank tab. With multiple tabs or a peer
+//! to drag to, a strip lists the tabs, each with an icon (a spinner
 //! while its page loads), its title and a close button, the shown tab joined
 //! to the toolbar. A press shows a tab and a drag moves it along the strip;
 //! its × or a middle click closes it; the strip's + or a double click on its
@@ -583,8 +583,8 @@ pub enum BrowserAction {
 	/// ([`Tabs::edit`]) and show the result.
 	EditTabs(TabEdit),
 	/// The user dragged tab `tab` of this view onto another view allowing
-	/// transfers ([`BrowserView::allow_transfers`]): into a gap of its strip,
-	/// or onto its toolbar while it shows one page. Hosts move the tab
+	/// transfers ([`BrowserView::allow_transfers`]): into a gap on its strip
+	/// or after its last tab anywhere else in the view. Hosts move the tab
 	/// ([`Tabs::transfer`]), and its live page with [`Browser::adopt`] when
 	/// it goes whole, then show both views' tabs.
 	Transfer {
@@ -692,6 +692,15 @@ impl Browser {
 			from.with(ui, |ui, source| {
 				let at = source.views.iter().position(|tab| tab.key == key)?;
 				let mut tab = source.views.remove(at);
+				// A view mounted after this icon loaded missed the host's
+				// broadcast. An idle background page may never send it again.
+				if let Some(page) = source.tabs.get(key)
+					&& !page.icon.is_empty()
+					&& !target.icons.contains_key(&page.icon)
+					&& let Some(image) = source.icons.get(&page.icon)
+				{
+					target.icons.insert(page.icon.clone(), image.clone());
+				}
 				tab.key = new;
 				ui.set_state(tab.el, TabOwner(target.root, new));
 				ui.append(target.pages, tab.el);
@@ -735,7 +744,8 @@ pub const BROWSER_SHEET: Sheet = sheet!("kit-browser.css", "../../styles/kit-bro
 pub struct BrowserView {
 	/// `.kit-web`.
 	root:          NodeId,
-	/// `.kit-web-tabs`: the tab strip, shown with two tabs or more.
+	/// `.kit-web-tabs`: the tab strip, shown with multiple tabs or a transfer
+	/// peer.
 	strip:         NodeId,
 	/// The strip's + button, after its tabs.
 	strip_add:     NodeId,
@@ -805,13 +815,25 @@ pub struct BrowserView {
 	views:         Vec<TabView>,
 	/// A tab pressed in the strip ([`press_tab`]).
 	drag:          Option<Drag>,
-	/// Another view may exchange tabs with this one.
-	transfers:     bool,
+	/// Which transfers this view allows.
+	transfers:     TabTransfers,
 	/// The images of the icon addresses pages reported, as the host loaded
 	/// them ([`BrowserView::show_icon`]; empty: it could not).
 	icons:         HashMap<String, String>,
 	/// The icon addresses asked of the host ([`BrowserAction::FetchIcon`]).
 	fetching:      HashSet<String>,
+}
+
+/// A receiving strip can be visible even if moving its only page would
+/// close a protected pane.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TabTransfers {
+	/// Only reorder within this strip.
+	Off,
+	/// Show the strip for incoming tabs without allowing a drag out.
+	Receive,
+	/// Accept incoming tabs and let tabs move to another browser.
+	Both,
 }
 
 /// On the page element: handlers and timers follow the tab between views.
@@ -897,14 +919,16 @@ enum Face {
 #[derive(Clone, Copy, Debug)]
 struct Drag {
 	/// The tab's key.
-	key:  u64,
+	key:    u64,
+	/// Position before this gesture's first local move, if still current.
+	origin: Option<usize>,
 	/// The press.
-	arm:  Arm,
+	arm:    Arm,
 	/// The pointer's distance from the tab's left edge as pressed (window
 	/// px).
-	grab: f32,
+	grab:   f32,
 	/// The destination strip's gap indicator, if outside this strip.
-	mark: Option<NodeId>,
+	mark:   Option<NodeId>,
 }
 
 /// A kept still standing in for a page until its first frame
@@ -924,8 +948,8 @@ impl BrowserView {
 	///
 	/// DOM: `<div class="kit-web">` (`.tabbed` with two tabs or more), then
 	/// the tab strip `.kit-web-tabs` (`role="tablist"`, `hidden` with one
-	/// tab) holding a `.kit-web-tab` per tab (`role="tab"`; `.on` shown,
-	/// `.loading` while its page loads, `.drag` while dragged: icon
+	/// tab and no transfer peer) holding a `.kit-web-tab` per tab (`role="tab"`;
+	/// `.on` shown, `.loading` while its page loads, `.drag` while dragged: icon
 	/// `.kit-web-tab-ic`, title `.kit-web-tab-t`, close
 	/// `button.kit-web-tab-x`) and the new tab button `button.kit-web-new`.
 	/// Then `<div class="kit-web-bar" role="toolbar">`: back, forward, reload
@@ -1122,6 +1146,8 @@ impl BrowserView {
 		ui.on_event(strip, EventKind::PointerMove, move |doc, ev| drag_tab(doc, root, ev));
 		ui.on_event(strip, EventKind::PointerUp, move |doc, ev| drop_tab(doc, root, Some(&*ev)));
 		ui.on_event(strip, EventKind::PointerCancel, move |doc, _| drop_tab(doc, root, None));
+		ui.observe_size(strip, move |doc, _, _| reveal_tab(doc, root));
+		crate::scroll::wheel_sideways(ui, strip, |_, _| true);
 		// The field and list present as everywhere; the view decides what
 		// their input, keys and choices do.
 		let field = TextField::<()>::default()
@@ -1184,7 +1210,7 @@ impl BrowserView {
 			tabs,
 			views: Vec::new(),
 			drag: None,
-			transfers: false,
+			transfers: TabTransfers::Off,
 			icons: HashMap::default(),
 			fetching: HashSet::default(),
 		};
@@ -1264,12 +1290,55 @@ impl BrowserView {
 		}
 	}
 
-	/// Lets tabs move between this view and other views that allow it
-	/// (hosts showing two side by side): a tab dragged off the strip
-	/// onto another's strip, or onto the toolbar of one showing a single
-	/// page, goes there ([`BrowserAction::Transfer`]).
-	pub const fn allow_transfers(&mut self, on: bool) {
-		self.transfers = on;
+	/// Whether the strip holds the press for a reorder or transfer.
+	pub const fn dragging_tab(&self) -> bool {
+		self.drag.is_some()
+	}
+
+	/// Release the insertion marker even when removal of the source means
+	/// the strip will never see the pointer lift.
+	pub fn clear_tab_drag(&mut self, ui: &mut Document) {
+		let Some(drag) = self.drag.take() else { return };
+		ui.remove_class(self.strip, "transferring");
+		mark_drop(ui, drag.mark, None);
+		if let Some(tab) = self.view_of(drag.key) {
+			ui.remove_class(tab.head, "drag");
+			ui.style(tab.head).clear(P::Transform);
+		}
+	}
+
+	/// Lets tabs move between this view and other views that allow it.
+	/// A tab dragged off the strip onto another view goes there
+	/// ([`BrowserAction::Transfer`]).
+	pub fn allow_transfers(&mut self, ui: &mut Document, transfers: TabTransfers) {
+		if self.transfers != transfers {
+			self.transfers = transfers;
+			let on = transfers != TabTransfers::Off;
+			ui.toggle_class(self.root, "transfers", on);
+			ui.toggle_class(self.root, "can-transfer", transfers == TabTransfers::Both);
+			ui.set_attr(self.strip, "hidden", !on && self.tabs.len() == 1);
+		}
+	}
+
+	/// Where to insert a tab or group dropped on this view. The strip
+	/// picks a gap; over the page or toolbar the + marks an append.
+	/// If it is clipped, light the strip instead of scrolling the tabs
+	/// underneath a pointer about to choose an insertion point.
+	pub fn tab_gap(&self, doc: &Document, hit: NodeId, x: f32) -> (usize, NodeId) {
+		if doc.closest(hit, ".kit-web-tabs") != Some(self.strip) {
+			let clipped =
+				doc.rect_now(self.strip_add).raw().right() > doc.rect_now(self.strip).raw().right();
+			return (self.views.len(), if clipped { self.strip } else { self.strip_add });
+		}
+		let at = self
+			.views
+			.iter()
+			.position(|tab| {
+				let r = doc.rect_now(tab.head).raw();
+				x < r.x + r.w / 2.0
+			})
+			.unwrap_or(self.views.len());
+		(at, self.views.get(at).map_or(self.strip_add, |t| t.head))
 	}
 
 	/// Shows the profile button for the store the pages keep their data in,
@@ -1466,6 +1535,22 @@ impl BrowserView {
 	/// there goes with its web view, a new one mounts, and a page sent
 	/// somewhere draws its address's kept still until its first frame.
 	fn render(&mut self, ui: &mut Document, old: &Tabs) {
+		if self
+			.drag
+			.is_some_and(|drag| self.tabs.get(drag.key).is_none())
+		{
+			self.clear_tab_drag(ui);
+		} else if let Some(drag) = &mut self.drag
+			&& drag.origin.is_some()
+			&& old
+				.iter()
+				.map(|(key, _)| key)
+				.ne(self.tabs.iter().map(|(key, _)| key))
+		{
+			// Another edit supersedes our undo point. A live reorder
+			// records its own position after applying the move.
+			drag.origin = None;
+		}
 		let tabs = &self.tabs;
 		for gone in self.views.extract_if(.., |t| tabs.get(t.key).is_none()) {
 			gone.close(ui);
@@ -1538,9 +1623,11 @@ impl BrowserView {
 		let count = stencil_i18n::tr!("browser.tab_count", count = self.tabs.len());
 		set_text(ui, self.count, &count);
 		let tabbed = self.tabs.len() > 1;
-		ui.set_attr(strip, "hidden", !tabbed);
+		ui.set_attr(strip, "hidden", !tabbed && self.transfers == TabTransfers::Off);
 		ui.toggle_class(self.root, "tabbed", tabbed);
 		if old.shown_key() != shown {
+			let root = self.root;
+			ui.after_layout(strip, move |doc| reveal_tab(doc, root));
 			// The address field shows the address of the tab shown now.
 			if ui.focused() == Some(self.field) {
 				ui.blur();
@@ -1638,7 +1725,10 @@ impl BrowserView {
 	/// private page): for a view about to go (its block closing), taken as
 	/// the window next syncs its web views, should the page still be there.
 	pub fn keep_still(&self, ui: &mut Document) {
-		self.shown_tab().leave(ui, self.tabs.shown());
+		// A closing view may have just handed its last page to another view.
+		if let Some(tab) = self.view_of(self.tabs.shown_key()) {
+			tab.leave(ui, self.tabs.shown());
+		}
 	}
 
 	/// Shows the tab overview (`open`), as Safari's on iPhone: a grid over
@@ -1767,8 +1857,19 @@ impl TabView {
 			let TabOwner(root, key) = owner(doc, p_root);
 			press_tab(doc, root, key, ev);
 		});
+		// An overflowing strip leaves taps to the touch recognizer, which
+		// also rejects swipes whose travel arrives only on lift.
+		ui.on_event(h_root, EventKind::Click, move |doc, ev| {
+			if ev.pointer.kind == stencil_ui::PointerType::Touch {
+				let TabOwner(root, key) = owner(doc, p_root);
+				if view_ref(doc, root).is_some_and(|view| view.tabs.shown_key() != key) {
+					edit_tabs(doc, root, TabEdit::Select(key));
+				}
+			}
+		});
 		ui.on_event(h_x, EventKind::PointerDown, |_, ev| ev.stop());
-		ui.on_event(h_x, EventKind::Click, move |doc, _| {
+		ui.on_event(h_x, EventKind::Click, move |doc, ev| {
+			ev.stop();
 			let TabOwner(root, key) = owner(doc, p_root);
 			edit_tabs(doc, root, TabEdit::Close(key));
 		});
@@ -2331,6 +2432,20 @@ fn strip_click(doc: &mut Document, root: NodeId, ev: &mut Event) {
 	}
 }
 
+/// Reveal a selected, restored or transferred tab within its own strip.
+fn reveal_tab(doc: &mut Document, root: NodeId) {
+	let Some(view) = view_ref(doc, root) else {
+		return;
+	};
+	if doc.max_scroll(view.strip).x > 0.0 {
+		doc.scroll_into_view_within(
+			view.shown_tab().head,
+			view.strip,
+			stencil_ui::ScrollBlock::Nearest,
+		);
+	}
+}
+
 /// A press on tab `key` in the strip: the middle button closes it; the
 /// primary shows it and may drag it along the strip ([`drag_tab`]).
 fn press_tab(doc: &mut Document, root: NodeId, key: u64, ev: &mut Event) {
@@ -2342,61 +2457,69 @@ fn press_tab(doc: &mut Document, root: NodeId, key: u64, ev: &mut Event) {
 		},
 		PointerButton::Primary => {
 			ev.stop();
-			edit_tabs(doc, root, TabEdit::Select(key));
+			// Let a finger pan an overflowing strip without activating or
+			// reordering the tab it starts on. A tap selects on lift.
+			let pan = ev.pointer.kind == stencil_ui::PointerType::Touch
+				&& view_ref(doc, root).is_some_and(|view| doc.max_scroll(view.strip).x > 0.0);
+			if !pan {
+				edit_tabs(doc, root, TabEdit::Select(key));
+			}
 			let (x, y) = (ev.x, ev.y);
 			with_view(doc, root, |ui, view| {
 				let Some(head) = view.views.iter().find(|t| t.key == key).map(|t| t.head) else {
 					return;
 				};
+				if view.tabs.len() == 1 && view.transfers != TabTransfers::Both {
+					return;
+				}
 				let grab = x - ui.rect(head).raw().x;
-				let axis = if view.transfers {
+				let axis = if pan {
+					Axis::Vertical
+				} else if view.transfers == TabTransfers::Both {
 					Axis::Both
 				} else {
 					Axis::Horizontal
 				};
-				let arm = Arm::new(Vec2::new(x, y), DRAG_PX, axis);
-				view.drag = Some(Drag { key, arm, grab, mark: None });
-				ui.set_pointer_capture(view.strip);
+				let threshold = if ev.pointer.kind == stencil_ui::PointerType::Touch {
+					ui.host_config().tuning.touch_slop.next_up()
+				} else {
+					DRAG_PX
+				};
+				let arm = Arm::new(Vec2::new(x, y), threshold, axis);
+				view.drag = Some(Drag { key, origin: None, arm, grab, mark: None });
+				ui.toggle_class(view.strip, "transferring", view.transfers == TabTransfers::Both);
+				// Touch already has implicit capture. Let the recognizer
+				// award a drag near the top edge to the pane grip.
+				if ev.pointer.kind != stencil_ui::PointerType::Touch {
+					ui.set_pointer_capture(view.strip);
+				}
 			});
 		},
 		_ => {},
 	}
 }
 
-/// Where a tab dragged out of view `root` lands under the pointer (hit
-/// tested: the capture holds the events): another view allowing transfers,
-/// the gap in its strip and the strip element after the gap, or, over the
-/// toolbar of one showing no strip, its end and that toolbar.
+/// The source strip holds pointer capture, so hit-test for the receiving
+/// view and use the same insertion point as a whole group of tabs.
 fn destination(doc: &Document, root: NodeId, ev: &Event) -> Option<(NodeId, usize, NodeId)> {
 	let hit = doc.hit_test(ev.x, ev.y)?;
-	let part = doc
-		.closest(hit, ".kit-web-tabs")
-		.or_else(|| doc.closest(hit, ".kit-web-bar"))?;
-	let to = doc.parent(part).filter(|&node| node != root)?;
-	let view = view_ref(doc, to).filter(|view| view.transfers)?;
-	if part == view.bar {
-		return (view.tabs.len() == 1).then_some((to, 1, view.bar));
-	}
-	let at = view
-		.views
-		.iter()
-		.position(|tab| {
-			let r = doc.rect_now(tab.head).raw();
-			ev.x < r.x + r.w / 2.0
-		})
-		.unwrap_or(view.views.len());
-	Some((to, at, view.views.get(at).map_or(view.strip_add, |t| t.head)))
+	let to = doc.closest(hit, ".kit-web").filter(|&node| node != root)?;
+	let view = view_ref(doc, to).filter(|view| view.transfers != TabTransfers::Off)?;
+	let (at, marker) = view.tab_gap(doc, hit, ev.x);
+	Some((to, at, marker))
 }
 
-/// Marks drop place `node` ([`destination`]): the strip element after the
-/// gap makes room, a toolbar lights up.
-fn mark_drop(doc: &mut Document, node: NodeId, on: bool) {
-	let class = if doc.has_class(node, "kit-web-bar") {
-		"drop-into"
-	} else {
-		"drop-before"
-	};
-	doc.toggle_class(node, class, on);
+/// Move the insertion marker from [`BrowserView::tab_gap`].
+pub fn mark_drop(doc: &mut Document, old: Option<NodeId>, next: Option<NodeId>) {
+	if old == next {
+		return;
+	}
+	if let Some(node) = old.filter(|&id| doc.contains(id)) {
+		doc.remove_class(node, "drop-before");
+	}
+	if let Some(node) = next {
+		doc.add_class(node, "drop-before");
+	}
 }
 
 /// The pointer moving over the view's strip with a tab pressed: past
@@ -2410,17 +2533,10 @@ fn drag_tab(doc: &mut Document, root: NodeId, ev: &Event) {
 			if !drag.arm.advance(Vec2::new(x, ev.y)) {
 				return None;
 			}
-			if view.transfers {
+			if view.transfers == TabTransfers::Both {
 				let mark = destination(ui, root, ev).map(|(_, _, node)| node);
-				if mark != drag.mark {
-					if let Some(old) = drag.mark.filter(|&old| ui.contains(old)) {
-						mark_drop(ui, old, false);
-					}
-					if let Some(node) = mark {
-						mark_drop(ui, node, true);
-					}
-					drag.mark = mark;
-				}
+				mark_drop(ui, drag.mark, mark);
+				drag.mark = mark;
 				if ui.closest(ui.hit_test(ev.x, ev.y)?, ".kit-web-tabs") != Some(view.strip) {
 					return None;
 				}
@@ -2466,7 +2582,15 @@ fn drag_tab(doc: &mut Document, root: NodeId, ev: &Event) {
 			.into_iter()
 			.map(|node| (node, local(doc.rect(node).raw())))
 			.collect();
-		edit_tabs(doc, root, TabEdit::Move(key, to));
+		let edit = TabEdit::Move(key, to);
+		with_view(doc, root, |ui, view| {
+			let origin = view.drag.and_then(|drag| drag.origin).unwrap_or(at);
+			view.edit(ui, edit);
+			if let Some(drag) = &mut view.drag {
+				drag.origin = Some(origin);
+			}
+		});
+		doc.emit(root, BrowserAction::EditTabs(edit));
 		doc.after_layout(strip, move |doc| {
 			let slide = motion::timing(SLIDE_MS, motion::OUT, Fill::Backwards);
 			for (node, from) in before {
@@ -2490,24 +2614,51 @@ fn drag_tab(doc: &mut Document, root: NodeId, ev: &Event) {
 	});
 }
 
+/// Cancel a captured tab drag before the focused page handles Escape.
+pub fn cancel_tab_drag(doc: &mut Document) -> bool {
+	let Some(root) = doc
+		.input()
+		.press_target()
+		.filter(|&target| doc.contains(target))
+		.and_then(|target| doc.closest(target, ".kit-web"))
+	else {
+		return false;
+	};
+	if !view_ref(doc, root).is_some_and(|view| view.drag.is_some()) {
+		return false;
+	}
+	drop_tab(doc, root, None);
+	doc.deny_click();
+	doc.release_pointer_capture();
+	true
+}
+
 /// The press on a tab of the view's strip ended: a dragged tab settles
 /// into its place.
 fn drop_tab(doc: &mut Document, root: NodeId, ev: Option<&Event>) {
-	let transfer = with_view(doc, root, |ui, view| {
-		let drag = view.drag.take()?;
-		if let Some(old) = drag.mark.filter(|&old| ui.contains(old)) {
-			mark_drop(ui, old, false);
+	let action = with_view(doc, root, |ui, view| {
+		let drag = view.drag?;
+		// Hit-test against the gap as drawn, before clearing the marker.
+		let landing = ev
+			.filter(|_| view.transfers == TabTransfers::Both && drag.arm.active())
+			.and_then(|ev| destination(ui, root, ev));
+		view.clear_tab_drag(ui);
+		if drag.arm.active() && view.tabs.shown_key() == drag.key {
+			ui.after_layout(view.strip, move |doc| reveal_tab(doc, root));
 		}
-		let tab = view.views.iter().find(|t| t.key == drag.key)?;
-		ui.remove_class(tab.head, "drag");
-		ui.style(tab.head).clear(P::Transform);
-		if !view.transfers || !drag.arm.active() {
-			return None;
+		if ev.is_none() {
+			let origin = drag.origin?;
+			if view.tabs.index(drag.key)? == origin {
+				return None;
+			}
+			let edit = TabEdit::Move(drag.key, origin);
+			view.edit(ui, edit);
+			return Some(BrowserAction::EditTabs(edit));
 		}
-		let (to, at, _) = destination(ui, root, ev?)?;
+		let (to, at, _) = landing?;
 		Some(BrowserAction::Transfer { tab: drag.key, to, at })
 	});
-	if let Some(Some(action)) = transfer {
+	if let Some(Some(action)) = action {
 		doc.emit(root, action);
 	}
 }
@@ -3711,9 +3862,13 @@ mod tests {
 		ui.set_viewport(900.0, 600.0, 1.0);
 		let body = ui.body();
 		let mut from_tabs = Tabs::new(Page::new(String::from("https://a.dev/")));
-		let b = from_tabs.open(Page::new(String::from("https://b.dev/")), None);
+		let icon = "https://b.dev/favicon.ico";
+		let image = "data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg'/>";
+		let b = from_tabs
+			.open(Page { icon: icon.into(), ..Page::new(String::from("https://b.dev/")) }, None);
 		let mut to_tabs = Tabs::new(Page::new(String::from("https://c.dev/")));
 		let from = BrowserView::mount(&mut ui, body, from_tabs.clone());
+		from.with(&mut ui, |ui, view| view.show_icon(ui, icon, Some(image)));
 		let to = BrowserView::mount(&mut ui, body, to_tabs.clone());
 		ui.update(0.0);
 		let page = from.page(&ui).expect("b shows");
@@ -3726,6 +3881,7 @@ mod tests {
 		to.with(&mut ui, |ui, view| view.show(ui, &to_tabs));
 		ui.update(0.0);
 		assert_eq!(to.page(&ui), Some(page), "the same element, so the same web view");
+		assert_eq!(to.view(&ui).and_then(|v| v.icon_of(v.tabs().shown())), Some(image));
 		assert_eq!(ui.web_slot(page).map(|s| s.url.as_str()), Some("https://b.dev/"));
 		let left = from.page(&ui).expect("a shows");
 		assert_eq!(ui.web_slot(left).map(|s| s.url.as_str()), Some("https://a.dev/"));

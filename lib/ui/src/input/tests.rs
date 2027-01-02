@@ -1240,6 +1240,62 @@ fn a_carried_drag_follows_its_finger_and_drops_where_accepted() {
 }
 
 #[test]
+fn a_carried_drag_asks_the_release_target_even_without_a_move_there() {
+	for moved in [false, true] {
+		let (mut app, row, zone, other, _) = carried_app();
+		app.ui.on(other, EventKind::DragOver, |_, ev| {
+			ev.set_drop_operation(Some(DropOp::Copy));
+		});
+		send(&mut app, touch_down(1, 5.0, 5.0), Some(row));
+		app.ui.drag_inside();
+		if moved {
+			send(&mut app, touch_move(1, 5.0, 40.0), Some(other));
+			assert_eq!(app.ui.input.drop_operation(), Some(DropOp::Copy));
+		}
+		send(&mut app, touch_up(1, 5.0, 80.0), Some(zone));
+		let log = app.log.borrow();
+		assert!(log.iter().any(|line| line == "drop zone"));
+		assert!(!log.iter().any(|line| line == "drop plain"));
+		assert_eq!(log.last().map(String::as_str), Some("end Some(Move)"));
+	}
+}
+
+#[test]
+fn only_the_initiating_mouse_button_drops_a_carried_drag() {
+	let (mut app, row, zone, ..) = carried_app();
+	send(&mut app, down(1), Some(row));
+	app.ui.drag_inside();
+	send(&mut app, move_to(), Some(zone));
+	let (x, y) = (1.0, 1.0);
+	let (pointer, button, mods) = (Pointer::MOUSE, PointerButton::Auxiliary, Modifiers::default());
+	send(&mut app, InputEvent::PointerDown { x, y, button, clicks: 1, pointer, mods }, Some(zone));
+	send(&mut app, InputEvent::PointerUp { x, y, button, pointer, mods }, Some(zone));
+	assert_eq!(app.ui.input().pressed(), Some(PointerButton::Primary));
+	assert!(!app.log.borrow().iter().any(|line| line == "drop zone"));
+	send(&mut app, up(), Some(zone));
+	let log = app.log.borrow();
+	assert!(log.iter().any(|line| line == "drop zone"));
+	assert_eq!(log.last().map(String::as_str), Some("end Some(Move)"));
+}
+
+#[test]
+fn a_carried_drag_rejected_after_inspecting_the_data_does_not_move_the_source() {
+	let (mut app, row, _, plain, _) = carried_app();
+	app.ui.on(plain, EventKind::DragOver, |_, ev| {
+		ev.set_drop_operation(Some(DropOp::Move));
+	});
+	app.ui.on(plain, EventKind::Drop, |_, ev| {
+		if ev.data.as_ref().and_then(|data| data.text.as_deref()) == Some("row") {
+			ev.reject_drop();
+		}
+	});
+	send(&mut app, touch_down(1, 5.0, 5.0), Some(row));
+	app.ui.drag_inside();
+	send(&mut app, touch_up(1, 5.0, 40.0), Some(plain));
+	assert_eq!(app.log, ["down", "enter plain", "drop plain", "leave plain", "up", "end None"]);
+}
+
+#[test]
 fn a_carried_drag_abandoned_or_rejected_ends_with_no_operation() {
 	for (end, logged) in [
 		(touch_up(1, 5.0, 40.0), &["leave plain", "up", "end None"][..]),

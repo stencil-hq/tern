@@ -137,10 +137,11 @@ pub(super) fn down(doc: &mut Document, hit: Option<NodeId>, mut p: PointerInput)
 		hover(doc, hit, &p)
 	};
 	// Cancel a release lost to another window or a native loop. A tracked
-	// release also ends if a different press replaces it in this lane.
+	// release or explicit capture also ends if another button replaces
+	// the press. Its owner must get a chance to cancel the gesture.
 	if let Some(old) = doc.input.press.filter(|press| {
 		doc.input.mouse_release.is_some()
-			|| (press.pointer.id == p.pointer.id && press.button == p.button)
+			|| (press.pointer.id == p.pointer.id && (press.explicit || press.button == p.button))
 	}) {
 		ran |= cancel(doc, old.pointer.id);
 	}

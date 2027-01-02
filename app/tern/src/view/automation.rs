@@ -1217,6 +1217,7 @@ fn driven(app: &mut Tern, block: u64, node: NodeId) -> &mut Driven {
 	app.automation
 		.blocks
 		.push(Driven { opened, adopted: true, ..Driven::new(block) });
+	super::browser::refresh_transfers(app);
 	let at = app.automation.blocks.len() - 1;
 	&mut app.automation.blocks[at]
 }

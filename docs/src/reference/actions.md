@@ -499,7 +499,11 @@ Where focus is in a browser block, its page or its address field (Alt+← and Al
 
 Find on a page (`find`, ⌘F; PCs Ctrl+F too) uses the browser engine's own find: it searches as you type, ↵ (⌘G) goes to the next match down the page, ⇧↵ (⇧⌘G) to the previous one, wrapping, and Esc closes the bar and clears the marks. The count shows what the engine reports: the current match and the total on Windows, the total on Linux, only "No matches" on macOS and iOS.
 
-With two browser blocks side by side, drag a tab off one block's strip onto the other's strip (or onto its toolbar while it shows one page) to move the tab there. Within the same website data store and host the page moves as it is, its history and form state included; otherwise its address opens in the other block's store.
+With two browser blocks in a split, both show tabs even for a single page. Drag a tab onto the other browser's page or toolbar to add it at the end, or drop it on the tab strip to choose its position. To move **all tabs** together, drag the grip at the top center of the block instead. The empty block closes. Hold Shift when you grab the grip to rearrange the split without combining tabs.
+
+To combine browsers in different Tern tabs, hold the grip over the destination Tern tab until it opens, then drop on the browser. On the same host and profile, pages keep their history and form state, including private pages. A single tab can also move between profiles; only its address opens in the receiving block. The grip can do this for a single page between non-private profiles on the same host.
+
+Drag a web link from an agent chat onto a browser block to open it in the current tab.
 
 ### Git: `git.*`
 

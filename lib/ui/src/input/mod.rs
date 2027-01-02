@@ -2100,11 +2100,7 @@ fn update_hover(doc: &mut Document, hit_test: HitTest<'_>) -> bool {
 fn handle(doc: &mut Document, event: InputEvent, hit_test: HitTest<'_>) -> bool {
 	// A drag the document carries turns its pointer's input into the events
 	// a system drag would bring.
-	if let Some(events) = drag::carry(doc, &event) {
-		let mut ran = false;
-		for event in events {
-			ran |= handle(doc, event, hit_test);
-		}
+	if let Some(ran) = drag::carry(doc, &event, hit_test) {
 		return ran;
 	}
 	// Hit testing reads laid-out inline spans: DOM changed since the last frame

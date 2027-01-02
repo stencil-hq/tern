@@ -13,6 +13,13 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Added
+
+#### Browser blocks
+
+- Drag a web link from an agent chat or another app onto a browser block to open it in the current tab
+- Drag a tab or the top-center grip anywhere onto another browser block to combine them, or Shift-drag the grip to rearrange the split
+
 ## 1.1.0
 
 ### Added

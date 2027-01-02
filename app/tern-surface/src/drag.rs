@@ -52,8 +52,8 @@ use crate::{
 	view::{Cx, Mounted, Output, State},
 };
 
-/// How far a mouse press moves before it lifts the child (window px).
-const THRESHOLD: f32 = 4.0;
+/// How far a mouse press moves before it lifts a child or link (window px).
+pub const THRESHOLD: f32 = 4.0;
 
 /// How long a landed child shows where it landed when no frame redraws its
 /// container (ms).

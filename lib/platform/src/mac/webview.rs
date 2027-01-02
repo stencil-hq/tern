@@ -156,25 +156,27 @@ const INTERRUPTED: isize = 102;
 #[derive(Clone)]
 pub struct Target {
 	/// The id the app knows it by.
-	id:      WebViewId,
+	id:            WebViewId,
 	/// The app's view (its superview).
-	view:    Weak<StencilView>,
+	view:          Weak<StencilView>,
 	/// The app gets a plain Escape before the page
 	/// ([`WebViewLook::escapes`]), shared by the target's clones: the web
 	/// view's entry sets it, the view taking its keys reads it.
-	escapes: Rc<Cell<bool>>,
+	escapes:       Rc<Cell<bool>>,
+	/// A drag from our own document that belongs to it, not the page.
+	document_drag: Cell<bool>,
 }
 
 impl Target {
 	/// The target of web view `id` in `view`.
 	pub(super) fn new(id: WebViewId, view: &StencilView) -> Self {
-		Self { id, view: Weak::from(view), escapes: Rc::default() }
+		Self { view: Weak::from(view), ..Self::detached(id) }
 	}
 
 	/// A target in no app view, which hears nothing: web view `id`'s Web
 	/// Inspector, in a window of its own.
 	pub(super) fn detached(id: WebViewId) -> Self {
-		Self { id, view: Weak::default(), escapes: Rc::default() }
+		Self { id, view: Weak::default(), escapes: Rc::default(), document_drag: Cell::new(false) }
 	}
 
 	/// Sets whether the app gets a plain Escape before the page
@@ -314,6 +316,47 @@ define_class!(
 	// SAFETY: the signatures match WKWebView's drag policy hook,
 	// `NSDraggingDestination` and `NSResponder`.
 	impl WebView {
+		// Keep a link or a move-only text drag from this window in the
+		// document's drag session as it crosses the native page. External
+		// links and the page's own drags still go to WebKit.
+		#[unsafe(method(draggingEntered:))]
+		fn dragging_entered(&self, info: &ProtocolObject<dyn NSDraggingInfo>) -> NSDragOperation {
+			let iv = self.ivars();
+			iv.document_drag.set(false);
+			if let Some(source) = info.draggingSource()
+				&& let Some(view) = iv.view()
+				&& std::ptr::eq(Retained::as_ptr(&source).cast::<StencilView>(), &*view)
+			{
+				let kinds = super::drag::kinds(&info.draggingPasteboard());
+				let ops = super::drag::ops(info.draggingSourceOperationMask());
+				if kinds.files == 0 && (kinds.urls || (kinds.text && ops == crate::DragOps::MOVE)) {
+					iv.document_drag.set(true);
+					return view.drag_entered(info, false);
+				}
+			}
+			// SAFETY: forwarding the same selector to WKWebView.
+			unsafe { msg_send![super(self), draggingEntered: info] }
+		}
+
+		#[unsafe(method(draggingUpdated:))]
+		fn dragging_updated(&self, info: &ProtocolObject<dyn NSDraggingInfo>) -> NSDragOperation {
+			if self.ivars().document_drag.get() {
+				return self.ivars().view().map_or(NSDragOperation::None, |view| view.drag_updated(info, false));
+			}
+			// SAFETY: forwarding the same selector to WKWebView.
+			unsafe { msg_send![super(self), draggingUpdated: info] }
+		}
+
+		#[unsafe(method(prepareForDragOperation:))]
+		fn prepare_for_drag_operation(&self, info: &ProtocolObject<dyn NSDraggingInfo>) -> bool {
+			if self.ivars().document_drag.get() {
+				self.ivars().view().is_some_and(|view| view.accepts_drop())
+			} else {
+				// SAFETY: forwarding the same selector to WKWebView.
+				unsafe { msg_send![super(self), prepareForDragOperation: info] }
+			}
+		}
+
 		// WebKit's hover reply describes an earlier pointer position. Enable
 		// its own load action instead of taking the drop out from under it:
 		// WebKit tries page handlers and editing before loading a web URL.
@@ -337,17 +380,32 @@ define_class!(
 			if let Some(view) = self.ivars().view() {
 				view.drag_left();
 			}
+			if self.ivars().document_drag.replace(false) {
+				return;
+			}
 			// SAFETY: forwarding the same selector to WKWebView.
 			let () = unsafe { msg_send![super(self), draggingExited: info] };
 		}
 
 		#[unsafe(method(performDragOperation:))]
 		fn perform_drag_operation(&self, info: &ProtocolObject<dyn NSDraggingInfo>) -> bool {
-			if let Some(view) = self.ivars().view() {
-				view.drag_left();
+			if self.ivars().document_drag.get() {
+				self.ivars().view().is_some_and(|view| view.perform_drop(info))
+			} else {
+				if let Some(view) = self.ivars().view() {
+					view.drag_left();
+				}
+				// SAFETY: forwarding the same selector to WKWebView.
+				unsafe { msg_send![super(self), performDragOperation: info] }
 			}
-			// SAFETY: forwarding the same selector to WKWebView.
-			unsafe { msg_send![super(self), performDragOperation: info] }
+		}
+
+		#[unsafe(method(concludeDragOperation:))]
+		fn conclude_drag_operation(&self, info: Option<&ProtocolObject<dyn NSDraggingInfo>>) {
+			if !self.ivars().document_drag.replace(false) {
+				// SAFETY: forwarding the same selector to WKWebView.
+				let () = unsafe { msg_send![super(self), concludeDragOperation: info] };
+			}
 		}
 
 		#[unsafe(method(becomeFirstResponder))]
