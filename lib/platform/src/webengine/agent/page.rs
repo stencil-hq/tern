@@ -653,6 +653,9 @@ impl Inner {
 		host.request(open, Some(opened));
 		inner.tell("dialogs", json!({ "policy": "dismiss" }));
 		inner.tell("focus", json!({ "value": false }));
+		if crate::webview_policy().link_preview {
+			inner.tell("scripts", super::scripts(std::iter::empty()));
+		}
 		inner
 	}
 
@@ -869,6 +872,15 @@ impl Inner {
 		}
 		match event {
 			WebViewEvent::Url(url) if !url.is_empty() => {
+				if crate::webview_policy().link_preview && !self.seen.borrow().url.is_empty() {
+					self.tell(
+						"eval",
+						json!({
+							"function": "() => globalThis.__stencilLinkChanged?.()",
+							"args": [], "world": "isolated"
+						}),
+					);
+				}
 				let mut seen = self.seen.borrow_mut();
 				url.clone_into(&mut seen.url);
 				seen.failed = false;

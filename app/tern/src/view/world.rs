@@ -1865,6 +1865,7 @@ pub const WEB_VIEWS: stencil_window::WebViewPolicy = stencil_window::WebViewPoli
 	user_agent:       stencil_window::UserAgent::SafariCompatible,
 	page_takes_focus: false,
 	inspectable:      true,
+	link_preview:     true,
 };
 
 /// Opens Tern with one tab in `--dir DIR` or the first positional.

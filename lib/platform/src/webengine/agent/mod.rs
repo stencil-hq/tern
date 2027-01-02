@@ -87,6 +87,21 @@ use super::{engine::Caps, webkit::Report, wpe};
 use crate::WebEdit;
 use crate::{Cursor, WebInspector};
 
+/// A driver's script list replaces the previous one, but the host's own
+/// link preview stays installed across changes of driver.
+fn scripts(scripts: impl Iterator<Item = Json>) -> Json {
+	let preview = crate::webview_policy().link_preview.then(|| {
+		json!({
+			"source": crate::webview::LINK_PREVIEW,
+			"world": "isolated",
+			"frames": "main",
+			"at": "start",
+		})
+	});
+	let scripts: Vec<_> = preview.into_iter().chain(scripts).collect();
+	Json::Object(serde_json::Map::from_iter([("scripts".into(), Json::Array(scripts))]))
+}
+
 /// What hears a request's answer, on the main thread.
 type Answered = Box<dyn FnOnce(Answer)>;
 

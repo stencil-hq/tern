@@ -64,6 +64,9 @@ pub struct WebViewPolicy {
 	/// [`Host::inspect_webview`](crate::Host::inspect_webview) on macOS and
 	/// iOS, developer extras on Linux.
 	pub inspectable:      bool,
+	/// Show hovered link destinations on desktop `WebKit`. `WebView2` already
+	/// shows them in its native status bar.
+	pub link_preview:     bool,
 }
 
 impl WebViewPolicy {
@@ -73,6 +76,7 @@ impl WebViewPolicy {
 		user_agent:       UserAgent::Engine,
 		page_takes_focus: true,
 		inspectable:      !cfg!(stencil_shipping),
+		link_preview:     false,
 	};
 }
 
@@ -713,6 +717,210 @@ impl Default for WebViewLook {
 		}
 	}
 }
+
+/// Covering a native view with app chrome would freeze the page. Draw in
+/// the page instead, without inserting nodes into its markup or changing
+/// structural selectors. Leave the page's own generated content alone.
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
+pub const LINK_PREVIEW: &str = r"(() => {
+if (window !== window.top || !document.adoptedStyleSheets) return;
+let sheet, style, active, changes, bounds, size, onRight, refresh, checkFrame, corner;
+function hide() {
+	if (!active) return;
+	active = null;
+	changes.disconnect();
+	changes = null;
+	refresh = null;
+	if (checkFrame) {
+		cancelAnimationFrame(checkFrame);
+		checkFrame = null;
+	}
+	releaseCorner();
+}
+function releaseCorner() {
+	corner = null;
+	if (bounds) {
+		removeEventListener('scroll', align);
+		size.disconnect();
+		bounds = null;
+	}
+	if (document.adoptedStyleSheets.includes(sheet)) {
+		document.adoptedStyleSheets = document.adoptedStyleSheets.filter(s => s !== sheet);
+	}
+}
+// A transformed root (or body) contains fixed descendants. Anchor the
+// strip to the viewport rather than the bottom of a long document.
+function containsFixed(element) {
+	const s = getComputedStyle(element);
+	return s.transform !== 'none' || s.perspective !== 'none' ||
+		s.translate !== 'none' || s.rotate !== 'none' || s.scale !== 'none' ||
+		/\b(transform|translate|rotate|scale|perspective)\b/.test(s.willChange) ||
+		/\b(layout|paint|strict|content)\b/.test(s.contain);
+}
+function align() {
+	const box = bounds?.getBoundingClientRect();
+	// Offsets are in local CSS pixels, unlike the viewport rectangle.
+	const bottom = box?.height ? (box.bottom - innerHeight) * bounds.offsetHeight / box.height : 0;
+	style.setProperty('bottom', bottom + 'px', 'important');
+	const inset = box?.width ? (onRight ? box.right - innerWidth : -box.left) * bounds.offsetWidth / box.width : 0;
+	style.setProperty(onRight ? 'right' : 'left', inset + 'px', 'important');
+}
+function place(event) {
+	const near = event.clientY > innerHeight - 36;
+	const right = near && event.clientX < innerWidth / 2;
+	const width = near ? '48vw' : '70vw';
+	if (style.maxWidth !== width) style.setProperty('max-width', width, 'important');
+	if (onRight !== right) {
+		onRight = right;
+		style.setProperty(right ? 'left' : 'right', 'auto', 'important');
+		align();
+		style.setProperty('border-radius', right ? '5px 0 0' : '0 5px 0 0');
+	}
+}
+function address(link) {
+	return link.getAttribute('href') ?? (link instanceof SVGAElement ?
+		link.getAttributeNS('http://www.w3.org/1999/xlink', 'href') : null);
+}
+function destination(href, base) {
+	if (href === null) return;
+	let url;
+	try { url = new URL(href, base); } catch { return; }
+	if (['javascript:', 'data:', 'blob:'].includes(url.protocol)) return;
+	url.username = url.password = '';
+	return JSON.stringify(url.href);
+}
+function* freeCorners() {
+	for (const element of [document.documentElement, document.body]) {
+		if (!element) continue;
+		for (const pseudo of ['::after', '::before']) {
+			const content = getComputedStyle(element, pseudo).content;
+			if (content === 'none' || content === 'normal') {
+				yield {element, pseudo, selector:(element === document.documentElement ? ':root' : ':root > body') + pseudo};
+			}
+		}
+	}
+	// All four slots belong to the page. Omit the preview.
+}
+function hover(event) {
+	if (!event.isTrusted || event.pointerType === 'touch' || event.buttons) return;
+	const link = event.composedPath().find(node => node instanceof HTMLAnchorElement ||
+		node instanceof HTMLAreaElement || node instanceof SVGAElement);
+	if (active && active === link) return place(event);
+	hide();
+	if (!link || !link.isConnected) return;
+	if (!sheet) {
+		sheet = new CSSStyleSheet();
+		// Let page content added during the hover win the cascade too.
+		sheet.replaceSync(`@layer { :root::after {
+			all:initial;position:fixed!important;inset:auto!important;
+			width:max-content!important;height:auto!important;min-width:0!important;min-height:0!important;
+			margin:0!important;transform:none!important;pointer-events:none!important;
+			z-index:2147483647;box-sizing:border-box;
+			color-scheme:light dark;background:ButtonFace;color:ButtonText;
+			font:12px/1.4 system-ui;padding:2px 6px;white-space:nowrap;
+			overflow:hidden;text-overflow:ellipsis;direction:ltr;
+			unicode-bidi:isolate;user-select:none;
+			outline:1px solid color-mix(in srgb,ButtonText 16%,transparent);
+		} }`);
+		style = sheet.cssRules[0].cssRules[0].style;
+	}
+	active = link;
+	onRight = undefined;
+	place(event);
+	// Watch disabled links too, without adopting a sheet until a URL exists.
+	let href, base;
+	const ownsCorner = () => {
+		const box = getComputedStyle(corner.element, corner.pseudo);
+		return box.content === style.content && box.position === 'fixed' && box.pointerEvents === 'none' &&
+			box.display !== 'none' && box.display !== 'contents' && box.visibility === 'visible' && box.opacity !== '0';
+	};
+	refresh = () => {
+		if (!link.isConnected) return hide();
+		const next = address(link);
+		if (href === next && base === link.baseURI) return;
+		href = next;
+		base = link.baseURI;
+		const value = destination(href, base);
+		const sheets = document.adoptedStyleSheets;
+		if (value === undefined) {
+			releaseCorner();
+			return;
+		}
+		// A new destination must replace the old one synchronously; the
+		// transition is only for changes made by the page.
+		style.setProperty('transition', 'none', 'important');
+		style.content = value;
+		if (sheets.includes(sheet)) {
+			if (!ownsCorner()) return hide();
+			style.setProperty('transition', 'content 1ms allow-discrete', 'important');
+			return;
+		}
+		for (const slot of freeCorners()) {
+			sheet.cssRules[0].cssRules[0].selectorText = slot.selector;
+			document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet];
+			corner = slot;
+			// An explicit content:none can win even though the box looked free.
+			if (!ownsCorner()) {
+				document.adoptedStyleSheets = document.adoptedStyleSheets.filter(s => s !== sheet);
+				continue;
+			}
+			style.setProperty('transition', 'content 1ms allow-discrete', 'important');
+			bounds = slot.element === document.body && containsFixed(document.body) ? document.body :
+				containsFixed(document.documentElement) ? document.documentElement : null;
+			if (bounds) {
+				addEventListener('scroll', align);
+				size ??= new ResizeObserver(align);
+				size.observe(bounds);
+			}
+			align();
+			return;
+		}
+		hide();
+	};
+	changes = new MutationObserver(() => {
+		refresh();
+		if (active && corner && !checkFrame) checkFrame = requestAnimationFrame(() => {
+			checkFrame = null;
+			if (corner && !ownsCorner()) hide();
+		});
+	});
+	changes.observe(link, {attributes:true});
+	changes.observe(document, {subtree:true, childList:true, attributes:true});
+	for (let root = link.getRootNode(); root instanceof ShadowRoot; root = root.host.getRootNode()) {
+		changes.observe(root, {subtree:true, childList:true});
+	}
+	refresh();
+}
+addEventListener('pointerover', hover, true);
+// A click can stay on the same link without navigating or crossing its edge.
+addEventListener('pointerup', hover, true);
+addEventListener('pointermove', event => {
+	// A history change can hide the strip without crossing a link edge.
+	// Boundary events inside a shadow host also stay inside it.
+	if (event.target.shadowRoot || (!active && event.target.closest('a,area'))) hover(event);
+	else if (active) place(event);
+}, true);
+for (const type of ['pointerout', 'pointerdown', 'pointercancel']) addEventListener(type, hide, true);
+// A script can silently change CSS state (e.g. input validity) without
+// dispatching events or mutating the DOM. Observe the winning content
+// itself on engines with discrete transitions, without a polling loop.
+addEventListener('transitionend', event => {
+	if (corner && event.propertyName === 'content' && event.target === corner.element &&
+		event.pseudoElement === corner.pseudo &&
+		getComputedStyle(corner.element, corner.pseudo).content !== style.content) hide();
+}, true);
+// Keyboard, form and viewport changes can activate page styles without
+// a DOM mutation. A subsequent pointer move reacquires a free corner.
+for (const type of ['blur', 'pagehide', 'resize']) addEventListener(type, hide);
+for (const type of ['focusin', 'focusout', 'input', 'change', 'reset', 'toggle']) addEventListener(type, hide, true);
+for (const type of ['popstate', 'hashchange']) addEventListener(type, () => refresh?.());
+// The native URL observer also covers pushState and replaceState on
+// WebKit versions without the Navigation API. Only the isolated world
+// can call this function.
+globalThis.__stencilLinkChanged = () => refresh?.();
+globalThis.navigation?.addEventListener('currententrychange', globalThis.__stencilLinkChanged);
+document.addEventListener('visibilitychange', hide);
+})();";
 
 /// The message handler the macOS [`SCROLL_SCRIPT`] posts to, in the app's
 /// script world ([`SCRIPT_WORLD`]), out of the page's reach; on Windows,

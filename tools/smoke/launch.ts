@@ -304,6 +304,117 @@ async function focusRestored(port: number, pane: string, title: string) {
 
 interface Workspace { terminal: string; files: string; chat: string }
 
+// SMOKE_LINK_PREVIEW=1 bun tools/smoke/launch.ts target/debug/tern (macOS with ABKit)
+async function verifyLinkPreview(port: number) {
+   await ctl(port, 'account signed-in');
+   let loaded = false;
+   let followed = false;
+   using server = Bun.serve({
+      hostname: '127.0.0.1',
+      port: 0,
+      fetch(request) {
+         const path = new URL(request.url).pathname;
+         if (path === '/ready') loaded = true;
+         if (path === '/new/next') followed = true;
+         if (path !== '/old/') return new Response(null);
+         return new Response(`<!doctype html><head><style>
+            head { display:block }
+            head::before { content:"Page title" }
+            *::after { position:relative; pointer-events:auto; inset:0; transition:none }
+            .reserved::after { content:none }
+            .hidden::after { display:none }
+            @layer reset { .layered::after { position:static!important; pointer-events:auto!important } }
+            .keyboard:focus-within::after { content:"Focused" }
+            html:has(input:invalid)::after { content:"Invalid email" }
+            html:has([data-loading])::after { content:"New message" }
+            .full::before, .full::after, .full body::before, .full body::after { content:"Page decoration" }
+            a { position:fixed; left:20px; top:20px; width:160px; height:40px }
+         </style></head><body onload="fetch('/ready')"><a href="next"><span>Next</span></a>
+         <input type="email" style="position:fixed;top:80px">`,
+         { headers: { 'Content-Type': 'text/html' } });
+      },
+   });
+   await ctl(port, `browser open ${server.url}old/`);
+   await waitFor('link fixture', async () => loaded || undefined, firstDrawTimeout);
+   const web = (call: object) => ctl<{ value: unknown }>(port, `webcall .kit-web-page:not([hidden]) ${JSON.stringify(call)}`);
+   const evaluate = async (expression: string) => (await web({ op: 'eval', function: `() => (${expression})` })).value;
+   const mouse = (x: number, ...actions: string[]) => web({
+      op: 'input', events: actions.map(action => ({ type: 'mouse', x, y: 30, action, button: 'left' })),
+   });
+   const preview = () => evaluate(`getComputedStyle(document.documentElement, '::after').content`);
+   await mouse(240, 'move');
+   await mouse(30, 'move');
+   await waitFor('relative link preview', async () => await preview() === JSON.stringify(`${server.url}old/next`) || undefined);
+   check(await evaluate(`getComputedStyle(document.documentElement, '::after').position`) === 'fixed' &&
+      await evaluate(`getComputedStyle(document.documentElement, '::after').pointerEvents`) === 'none' &&
+      await evaluate(`parseFloat(getComputedStyle(document.documentElement, '::after').height) < 40`),
+      'Page style moved the preview into layout or made it intercept clicks');
+   await evaluate("history.replaceState(null, '', '/new/')");
+   await waitFor('stationary link destination', async () => await preview() === JSON.stringify(`${server.url}new/next`) || undefined);
+   await evaluate("document.querySelector('a').href = 'other'");
+   check(await preview() === JSON.stringify(`${server.url}new/other`), 'Preview kept the previous destination');
+   await evaluate("document.querySelector('a').href = 'next'");
+   await mouse(240, 'move');
+   check(await preview() === 'none', 'Preview survived pointer exit');
+   await evaluate("document.documentElement.className = 'hidden'");
+   await mouse(30, 'move');
+   check(await evaluate(`getComputedStyle(document.documentElement, '::before').content`) === JSON.stringify(`${server.url}new/next`),
+      'A hidden pseudo-element swallowed the preview');
+   await mouse(240, 'move');
+   await evaluate("document.documentElement.className = 'reserved'");
+   await mouse(30, 'move');
+   check(await evaluate(`getComputedStyle(document.documentElement, '::before').content`) === JSON.stringify(`${server.url}new/next`),
+      'Explicit content:none blocked the other free corners');
+   await mouse(240, 'move');
+   await evaluate("document.documentElement.className = 'layered'");
+   await mouse(30, 'move');
+   check(await evaluate(`getComputedStyle(document.documentElement, '::before').content`) === JSON.stringify(`${server.url}new/next`),
+      'Preview used a corner claimed by an important page layer');
+   await mouse(240, 'move');
+   await evaluate("document.documentElement.className = 'keyboard'");
+   await mouse(30, 'move');
+   await evaluate("document.querySelector('a').focus()");
+   check(await preview() === '"Focused"' && await evaluate(`getComputedStyle(document.documentElement, '::after').position`) === 'relative',
+      'Preview displaced the page focus decoration');
+   await evaluate("document.querySelector('a').blur()");
+   await evaluate("document.documentElement.className = ''");
+   await evaluate("document.querySelector('input').focus()");
+   await mouse(240, 'move');
+   await mouse(30, 'move');
+   check(await preview() === JSON.stringify(`${server.url}new/next`), 'Missing preview while editing');
+   await evaluate("document.execCommand('insertText', false, 'invalid')");
+   check(await preview() === '"Invalid email"' && await evaluate(`getComputedStyle(document.documentElement, '::after').position`) === 'relative',
+      'Preview displaced the validation message');
+   await evaluate("document.querySelector('input').value = ''");
+   await mouse(240, 'move');
+   await mouse(30, 'move');
+   check(await preview() === JSON.stringify(`${server.url}new/next`), 'Missing preview before scripted validation');
+   await evaluate("document.querySelector('input').value = 'invalid'");
+   await waitFor('scripted page validation', async () => await preview() === '"Invalid email"' &&
+      await evaluate(`getComputedStyle(document.documentElement, '::after').position`) === 'relative' || undefined);
+   await evaluate("document.querySelector('input').remove()");
+   await mouse(240, 'move');
+   await mouse(30, 'move');
+   await evaluate("document.querySelector('span').dataset.loading = 'true'");
+   await waitFor('dynamic page decoration', async () => await evaluate(`getComputedStyle(document.documentElement, '::after').position`) === 'relative' || undefined);
+   check(await preview() === '"New message"', 'Preview hid a page notification');
+   await evaluate("document.documentElement.className = 'full'");
+   await evaluate("delete document.querySelector('span').dataset.loading");
+   check(await preview() === '"Page decoration"', 'Preview hid a new page decoration');
+   await mouse(240, 'move');
+   await mouse(30, 'move');
+   check(await preview() === '"Page decoration"', 'Preview replaced page decoration');
+   check(await evaluate("getComputedStyle(document.head, '::before').content") === '"Page title"' &&
+      await evaluate("getComputedStyle(document.head).display") === 'block', 'Preview hid page content');
+   await mouse(240, 'move');
+   await evaluate("document.documentElement.className = ''");
+   await mouse(30, 'move');
+   check(await preview() === JSON.stringify(`${server.url}new/next`), 'Missing preview before click');
+   await mouse(30, 'down', 'up');
+   await waitFor('click through the preview', async () => followed || undefined);
+   console.log('PASS WebKit: hover, same-document history, exit, page content and click-through');
+}
+
 // SMOKE_GTK_TRANSITIONS=1 just smoke on Linux with WebKitGTK 2.52.6.
 async function verifyGtkTransitions(port: number) {
    await ctl(port, 'account signed-in');
@@ -408,7 +519,16 @@ try {
    // window's frames and is not what the smoke checks. Mark it offered.
    mkdirSync(join(config, 'omp'));
    writeFileSync(join(config, 'omp', 'state.json'), '{"offered":true}\n');
-   if (process.env.SMOKE_GTK_TRANSITIONS === '1') {
+   if (process.env.SMOKE_LINK_PREVIEW === '1') {
+      check(mac, 'WebKit smoke requires macOS');
+      // Keep the isolated home but use the installed engine's trusted mouse input.
+      env.STENCIL_WEBKIT_DIR ??= join(process.env.HOME!, '.o2', 'lib', 'abkit');
+      check(existsSync(join(env.STENCIL_WEBKIT_DIR, 'ABHost')), 'WebKit smoke requires ABKit');
+      env.STENCIL_WEBKIT = 'agent';
+      await windowRun('preview', verifyLinkPreview);
+      await stopDaemon('preview');
+      healthy('preview');
+   } else if (process.env.SMOKE_GTK_TRANSITIONS === '1') {
       check(process.platform === 'linux', 'WebKitGTK smoke requires Linux');
       env.STENCIL_WEBKIT = 'gtk';
       await windowRun('gtk', verifyGtkTransitions);
@@ -419,7 +539,7 @@ try {
    }
 } catch (error) {
    console.error(`FAIL ${error instanceof Error ? error.message : error}\nLogs: ${logs}`);
-   for (const label of ['fresh', 'restored', 'gtk']) {
+   for (const label of ['fresh', 'restored', 'gtk', 'preview']) {
       const text = logText(join(logs, `${label}.log`)).trim();
       if (text) console.error(`${label}.log (tail):\n${text.split('\n').slice(-14).join('\n')}`);
    }

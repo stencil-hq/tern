@@ -83,9 +83,7 @@ pub fn op(call: WebCall) -> Result<Op, String> {
 		WebCall::DeleteCookie { name, domain, path } => {
 			done("deleteCookie", json!({ "name": name, "domain": domain, "path": path }))
 		},
-		WebCall::Scripts(scripts) => {
-			done("scripts", json!({ "scripts": scripts.iter().map(script).collect::<Vec<_>>() }))
-		},
+		WebCall::Scripts(scripts) => done("scripts", super::scripts(scripts.iter().map(script))),
 		WebCall::Agent(agent) => done("agent", json!({ "value": agent })),
 		WebCall::Appearance(dark) => {
 			let value = dark.map(|dark| if dark { "dark" } else { "light" });
