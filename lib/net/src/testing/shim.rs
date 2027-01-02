@@ -99,6 +99,9 @@ struct Wire {
 	latency: Mutex<[Duration; 2]>,
 	/// How many datagrams were dropped toward the target, and back.
 	dropped: [AtomicU64; 2],
+	/// A test can stop the outbound line after its first flight.
+	#[cfg(all(test, unix, feature = "server"))]
+	pause:   std::sync::OnceLock<(u32, flume::Receiver<()>)>,
 }
 
 /// A UDP forwarder on loopback in front of a target.
@@ -136,6 +139,19 @@ impl Shim {
 	/// The address to dial in place of the target.
 	pub const fn addr(&self) -> SocketAddr {
 		self.addr
+	}
+
+	/// Before dialing, limit the first flight to `count` datagrams toward
+	/// the target. Replies still flow. Drop the sender to resume forwarding.
+	#[cfg(all(test, unix, feature = "server"))]
+	pub(crate) fn pause_after(&self, count: u32) -> flume::Sender<()> {
+		let (resume, wait) = flume::bounded(0);
+		self
+			.wire
+			.pause
+			.set((count, wait))
+			.expect("one pause per shim");
+		resume
 	}
 
 	/// Does `fault` to every datagram from now on.
@@ -296,7 +312,16 @@ async fn forward(front: Arc<UdpSocket>, target: SocketAddr, wire: Arc<Wire>) {
 	loop {
 		let next = line.next();
 		tokio::select! {
-			received = front.recv_from(&mut buf) => {
+			received = async {
+				// Pause only intake: the timer must still drain the first flight.
+				#[cfg(all(test, unix, feature = "server"))]
+				if let Some((count, wait)) = wire.pause.get()
+					&& line.seen == *count
+				{
+					let _ = wait.recv_async().await;
+				}
+				front.recv_from(&mut buf).await
+			} => {
 				let (len, from) = match received {
 					Ok(received) => received,
 					Err(error) if transient(&error) => continue,
@@ -416,6 +441,37 @@ mod tests {
 			.await
 			.expect("slow, not lost");
 		assert!(took >= delay * 2, "the latency each way: {took:?}");
+	}
+
+	#[cfg(all(unix, feature = "server"))]
+	#[tokio::test]
+	async fn a_paused_shim_delivers_the_delayed_first_flight_before_resuming() {
+		let delay = Duration::from_millis(10);
+		let wait = Duration::from_secs(2);
+		for (latency, fault) in [(delay, Fault::Pass), (Duration::ZERO, Fault::Delay(delay))] {
+			let shim = Shim::start(echo().await).await.expect("shim");
+			shim.set_latency(latency);
+			shim.set(fault);
+			let client = UdpSocket::bind(loopback(shim.addr()))
+				.await
+				.expect("client");
+			let resume = shim.pause_after(1);
+			let took = round_trip(&client, &shim, wait)
+				.await
+				.expect("first flight");
+			assert!(took >= delay * 2);
+			client.send_to(b"next", shim.addr()).await.expect("send");
+			let mut buf = [0; 4];
+			let held = Duration::from_millis(100);
+			let heard = tokio::time::timeout(held, client.recv_from(&mut buf)).await;
+			assert!(heard.is_err(), "the second datagram is held");
+			drop(resume);
+			let (len, _) = tokio::time::timeout(wait, client.recv_from(&mut buf))
+				.await
+				.expect("resumed")
+				.expect("receive");
+			assert_eq!(&buf[..len], b"next");
+		}
 	}
 
 	/// Reordering sends every third datagram later than the rest, so the

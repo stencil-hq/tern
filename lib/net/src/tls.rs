@@ -1283,25 +1283,30 @@ mod tests {
 	/// rather than ask for another hello.
 	#[tokio::test]
 	async fn a_full_handshake_takes_one_round_trip() {
-		const ONE_WAY: Duration = Duration::from_millis(150);
 		let key = NodeKey::generate_ephemeral().expect("key");
-		for host in [provider(), classical_only()] {
+		for (host, expected) in
+			[(provider(), NamedGroup::X25519MLKEM768), (classical_only(), NamedGroup::X25519)]
+		{
 			let server = serve_with(&key, host);
 			let shim = Shim::start(server.local_addr().expect("addr"))
 				.await
 				.expect("shim");
-			shim.set_latency(ONE_WAY);
+			// The client must finish on the server's first flight, before
+			// another hello or an ACK can buy the server more bytes.
+			let resume = shim.pause_after(2);
 			let client = client();
-			let config = trusting(&key, provider());
-			let start = tokio::time::Instant::now();
-			let dialing = client
-				.connect_with(config, shim.addr(), "node")
-				.expect("dial");
-			let dialed = async { (dialing.await, start.elapsed()) };
-			let ((dialed, took), accepted) = tokio::join!(dialed, accept(&server));
-			let group = Conn::from(dialed.expect("dialed")).key_exchange();
-			accepted.expect("accepted");
-			assert!(took < ONE_WAY * 4, "{group:?}: under two round trips, not {took:?}");
+			let dial = async {
+				let connection = client
+					.connect_with(trusting(&key, provider()), shim.addr(), "node")
+					.expect("dial")
+					.await
+					.expect("the first flight completes the dial");
+				drop(resume);
+				Conn::from(connection)
+			};
+			let (dialed, accepted) = tokio::join!(dial, accept(&server));
+			assert_eq!(dialed.key_exchange(), Some(expected));
+			assert_eq!(accepted.expect("accepted").key_exchange(), Some(expected));
 		}
 	}
 
