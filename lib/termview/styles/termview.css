@@ -173,8 +173,7 @@
 	pointer-events: auto;
 	cursor: auto;
 	&.gone {
-		visibility: hidden;
-		pointer-events: none;
+		display: none;
 	}
 	.tv-mirror & {
 		right: 0;

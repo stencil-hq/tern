@@ -13,6 +13,10 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Changed
+
+- Off-screen surface blocks and blank layers release their layout and video memory instead of staying allocated in the background
+
 ## 1.1.0
 
 ### Added
