@@ -37,7 +37,7 @@ impl App {
 				params: json!({}),
 			});
 		} else {
-			self.refresh_agy(true);
+			self.refresh_agy(agy::quota::Ask::Opened);
 		}
 	}
 
@@ -86,7 +86,7 @@ impl App {
 		});
 	}
 
-	pub(super) fn refresh_agy(&mut self, opened: bool) {
+	pub(super) fn refresh_agy(&mut self, ask: agy::quota::Ask) {
 		if self.agent.quota.supported
 			|| self.session.id.is_none()
 			|| self.sign_in.signed_out
@@ -107,7 +107,7 @@ impl App {
 				.agent
 				.quota
 				.agy
-				.start(spec, &self.launch.cwd, opened, wake);
+				.start(ask, spec, &self.launch.cwd, wake);
 		}
 	}
 }

@@ -163,6 +163,14 @@ impl App {
 				if effect == transcript::Effect::Config {
 					self.refresh_config_overlay();
 				}
+				// A turn can outlast the limits read before it by hours. A chat
+				// that is being opened replays its calls before it has a turn.
+				if agy_call.is_some()
+					&& self.prompts.turn.is_some()
+					&& self.session.id.as_ref() == Some(&note.session_id)
+				{
+					self.refresh_agy(agy::quota::Ask::Work);
+				}
 				if let Some(id) = agy_call
 					&& let Some(call) = self.transcript.agy_launch(&id.0)
 				{
@@ -569,7 +577,7 @@ impl App {
 		self.prompts.turn = None;
 		self.status.settled = Some(settled);
 		ui.raw(osc::IDLE);
-		self.refresh_agy(false);
+		self.refresh_agy(agy::quota::Ask::Turn);
 		self.drain_queue(ui);
 	}
 

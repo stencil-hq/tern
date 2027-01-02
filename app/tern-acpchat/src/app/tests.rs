@@ -3306,6 +3306,92 @@ fn an_agent_without_quota_cannot_publish_unsolicited_limits() {
 	assert!(chat.app.agent.quota.snapshot.is_none());
 }
 
+/// An update on a call of the agent.
+fn call() -> Value {
+	json!({"sessionUpdate": "tool_call", "toolCallId": "t1", "title": "ls", "kind": "execute",
+		"status": "in_progress"})
+}
+
+/// An agent that isn't there.
+fn missing_agent() -> stencil_acp::launch::Spec {
+	stencil_acp::launch::Spec { program: "missing-agent".into(), args: vec![], env: vec![] }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_long_turn_publishes_agys_limits_anew_every_five_minutes() {
+	use std::os::unix::fs::PermissionsExt as _;
+	let dir = tempfile::tempdir().expect("a folder");
+	let program = dir.path().join("agy");
+	// 10% are used the first time, 20% the second.
+	let script = r#"#!/bin/sh
+echo run >> "$0.runs"
+left=$((10 - $(wc -l < "$0.runs")))
+echo '{"status":"SUCCESS","command":{"name":"usage","data":{"groups":[{"name":"Gemini Models","buckets":[{"window":"5h","remaining_fraction":0.'$left'}]}]}}}'
+"#;
+	std::fs::write(&program, script).expect("the program");
+	std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700)).expect("its mode");
+	let mut chat =
+		Chat::opened(json!({"protocolVersion": 1, "agentInfo": {"name": "agy", "version": "1.6.1"}}));
+	chat.app.agent.spec = Some(stencil_acp::launch::Spec { program, args: vec![], env: vec![] });
+	chat.submit("sweep", Delivery::Interrupt);
+	let began = Instant::now();
+	// A call reports something and the run that may follow takes `takes`:
+	// whether there was one, and the limit then published.
+	let mut report = |after: Duration, takes: Duration| {
+		chat.app.agent.quota.agy.clock = Some(began + after);
+		chat.update_in("s1", call());
+		let ran = chat.app.agent.quota.agy.running();
+		chat.app.agent.quota.agy.clock = Some(began + after + takes);
+		let deadline = Instant::now() + Duration::from_secs(30);
+		while chat.app.agent.quota.agy.running() {
+			assert!(Instant::now() < deadline, "the run never ended");
+			chat.app.poll(&mut chat.ui);
+			std::thread::sleep(Duration::from_millis(1));
+		}
+		let limits = chat.app.agent.quota.snapshot.as_ref().expect("the limits");
+		(ran, (limits.meters[0].used * 100.0).round())
+	};
+	let (none, slow) = (Duration::ZERO, Duration::from_secs(8));
+	let due = Duration::from_mins(5);
+	assert_eq!(report(none, slow), (true, 10.0));
+	assert_eq!(report(due - Duration::from_millis(1), none), (false, 10.0));
+	// However long the run before took: no call may come later in the turn.
+	assert_eq!(report(due, none), (true, 20.0));
+}
+
+#[test]
+fn agys_limits_are_not_read_for_every_call_when_that_fails() {
+	let mut chat =
+		Chat::opened(json!({"protocolVersion": 1, "agentInfo": {"name": "agy", "version": "1.6.1"}}));
+	chat.app.agent.spec = Some(missing_agent());
+	chat.submit("go", Delivery::Interrupt);
+	chat.update_in("s1", call());
+	let quota = &mut chat.app.agent.quota.agy;
+	assert!(quota.running());
+	let deadline = Instant::now() + Duration::from_secs(30);
+	while quota.running() {
+		assert!(Instant::now() < deadline, "the run never ended");
+		assert_eq!(quota.take(), None);
+		std::thread::sleep(Duration::from_millis(1));
+	}
+	chat.update_in("s1", call());
+	assert!(!chat.app.agent.quota.agy.running());
+}
+
+#[test]
+fn a_replayed_call_leaves_agys_limits_to_the_chat_that_opens() {
+	let mut chat = Chat::opened(json!({"protocolVersion": 1,
+		"agentCapabilities": {"loadSession": true},
+		"agentInfo": {"name": "agy", "version": "1.6.1"}}));
+	chat.app.agent.spec = Some(missing_agent());
+	chat.app.reopen(acp::SessionId::new("s2"));
+	chat.update_in("s2", call());
+	assert!(!chat.app.agent.quota.agy.running(), "the chat before is still the open one");
+	chat.reply(|p| matches!(p, Pending::Load(_)), Ok(json!({})));
+	assert!(chat.app.agent.quota.agy.running(), "the opened chat reads them in its own folder");
+}
+
 #[test]
 fn agy_quota_never_runs_the_command_for_old_clients_or_when_acp_can_answer() {
 	for (version, capabilities) in
@@ -3319,7 +3405,7 @@ fn agy_quota_never_runs_the_command_for_old_clients_or_when_acp_can_answer() {
 			args:    vec![],
 			env:     vec![],
 		});
-		chat.app.refresh_agy(true);
+		chat.app.refresh_agy(crate::agy::quota::Ask::Opened);
 		assert!(!chat.app.agent.quota.agy.running());
 	}
 	assert!(crate::agy::quota::supports("1.6.1"));

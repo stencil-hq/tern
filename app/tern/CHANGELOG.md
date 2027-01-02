@@ -13,6 +13,12 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Fixed
+
+#### omp & agent chats
+
+- During a long turn, an Antigravity chat kept showing the plan limits from before it; they now refresh as tools report activity, at most every five minutes
+
 ## 1.1.0
 
 ### Added
