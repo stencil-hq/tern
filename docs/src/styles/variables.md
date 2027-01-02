@@ -180,7 +180,7 @@ role tokens. Pick the role by what you paint, never by mixing the base yourself:
 | `--row-focus` | Keyboard-focus ring of a row (box-shadow). | accent 50% | derived | stable |
 | `--pop-filter` | Backdrop filter of everything that floats (menus, popovers, tooltips, toasts, bars, pills): liquid glass. | `glass()` | `glass(regular, var(--glass-tint))` | stable |
 | `--pop-fill` | Background of those floats; glass needs no paint under it. | `transparent` | not set; the theme's popover color under Increase Contrast | stable |
-| `--modal-filter` | Backdrop filter of modal cards (palette, pickers, dialogs, sheets). | `glass()` | `glass(regular, var(--glass-tint))` | stable |
+| `--modal-filter` | Backdrop filter of modal cards (pickers, dialogs, sheets). The command palette sets its own, always frosted (solid under Increase Contrast, except in the Dock layout, where its card stays frosted glass), so a `:root` value does not change it. | `glass()` | `glass(regular, var(--glass-tint))` | stable |
 | `--modal-fill` | Background of modal cards. | `transparent` | not set; the theme's popover color under Increase Contrast | stable |
 | `--glass-tint` | Color the glass face blends toward. | — | derived from the theme's popover color | internal |
 | `--glass-hi` | Inset top highlight of solid raised controls (never on glass, which lights its own edge). | `#fff` / white 5% | not set | stable |

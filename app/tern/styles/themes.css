@@ -470,6 +470,20 @@
 		--modal-filter: glass(frosted, rgb(from var(--glass-tint) r g b/100%));
 	}
 
+	/* the palette is small text in quiet inks, unreadable on clearer glass over busy or
+   opposite-toned panes: it takes the same frosted form in a focused window, at any Glass frost */
+	:scope.tn-themed #pal {
+		--modal-filter: glass(frosted, rgb(from var(--glass-tint) r g b/100%));
+		/* accent ink over the selection's plate and the chosen scope's tint, where the light's alone
+	   falls under 4.5:1; on the card, whose accent the dock changes */
+		> .cmdk {
+			--pal-accent-ink: light-dark(
+				color-mix(in oklab, var(--accent-ink), var(--t1) 25%),
+				var(--accent-ink)
+			);
+		}
+	}
+
 	@media (prefers-contrast: more) {
 		:scope.tn-themed,
 		:scope.tn-themed.inactive {
@@ -480,6 +494,9 @@
 			--pop-filter-dense: none;
 			--composer-face: var(--bg-6);
 			--composer-filter: none;
+			#pal {
+				--modal-filter: none;
+			}
 			/* what floats takes the opaque fill and no glass (the tokens above) and an outline */
 			&.lay-float #tabbar .tb-in,
 			.cmdk,

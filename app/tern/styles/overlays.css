@@ -28,6 +28,24 @@
 			}
 		}
 	}
+	/* on the frosted card (themes.css) the inks that fall short of 4.5:1, most of them over a plate
+   or a key's own fill, take a stronger one: several in the light, a selected row's detail in the dark */
+	:scope#pal.tn-pal > .tn-cmdk {
+		mark,
+		html:not(.tn-phone) & .tn-pl-scope[aria-selected='true'] {
+			color: var(--pal-accent-ink);
+		}
+		input::placeholder,
+		.kbd-then {
+			color: light-dark(var(--t3), var(--t4));
+		}
+		.ck-item .kbd {
+			color: light-dark(var(--t2), var(--t3));
+		}
+		.ck-item[aria-selected='true'] :is(.ck-sub, .kbd) {
+			color: light-dark(color-mix(in oklab, var(--t2), var(--t1) 25%), var(--t2));
+		}
+	}
 	/* the card (the palette's and the pickers') floats on the modal step of the shadow ladder
    (themes.css): lifted the same way in both themes, no wide haze around it in the light. It
    takes the modal family's 16px corner, the same as dialogs and Settings */

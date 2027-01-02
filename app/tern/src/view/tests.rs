@@ -1730,3 +1730,199 @@ fn side_tabs_read_over_a_desktop_at_every_opacity() {
 		}
 	}
 }
+
+/// The palette's placeholder, scopes, group names, labels, matched letters,
+/// details and keys read at 4.5:1 or better on the pixels drawn under them,
+/// over dark, light and striped panes, with Glass frost at 0; in the Dock
+/// layout its card does over a light pane, the hardest for its light ink. Not
+/// covered, as they fall short: the Dock's own query field, the text hint that
+/// trails a selected Git row (`.ck-hint`), the `›` between a sequence's chords
+/// on the selected row and in the Dock (2.9:1), and the matched letters of the
+/// Dock's selected row (4.48:1).
+#[cfg(native)]
+#[test]
+fn palette_text_stays_legible_over_any_pane() {
+	use stencil_ui::{
+		Tag,
+		color::Rgba,
+		css::{Keyword, Property},
+		gfx::{Gpu, Renderer},
+		headless::{self, Phase},
+	};
+
+	use super::{Tern, palette};
+	use crate::{
+		session::Session,
+		settings::{KeymapPreset, Layout, Settings, ThemePref},
+	};
+
+	const SIZE: (u32, u32) = (900, 620);
+	const STRIPE: f32 = 20.0;
+	const TEXT: [&str; 8] = [
+		"#pal .tn-pl-scope",
+		"#pal .ck-foot .kbd",
+		"#pal .ck-list .ck-group",
+		"#pal .ck-list .ck-label",
+		"#pal .ck-list .ck-label mark",
+		"#pal .ck-list .ck-sub",
+		"#pal .ck-list .kbd",
+		"#pal .ck-list .kbd-then",
+	];
+
+	let gpu = Gpu::new().expect("GPU");
+	let mut renderer = Renderer::new(&gpu);
+	let mut app = Tern::new(Session::new(
+		Settings {
+			glass_frost: 0,
+			// Its keys are sequences, with a mark between their chords.
+			keymap: KeymapPreset::Tmux,
+			..Settings::default()
+		},
+		std::env::temp_dir(),
+		true,
+	));
+	app.ui.set_viewport(SIZE.0 as f32, SIZE.1 as f32, 1.0);
+	let body = app.ui.body();
+	let stripes: Vec<_> = (0..SIZE.1.div_ceil(STRIPE as u32))
+		.map(|row| {
+			let stripe = app.ui.create(Tag::Div);
+			app.ui
+				.style(stripe)
+				.set(Property::Position, Keyword::Fixed)
+				// Over the shell, under the palette.
+				.set(Property::ZIndex, 90)
+				.set(Property::Left, 0.0)
+				.set(Property::Top, row as f32 * STRIPE)
+				.set(Property::Width, SIZE.0 as f32)
+				.set(Property::Height, STRIPE);
+			app.ui.append(body, stripe);
+			stripe
+		})
+		.collect();
+	super::keys::apply(&mut app);
+	palette::open(&mut app);
+
+	let mut now = 0.0;
+	// Unasked, the first row carries a detail; asked, its matched letters are
+	// marked.
+	let dark = ("dark", [Rgba::BLACK; 2]);
+	let light = ("light", [Rgba::WHITE; 2]);
+	let striped = ("striped", [Rgba::BLACK, Rgba::WHITE]);
+	let every = &[dark, light, striped][..];
+	for (layout, query, appearance, panes) in [
+		(Layout::default(), "", ThemePref::Light, every),
+		(Layout::default(), "", ThemePref::Dark, every),
+		(Layout::default(), "split", ThemePref::Light, every),
+		(Layout::default(), "split", ThemePref::Dark, every),
+		(Layout::Dock, "split", ThemePref::Light, &[light]),
+	] {
+		app.session.set_layout(layout);
+		app.render();
+		palette::set_query(&mut app, query);
+		app.session.set_appearance(appearance);
+		app.apply_theme(false);
+		super::picker::sync_style(&mut app);
+		// Blocks for a placeholder: their pixels are its ink, the field's end its
+		// ground.
+		let field = app.ui.query_all("#pal .ck-top input").unwrap()[0];
+		app.ui.set_attr(field, "placeholder", "\u{2588}\u{2588}");
+		for &(pane, [even, odd]) in panes {
+			for (row, &stripe) in stripes.iter().enumerate() {
+				let color = if row % 2 == 0 { even } else { odd };
+				app.ui.style(stripe).set(Property::BackgroundColor, color);
+			}
+			// Past the theme's and the rows' transitions.
+			for _ in 0..3 {
+				now += 500.0;
+				stencil_window::update(&mut app, now);
+				while headless::settle(Phase::Render) {}
+			}
+			let clear = app.ui.canvas_color();
+			app.ui.scene(&gpu, &mut renderer);
+			let (scene, glyphs) = app.ui.last_frame();
+			let frame = renderer.render_to_image(&gpu, scene, glyphs, SIZE.0, SIZE.1, 1.0, clear);
+
+			// The pane shows beside the card, dimmed.
+			let beside = |row: u32| {
+				Rgba::from(frame.pixel(4, row * STRIPE as u32 + 10))
+					.to_rgba8()
+					.rgb()
+					.contrast(Rgba::BLACK.to_rgba8().rgb())
+			};
+			for (row, color) in [(0, even), (1, odd)] {
+				assert_eq!(beside(row) > 4.5, color == Rgba::WHITE, "{appearance:?}: {pane} pane");
+			}
+
+			if query.is_empty() {
+				let rect = app.ui.rect(field).raw();
+				let y = (rect.y + rect.h / 2.0) as u32;
+				let at = |x: f32| Rgba::from(frame.pixel(x as u32, y)).to_rgba8().rgb();
+				let contrast = at(rect.x + 8.0).contrast(at(rect.x + rect.w - 8.0));
+				assert!(
+					contrast >= 4.5,
+					"{appearance:?} over a {pane} pane: the placeholder reads at {contrast:.2}:1"
+				);
+			}
+
+			let list = app.ui.query_all("#pal .ck-list").unwrap()[0];
+			let list = app.ui.rect(list).raw();
+			let selection = app
+				.ui
+				.query_all("#pal .ck-item[aria-selected='true']")
+				.unwrap();
+			for selector in TEXT {
+				let mut seen = 0;
+				for node in app.ui.query_all(selector).unwrap() {
+					let rect = app.ui.rect(node).raw();
+					let listed = selector.contains(".ck-list");
+					// The list's last 24 px fade out.
+					// Nor does a lone narrow letter show its ground; a `›` does.
+					let then = selector.ends_with(".kbd-then");
+					if rect.w < if then { 3.0 } else { 4.0 }
+						|| rect.h < 4.0
+						|| listed && (rect.y < list.y || rect.y + rect.h > list.y + list.h - 24.0)
+					{
+						continue;
+					}
+					seen += 1;
+					let docked = layout == Layout::Dock;
+					let selected = std::iter::successors(Some(node), |&node| app.ui.parent(node))
+						.any(|node| selection.contains(&node));
+					if then && (docked || selected) || docked && selected && selector.ends_with("mark") {
+						continue;
+					}
+					let mut ink = app.ui.node(node).style().computed.color(Property::Color);
+					for node in std::iter::successors(Some(node), |&node| app.ui.parent(node)) {
+						let style = app.ui.node(node).style();
+						ink = ink.fade(style.computed.number(Property::Opacity).unwrap_or(1.0));
+					}
+					// The ground is the median of each 10 px of the text's box:
+					// glyphs cover less than half.
+					let (top, bottom) = (rect.y.ceil() as u32, (rect.y + rect.h).floor() as u32);
+					let (left, right) = (rect.x.ceil() as u32, (rect.x + rect.w).floor() as u32);
+					for x in (left..right).step_by(10) {
+						let mut pixels: Vec<_> = (top..bottom)
+							.flat_map(|y| (x..(x + 10).min(right)).map(move |x| (x, y)))
+							.map(|(x, y)| Rgba::from(frame.pixel(x, y)).to_rgba8().rgb())
+							.collect();
+						let black = Rgba::BLACK.to_rgba8().rgb();
+						pixels.sort_by(|a, b| a.contrast(black).total_cmp(&b.contrast(black)));
+						let ground = pixels[pixels.len() / 2];
+						let drawn = Rgba::from(ground)
+							.premultiply()
+							.lerp(ink.with_alpha(1.0).premultiply(), ink.a())
+							.unpremultiply();
+						let contrast = drawn.to_rgba8().rgb().contrast(ground);
+						assert!(
+							contrast >= 4.5,
+							"{layout:?}, {appearance:?} over a {pane} pane: {selector} {:?} reads at \
+							 {contrast:.2}:1",
+							app.ui.text_content(node)
+						);
+					}
+				}
+				assert!(seen > 0 || query.is_empty(), "{appearance:?}: no {selector} in sight");
+			}
+		}
+	}
+}

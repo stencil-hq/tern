@@ -133,6 +133,10 @@
 			--ov-frost: none;
 			color: var(--t1);
 		}
+		/* the palette's ink keeps the frosted form at any Glass frost, as its card does off the dock (themes.css) */
+		#pal.tn-pal > .cmdk {
+			--glass-frost: 1;
+		}
 		/* a diagram on an ink sheet takes the sheet's ink, not the light theme's */
 		.tn-pane :is(.pk-sheet, .sf-ov-card, .sf-prefs.sf-window > .pf) .mmd {
 			--fig-fg: var(--t1);

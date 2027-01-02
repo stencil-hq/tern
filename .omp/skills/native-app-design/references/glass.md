@@ -48,11 +48,12 @@ Glass is a state, not a static skin:
 
 1. **Glass → solid as a surface rises or settles for reading.** Phone sheets start as modal glass at the partial detent and ramp to opaque `--bg-6` via `--ps-rise` as they rise to full height. Omp phone sheets and pickers are glass at the medium detent and solid at large. The workplane expand droplet grows as `glass(clear)` → modal glass → solid card once settled. A lifted glimpse turns glass while dragged so panes underneath show through, then settles back to solid on drop.
 2. **Held controls lift into `glass(clear)`.** Switches, sliders, and segmented thumbs stay solid at rest in the content layer and lift into `glass(clear)` only while pressed/dragged, returning to solid on release.
-3. **Unfocused window frosts.** On `html.inactive`, Tern switches `--pop-filter` and `--modal-filter` to `glass(frosted, var(--glass-tint))` so floating chrome visually recedes.
-4. **Increase Contrast goes solid.** Under `@media (prefers-contrast: more)`, floats take opaque `--bg-6` / `--bg-6`, `backdrop-filter: none`, and a contrasting `1px` border/outline (the kernel also forces frosted if a raw `glass()` remains).
-5. **Small glass flips with its backdrop; large glass never flips.** Small pills, bars, and tooltips set `-stencil-backdrop-sense: auto` so `:-stencil-backdrop-dark` flips `color-scheme` and `--glass-t1..4` ink. Menus, sidebars, palettes, and sheets keep the app's `color-scheme`.
-6. **Form with `formed%`, don't fade opacity.** Entrance keyframes ramp `backdrop-filter` from `glass(regular 0%)` (or `none`) to `var(--pop-filter)` / `var(--modal-filter)` while content fades on its own clock; exits unform the glass as the surface leaves.
-7. **Scroll-edge bands inside glass sheets stay plain blur.** Sticky headers or footers pinned inside a glass sheet use plain `blur()` (`--ov-frost`) or a `mask-image` fade — never a nested `glass()`.
+3. **The command palette stays frosted.** `#pal` sets `--modal-filter: glass(frosted, …)` at any Glass frost: its small quiet text falls under 4.5:1 on clearer glass over busy or opposite-toned panes.
+4. **Unfocused window frosts.** On `html.inactive`, Tern switches `--pop-filter` and `--modal-filter` to `glass(frosted, var(--glass-tint))` so floating chrome visually recedes.
+5. **Increase Contrast goes solid.** Under `@media (prefers-contrast: more)`, floats take opaque `--bg-6` / `--bg-6`, `backdrop-filter: none`, and a contrasting `1px` border/outline (the kernel also forces frosted if a raw `glass()` remains, as on the palette's card in the Dock layout).
+6. **Small glass flips with its backdrop; large glass never flips.** Small pills, bars, and tooltips set `-stencil-backdrop-sense: auto` so `:-stencil-backdrop-dark` flips `color-scheme` and `--glass-t1..4` ink. Menus, sidebars, palettes, and sheets keep the app's `color-scheme`.
+7. **Form with `formed%`, don't fade opacity.** Entrance keyframes ramp `backdrop-filter` from `glass(regular 0%)` (or `none`) to `var(--pop-filter)` / `var(--modal-filter)` while content fades on its own clock; exits unform the glass as the surface leaves.
+8. **Scroll-edge bands inside glass sheets stay plain blur.** Sticky headers or footers pinned inside a glass sheet use plain `blur()` (`--ov-frost`) or a `mask-image` fade — never a nested `glass()`.
 
 ## 5. Do / Don't CSS
 

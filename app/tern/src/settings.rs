@@ -905,10 +905,10 @@ pub struct Settings {
 	/// The blur radius behind [`Material::Clear`] (pt, 0–[`MAX_BLUR`], 0:
 	/// sharp).
 	pub blur:                    u8 = DEFAULT_BLUR,
-	/// How much floating glass (menus, popovers, the palette, dialogs)
-	/// frosts what lies behind it, 0–100 %: 0 clear, 50 regular, 100
-	/// frosted; larger glass frosts up to twice as much, past frosted
-	/// turning toward opaque (`--glass-frost`, `styles/themes.css`).
+	/// How much floating glass (menus, popovers, dialogs) frosts what lies
+	/// behind it, 0–100 %: 0 clear, 50 regular, 100 frosted; larger glass
+	/// frosts up to twice as much, past frosted turning toward opaque
+	/// (`--glass-frost`, `styles/themes.css`). The palette is always frosted.
 	pub glass_frost:             u8 = DEFAULT_GLASS_FROST,
 	/// Pane cards or flush panes.
 	pub density:                 Density,
