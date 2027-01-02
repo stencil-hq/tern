@@ -1597,7 +1597,9 @@ pub(super) fn open_link(app: &mut Tern, pane: u64, link: &Link) {
 		Link::Url { url, hyperlink: true } => {
 			super::open_hyperlink(app, pane, url, Modifiers::default())
 		},
-		Link::Url { url, hyperlink: false } => super::open_url(app, pane, url, Modifiers::default()),
+		Link::Url { url, hyperlink: false } => {
+			super::open_grid_url(app, pane, url, Modifiers::default())
+		},
 		Link::Id(id) => {
 			if let Some(place) = Place::live(&app.session, hosts::host_of(pane), *id) {
 				place.go(app);

@@ -504,6 +504,18 @@ impl Pips {
 		self.expanded == Some(id)
 	}
 
+	/// Expansion fills the owner's frame, not unrelated splits, unless the
+	/// owner is too small and placement falls back to the entire stage.
+	pub(super) fn covers(&self, id: u64, owner: u64) -> bool {
+		self.expanded.is_some_and(|expanded| {
+			expanded != id
+				&& self
+					.laid
+					.iter()
+					.any(|p| p.pane == expanded && (p.frame.stage || p.owner == owner))
+		})
+	}
+
 	/// Whether pane `id` is laid out as a `PiP` now.
 	pub fn floats(&self, id: u64) -> bool {
 		self.next.iter().chain(&self.laid).any(|p| p.pane == id)

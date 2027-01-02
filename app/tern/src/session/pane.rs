@@ -918,9 +918,7 @@ impl Pane {
 		self.hibernated = false;
 		self.waking = false;
 		self.hibernate_meta = None;
-		self.commands.handles.command_started();
-		self.agent.listed_omp_session = None;
-		self.agent.listed_acp_session = None;
+		self.forget_chat_handles();
 		self.cold_search = None;
 		self.pending_chunks.clear();
 		self.can_sleep = false;
@@ -2070,6 +2068,31 @@ impl Pane {
 				.with_extension("")
 				.join("local"),
 		)
+	}
+
+	pub(super) fn forget_chat_handles(&mut self) {
+		self.commands.handles.command_started();
+		self.agent.listed_omp_session = None;
+		self.agent.listed_acp_session = None;
+	}
+
+	/// A terminal-mode omp can report a session before this window attaches.
+	/// Its own per-message shell marks retire that handle, but its status
+	/// report still identifies it until the next prompt. A grid's user
+	/// variable, in contrast, can outlive the command.
+	pub(crate) fn runs_omp(&self) -> bool {
+		let reported = match self.commands.handles.handle {
+			Some(shell_events::SessionHandle::Omp(_)) => Some(true),
+			Some(shell_events::SessionHandle::Acp(_)) => Some(false),
+			None if self.agent.listed_omp_session.is_some() => Some(true),
+			None if self.agent.listed_acp_session.is_some() => Some(false),
+			None => None,
+		};
+		self.term.as_ref().is_some_and(|term| {
+			term.with_screen_summary(|s| {
+				s.live_omp || (!s.live_chat && reported.unwrap_or(s.status_app == Some("omp")))
+			})
+		})
 	}
 
 	/// Whether the pane shows an omp chat: its program's live surface speaks

@@ -2442,6 +2442,47 @@ fn drawn(app: &Tern) -> Vec<u64> {
 	panes
 }
 
+/// Panes in the active tab the user can see, excluding covered and
+/// offscreen panes even when their views stay mounted.
+pub(super) fn on_screen(app: &Tern) -> Vec<u64> {
+	let Some(tab) = app.session.tab() else {
+		return Vec::new();
+	};
+	let mut shown = tab.visible();
+	// The plane keeps sheets just beyond its edges mounted for their
+	// shadows. Their content must actually intersect the surface.
+	let plane = match tab.root {
+		Node::Leaf(id) if !tab.sheets.is_empty() => app
+			.stage
+			.pane_root(id)
+			.map(|root| app.ui.rect_now(root).raw()),
+		_ => None,
+	};
+	let front = tab.glimpse.map(|g| g.pane).or_else(|| match tab.root {
+		Node::Leaf(id) if !tab.sheets.is_empty() => super::workplane::xp::front(app, id),
+		_ => None,
+	});
+	shown.retain(|&id| {
+		if let Some(front) = front {
+			return id == front;
+		}
+		let pip = tab.pip(id);
+		(!app.session.solo || tab.leaf_of(id) == tab.focused_leaf())
+			&& !app.pip.covers(id, pip.map_or(id, |p| p.owner))
+			&& (pip.is_none() || app.pip.shows(id) || app.pip.on_screen(id))
+			&& (tab.sheets.is_empty()
+				|| plane
+					.zip(app.stage.pane_root(id))
+					.is_some_and(|(plane, root)| {
+						let overlap = plane.intersect(&app.ui.rect_now(root).raw());
+						!overlap.is_empty()
+							&& !app.ui.has_class(root, "away")
+							&& !super::chat_select::covered(&app.ui, root, root, overlap)
+					}))
+	});
+	shown
+}
+
 /// The pane with the keys on the stage: the front summoned pane, else the
 /// shown tab's focused one.
 fn keyed(app: &Tern) -> Option<u64> {

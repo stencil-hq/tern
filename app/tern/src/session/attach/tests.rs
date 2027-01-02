@@ -1192,13 +1192,17 @@ fn a_move_buffered_before_an_outage_gives_way_to_the_inspection_after_it() {
 	};
 	let cwd = |s: &Session| s.pane(id).expect("the pane").dir.path.clone();
 
-	// Moved to /a before the outage, unread; to /b during it.
+	// Moved to /a before the outage, unread; to /b and out of omp during it.
+	s.pane_mut(id).unwrap().commands.handles.handle =
+		Some(crate::session::shell_events::SessionHandle::Omp("/tmp/old.jsonl".into()));
 	let (second, relisted) = flume::unbounded();
+	s.forget_chat_handles(host);
 	s.ask_again(host, vec![moved("/a")], |_| Some(relisted));
 	assert_eq!(cwd(&s), PathBuf::from("/a"));
 	second.send(inspect("/b")).expect("send");
 	assert!(s.hear_host(host));
 	assert_eq!(cwd(&s), PathBuf::from("/b"), "the inspection after the outage stands");
+	assert!(!s.pane(id).unwrap().runs_omp(), "the shell is no longer running omp");
 
 	// Asked again, then moved to /c: the feed's move beats the answer.
 	let (third, relisted) = flume::unbounded();
@@ -1221,6 +1225,31 @@ fn a_move_buffered_before_an_outage_gives_way_to_the_inspection_after_it() {
 	s.hear_host(host);
 	let current = s.pane(id).unwrap();
 	assert!(!current.keep_awake && !current.can_sleep, "a new inspection can update the pin");
+
+	// ACP ended and omp started during the outage; a later inspection
+	// answering after omp quits must not put the shell back in the chat.
+	let (inbox, _written) = crate::session::tests::heard_pane(&mut s, id);
+	inbox.push(b"\x1b]133;C;cmdline=agent\x07");
+	s.poll();
+	s.pane_mut(id).unwrap().commands.handles.handle =
+		Some(crate::session::shell_events::SessionHandle::Acp("agent:old".into()));
+	let mut chat = inspect("/c");
+	chat.panes[0].omp_session_file = Some("/tmp/live.jsonl".into());
+	let (tx, rx) = flume::unbounded();
+	s.forget_chat_handles(host);
+	s.ask_again(host, Vec::new(), |_| Some(rx));
+	tx.send(chat).unwrap();
+	s.hear_host(host);
+	assert!(s.pane(id).unwrap().runs_omp());
+	let (tx, rx) = flume::unbounded();
+	s.ask_again(host, Vec::new(), |_| Some(rx));
+	inbox.push(b"\x1b]133;D;0\x07");
+	s.poll();
+	let mut stale = inspect("/c");
+	stale.panes[0].omp_session_file = Some("/tmp/live.jsonl".into());
+	tx.send(stale).unwrap();
+	s.hear_host(host);
+	assert!(!s.pane(id).unwrap().runs_omp());
 }
 
 #[test]

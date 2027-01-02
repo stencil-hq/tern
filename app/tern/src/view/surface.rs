@@ -3623,7 +3623,7 @@ pub fn answer(app: &mut Tern, asks: Vec<Ask>) {
 			Ask::Note { pane, owner, id, act } => {
 				crate::plugins::notes::event(app, pane, &owner, &id, act);
 			},
-			Ask::Open { pane, target, mods } => super::open_url(app, pane, &target, mods),
+			Ask::Open { pane, target, mods } => super::open_grid_url(app, pane, &target, mods),
 			Ask::OpenOutputPath { pane, cwd, paths, mods, owner } => {
 				let pane = app.session.mirror_host(pane).unwrap_or(pane);
 				super::termlinks::open_output_path(
@@ -3637,7 +3637,7 @@ pub fn answer(app: &mut Tern, asks: Vec<Ask>) {
 			},
 			Ask::OpenRow { pane, target } => {
 				app.ui.clear_selection();
-				super::open_url(app, pane, &target, Modifiers::default());
+				super::open_grid_url(app, pane, &target, Modifiers::default());
 			},
 			Ask::ReviewChanges { pane } => {
 				if app.session.focus_id() != Some(pane) {

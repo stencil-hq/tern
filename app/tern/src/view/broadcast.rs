@@ -16,36 +16,15 @@ use super::Tern;
 /// Workplane's ring and a glimpse's covered tab stay out. A terminal is a
 /// running program's grid that is no chat (an agent, a plugin block).
 fn terminals(app: &Tern) -> Vec<u64> {
-	let Some(tab) = app.session.tab() else {
-		return Vec::new();
-	};
-	let mut shown = tab.visible();
-	// A glimpse or an expanded PiP covers the whole tab.
-	let front = tab
-		.glimpse
-		.map(|g| g.pane)
-		.or_else(|| shown.iter().copied().find(|&id| app.pip.expanded_is(id)));
+	let mut shown = super::stage::on_screen(app);
 	shown.retain(|&id| {
-		let hidden = match front {
-			Some(front) => id != front,
-			None => {
-				(app.session.solo && tab.leaf_of(id) != tab.focused_leaf())
-					|| (tab.pip(id).is_some() && !app.pip.shows(id) && !app.pip.on_screen(id))
-					|| (!tab.sheets.is_empty()
-						&& app
-							.stage
-							.pane_root(id)
-							.is_none_or(|root| app.ui.has_class(root, "away")))
-			},
-		};
-		!hidden
-			&& app.session.pane(id).is_some_and(|p| {
-				p.body.is_program()
-					&& p.plugin.is_none()
-					&& p.term.is_some()
-					&& !p.hibernated
-					&& !p.is_agent()
-			})
+		app.session.pane(id).is_some_and(|p| {
+			p.body.is_program()
+				&& p.plugin.is_none()
+				&& p.term.is_some()
+				&& !p.hibernated
+				&& !p.is_agent()
+		})
 	});
 	shown
 }

@@ -344,6 +344,12 @@ fn put_rect(app: &mut Tern, node: NodeId, r: Rect) {
 		.set(Property::Height, Length::Px(r.h));
 }
 
+/// The pane expanded over the plane, obscuring its other sheets and tiles.
+pub(in crate::view) fn front(app: &Tern, id: u64) -> Option<u64> {
+	let view = app.stage.registered::<super::WorkplaneView>(id)?;
+	Some(view.xp.cur.as_ref()?.target.pane())
+}
+
 /// The open surface of Workplane `id`, while it is surface `serial`.
 fn current(app: &Tern, id: u64, serial: u64) -> Option<&Open> {
 	app.stage

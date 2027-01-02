@@ -172,7 +172,9 @@ impl Session {
 		// screen starts without it.
 		#[cfg(desktop)]
 		{
-			moving.agent.listed_omp_session = moving.omp_session().map(str::to_owned);
+			if moving.runs_omp() {
+				moving.agent.listed_omp_session = moving.omp_session().map(str::to_owned);
+			}
 			moving.agent.listed_acp_session = moving.acp_session().map(str::to_owned);
 		}
 		// Its inbox entries stay behind, and with them what tells an agent's

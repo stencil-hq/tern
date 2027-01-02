@@ -22,6 +22,11 @@ browser. Tern for localhost opens only links to `localhost`, `127.0.0.1` and
 links outside pages: one you click inside a browser block stays in browser
 blocks, whatever site it goes to.
 
+When a link in omp opens in Tern's browser, it opens in a new tab in a
+browser block visible in the same Tern tab. If several match the host and
+profile, Tern uses the one you focused last. It skips blocks controlled
+by scripts and opens a new block if none match.
+
 On macOS and Linux, a block's profile chip, in the address bar, picks where
 it keeps cookies, logins and caches. Settings › General › Browser › Website
 data for new browser blocks sets the default: one store for all, one per

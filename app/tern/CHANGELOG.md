@@ -13,6 +13,10 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Changed
+
+- Clicking a web link in omp opens a new tab in a visible browser block instead of splitting the pane again
+
 ## 1.1.0
 
 ### Added

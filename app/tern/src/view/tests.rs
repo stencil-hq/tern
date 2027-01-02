@@ -739,6 +739,122 @@ fn web_links_open_where_the_setting_sends_their_host() {
 	}
 }
 
+#[test]
+fn omp_web_links_open_tabs_in_the_last_visible_browser_without_replacing_pages() {
+	use stencil_ui::Modifiers;
+
+	use crate::{
+		session::{Session, file::Where, tests::heard_pane},
+		settings::{BrowserData, LinkTarget, Settings},
+	};
+
+	let settings = Settings {
+		shell: String::from("/bin/sh"),
+		link_target: LinkTarget::Tern,
+		..Settings::default()
+	};
+	let mut app = super::Tern::new(Session::new(settings, std::env::temp_dir(), true));
+	let chat = app.session.focus_id().unwrap();
+	let (_inbox, _written) = heard_pane(&mut app.session, chat);
+	let term = app.session.pane_mut(chat).unwrap().term.as_mut().unwrap();
+	term
+		.screen_mut()
+		.feed(b"\x1b_tsp;o;{\"id\":\"s1\",\"mode\":\"screen\",\"role\":\"omp.session\"}\x1b\\");
+	let click = |app: &mut super::Tern, url: &str| {
+		super::open_grid_url(app, chat, url, Modifiers::default());
+		app.session.focus_id().unwrap()
+	};
+	let pages = |app: &super::Tern, id| {
+		let tabs = app.session.pane(id).unwrap().tabs().unwrap();
+		tabs
+			.iter()
+			.map(|(_, page)| page.url.clone())
+			.collect::<Vec<_>>()
+	};
+
+	let hidden = app.session.new_browser("https://away.example/", Where::Tab);
+	app.session.focus(chat);
+	let first = click(&mut app, "https://first.example/");
+	assert_ne!(first, hidden);
+	assert_eq!(app.session.visible().len(), 2);
+	assert_eq!(click(&mut app, "https://second.example/"), first);
+	assert_eq!(app.session.visible().len(), 2);
+	assert_eq!(pages(&app, first), ["https://first.example/", "https://second.example/"]);
+	assert_eq!(app.session.browser_showing("https://second.example/"), Some(first));
+
+	let other = app
+		.session
+		.new_browser("https://other.example/", Where::Beside);
+	app.session.focus(first);
+	app.session.focus(chat);
+	assert_eq!(click(&mut app, "https://third.example/"), first);
+	assert_eq!(pages(&app, other), ["https://other.example/"]);
+	assert_eq!(pages(&app, hidden), ["https://away.example/"]);
+
+	#[cfg(native)]
+	{
+		let drive = serde_json::json!({ "op": "dialogs", "block": first, "policy": "default" });
+		super::automation::call(&mut app, &mlua::Lua::new(), 1, &drive);
+		assert_eq!(click(&mut app, "https://fourth.example/"), other);
+		assert_eq!(app.session.browser_showing("https://third.example/"), Some(first));
+	}
+
+	app.session.settings.browser_data = BrowserData::Profile(String::from("Work"));
+	let work = click(&mut app, "https://work.example/");
+	assert!(![first, other, hidden].contains(&work));
+	assert_eq!(pages(&app, work), ["https://work.example/"]);
+
+	// Plugin opens use the focus for placement, not as a click in the chat.
+	app.session.focus(chat);
+	super::open_url(&mut app, chat, "https://plugin.example/", Modifiers::default());
+	assert_ne!(
+		app.session
+			.browser_showing("https://plugin.example/")
+			.unwrap(),
+		work
+	);
+	assert_eq!(pages(&app, work), ["https://work.example/"]);
+}
+
+#[test]
+fn a_tmux_omp_link_uses_its_hosts_visible_browser_but_not_a_hidden_split() {
+	use crate::{
+		daemon::wire::TmuxView,
+		session::{
+			Session,
+			file::Where,
+			tests::heard_pane,
+			tmux::{Mirror, Tmux},
+		},
+		settings::{LinkTarget, Settings},
+	};
+
+	let settings = Settings { link_target: LinkTarget::Tern, ..Settings::default() };
+	let mut app = super::Tern::new(Session::new(settings, std::env::temp_dir(), true));
+	let host = app.session.focus_id().unwrap();
+	let (_inbox, _written) = heard_pane(&mut app.session, host);
+	let pane = app.session.pane_mut(host).unwrap();
+	let mut term = pane.term.take().unwrap();
+	term
+		.screen_mut()
+		.feed(b"\x1b]133;A\x07\x1b]133;C;cmdline=omp\x07\x1b]7501;state=working:app=omp\x07");
+	let id = host + 1000;
+	let view = TmuxView { mirrors: vec![id], ..TmuxView::default() };
+	pane.tmux = Some(Tmux { view, mirrors: vec![Mirror { id, term: Some(term) }] });
+	let browser = app
+		.session
+		.new_browser("https://one.example/", Where::Beside);
+	let click = |app: &mut super::Tern, url: &str| {
+		app.session.focus(host);
+		super::open_grid_url(app, id, url, stencil_ui::Modifiers::default());
+		app.session.browser_showing(url).unwrap()
+	};
+	assert_eq!(click(&mut app, "https://two.example/"), browser);
+	app.session.solo = true;
+	assert_ne!(click(&mut app, "https://three.example/"), browser);
+	assert_eq!(app.session.browser_showing("https://two.example/"), Some(browser));
+}
+
 /// Live edits parse without errors, whether the source parser reads
 /// declarations with their rules or separately.
 #[test]

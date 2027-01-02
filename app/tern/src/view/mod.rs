@@ -1716,7 +1716,7 @@ fn handle_term_action(app: &mut Tern, id: u64, action: TermAction) {
 		TermAction::Typed => grid_typed(app, id),
 		TermAction::Selected => grid_selected(app, id),
 		TermAction::CopyPromptDirectory => commands::copy_working_directory(app, id),
-		TermAction::OpenUrl { url, mods } => open_url(app, id, &url, mods),
+		TermAction::OpenUrl { url, mods } => open_grid_url(app, id, &url, mods),
 		TermAction::LinkRested(url) => link_rested(app, id, &url),
 		TermAction::OpenHyperlink { url, mods } => open_hyperlink(app, id, &url, mods),
 		TermAction::Output(text) => commands::open_output(app, id, text),
@@ -1742,8 +1742,7 @@ fn grid_menu(app: &mut Tern, id: u64, mut menu: GridMenu) {
 			.grid(&app.ui, id)
 			.and_then(|grid| grid.command_under(&app.ui, menu.y));
 	}
-	let id = host.unwrap_or(id);
-	if term_blocks::sha_menu(app, id, menu.x, menu.y) {
+	if term_blocks::sha_menu(app, host.unwrap_or(id), menu.x, menu.y) {
 		return;
 	}
 	let copy = tern_surface::EditOp::Command(stencil_ui::EditCommand::Copy);
@@ -1965,11 +1964,39 @@ pub(super) fn open_url(app: &mut Tern, id: u64, url: &str, mods: stencil_ui::Mod
 	open_url_from(app, id, url, mods, LinkOrigin::InApp);
 }
 
+/// Only a link in a grid or its surface comes from the chat. A plugin or
+/// popover may use the focused pane for placement without being part of it.
+fn open_grid_url(app: &mut Tern, id: u64, url: &str, mods: stencil_ui::Modifiers) {
+	let (id, origin) = pane_link(&app.session, id);
+	open_url_from(app, id, url, mods, origin);
+}
+
 /// A plugin can change the target, but not where the request came from.
 #[derive(Clone, Copy)]
 enum LinkOrigin {
 	InApp,
+	Omp,
 	System,
+}
+
+/// A tmux overlay supplies the link, but its host supplies the placement.
+fn pane_link(session: &Session, id: u64) -> (u64, LinkOrigin) {
+	let (pane, omp) = if let Some(host) = session.mirror_host(id) {
+		let omp = session.mirror_term(id).is_some_and(|term| {
+			term.with_screen_summary(|s| s.live_omp || (!s.live_chat && s.status_app == Some("omp")))
+		});
+		(host, omp)
+	} else {
+		(id, session.pane(id).is_some_and(crate::session::Pane::runs_omp))
+	};
+	(
+		pane,
+		if omp {
+			LinkOrigin::Omp
+		} else {
+			LinkOrigin::InApp
+		},
+	)
 }
 
 fn open_url_from(
@@ -1979,8 +2006,6 @@ fn open_url_from(
 	mods: stencil_ui::Modifiers,
 	origin: LinkOrigin,
 ) {
-	// A link in a tmux pane mirror's overlay opens from its host pane.
-	let id = app.session.mirror_host(id).unwrap_or(id);
 	if app.is_embed() || !routed_link(app, id, url, mods, origin) {
 		follow_link(app, id, url, mods, true, origin);
 	}
@@ -1999,7 +2024,7 @@ fn link_rested(app: &mut Tern, id: u64, url: &str) {
 /// [`open_url`] once [`ask::hyperlink`] allows it.
 fn open_hyperlink(app: &mut Tern, id: u64, url: &str, mods: stencil_ui::Modifiers) {
 	let link = url.to_owned();
-	ask::hyperlink(app, url, move |app| open_url(app, id, &link, mods));
+	ask::hyperlink(app, url, move |app| open_grid_url(app, id, &link, mods));
 }
 
 /// omp's subagent view goes up to the subagent's parent, as its crumb
@@ -2176,8 +2201,7 @@ fn follow_link(
 	#[cfg(desktop)]
 	if app.session.settings.forward_localhost_links && app.session.forwards_page(host, url) {
 		if mods.alt {
-			app.session.focus(id);
-			browser::open(app, url);
+			open_link_in_tern(app, id, url, origin);
 		} else {
 			browser::open_forwarded(app, host, url);
 		}
@@ -2185,8 +2209,7 @@ fn follow_link(
 	}
 	let in_tern = app.session.settings.link_target.in_tern(url);
 	if browser::is_web(url) && in_tern != (mods.alt && !github_page) {
-		app.session.focus(id);
-		browser::open(app, url);
+		open_link_in_tern(app, id, url, origin);
 	} else if plugin_scheme(url) {
 		tracing::info!(url, "no plugin claimed the link; dropped");
 	} else {
@@ -2206,6 +2229,41 @@ fn follow_link(
 			_ => app.system.open_url(url),
 		}
 	}
+}
+
+/// An omp link opens next to the shown page in the browser block used
+/// last. Explicit splits and links handed to Tern by the system stay separate.
+fn open_link_in_tern(app: &mut Tern, id: u64, url: &str, origin: LinkOrigin) {
+	app.session.focus(id);
+	if matches!(origin, LinkOrigin::Omp)
+		&& let Some((block, after)) = omp_link_tab(app, id)
+		&& app.session.open_web_tab(block, url, after)
+	{
+		app.session.focus(block);
+		app.render();
+	} else {
+		browser::open(app, url);
+	}
+}
+
+/// Stay in the same tab, on the same host and in the store a new block
+/// would use. Switching a driven block's page would redirect its script.
+fn omp_link_tab(app: &Tern, id: u64) -> Option<(u64, u64)> {
+	use crate::session::hosts::host_of;
+
+	let session = &app.session;
+	let host = host_of(id);
+	let profile = session.new_page_profile(&session.start_dir(), host);
+	stage::on_screen(app)
+		.into_iter()
+		.filter_map(|block| {
+			let tabs = session.pane(block)?.tabs()?;
+			(host_of(block) == host
+				&& tabs.shown().profile == profile
+				&& !app.automation.drives(block))
+			.then_some((block, tabs.shown_key()))
+		})
+		.max_by_key(|&(block, _)| session.focus_recency(block))
 }
 
 /// Scrolls pane `id` to the Markdown heading link fragment `fragment`

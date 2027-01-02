@@ -273,6 +273,8 @@ pub fn hold(app: &mut Tern, id: u64, x: f32, y: f32) -> bool {
 /// link or one that is a path previews its file, anything else the URL.
 /// It grows from the link the phone marks there, else from the point.
 pub fn link(app: &mut Tern, id: u64, url: String, hyperlink: bool, x: f32, y: f32) {
+	let source = id;
+	let id = app.session.mirror_host(source).unwrap_or(source);
 	let at = termlinks::held(app, id, x, y)
 		.map_or_else(|| Rect::new(x - 24.0, y - 10.0, 48.0, 20.0), |(_, at)| at);
 	let host = hosts::host_of(id);
@@ -289,7 +291,7 @@ pub fn link(app: &mut Tern, id: u64, url: String, hyperlink: bool, x: f32, y: f3
 			let dir = termlinks::kind(app, &file) == Some(Kind::Dir);
 			Target::Path { file, written, line, col, dir }
 		},
-		None => Target::Url { url, hyperlink },
+		None => return open(app, source, Target::Url { url, hyperlink }, at),
 	};
 	open(app, id, target, at);
 }
@@ -716,13 +718,15 @@ fn act(app: &mut Tern, a: Act) {
 		(Act::Share, target) => share(app, &target, card),
 		(Act::OpenTern, Target::Url { url, hyperlink }) => {
 			via(app, url, hyperlink, move |app, url| {
+				let (pane, origin) = super::pane_link(&app.session, pane);
 				if !super::github::route(app, pane, &url) {
-					browser::open(app, &url);
+					super::open_link_in_tern(app, pane, &url, origin);
 				}
 			});
 		},
 		(Act::OpenBrowser, Target::Url { url, hyperlink }) => {
 			via(app, url, hyperlink, move |app, url| {
+				let pane = app.session.mirror_host(pane).unwrap_or(pane);
 				if !super::routed_link(app, pane, &url, Modifiers::default(), super::LinkOrigin::InApp)
 				{
 					app.system.open_url(url);
@@ -842,6 +846,51 @@ mod tests {
 	use std::fmt::Write as _;
 
 	use super::*;
+
+	#[test]
+	fn open_in_tern_reuses_a_browser_only_while_the_terminal_runs_omp() {
+		use crate::{
+			session::{Session, file::Where, tests::heard_pane},
+			settings::Settings,
+		};
+
+		let mut app = Tern::new(Session::new(Settings::default(), std::env::temp_dir(), true));
+		let chat = app.session.focus_id().unwrap();
+		let (inbox, _written) = heard_pane(&mut app.session, chat);
+		let browser = app
+			.session
+			.new_browser("https://first.example/", Where::Beside);
+		let open_url = |app: &mut Tern, url: &str| {
+			app.session.focus(chat);
+			link(app, chat, url.into(), false, 100.0, 100.0);
+			act(app, Act::OpenTern);
+			app.session.browser_showing(url).unwrap()
+		};
+
+		// The daemon can report a command which began before we attached.
+		app.session.pane_mut(chat).unwrap().agent.listed_omp_session = Some("/tmp/s.jsonl".into());
+		assert_eq!(open_url(&mut app, "https://attached.example/"), browser);
+		inbox.push(b"\x1b]133;C;cmdline=sh\x07");
+		app.session.poll();
+		assert_ne!(open_url(&mut app, "https://plain.example/"), browser);
+		app.session.focus(browser);
+
+		inbox.push(b"\x1b]133;C;cmdline=omp\x07\x1b]1337;SetUserVar=omp_session_file=L3RtcC9zZXNzaW9uLmpzb25s\x07");
+		app.session.poll();
+		assert_eq!(open_url(&mut app, "https://second.example/"), browser);
+		inbox.push(b"\x1b]133;D;0\x07");
+		app.session.poll();
+		assert_ne!(open_url(&mut app, "https://shell.example/"), browser);
+
+		app.session.focus(browser);
+		inbox.push(b"\x1b]133;A\x07\x1b]133;C;cmdline=omp\x07\x1b]7501;state=working:app=omp\x07");
+		inbox.push(b"\x1b]133;A\x07\x1b]133;B\x07hi\x1b]133;C\x07\x1b]133;D;0\x07\x1b]7501;state=done:app=omp\x07");
+		app.session.poll();
+		assert_eq!(open_url(&mut app, "https://reply.example/"), browser);
+		inbox.push(b"\x1b]133;D;0\x07\x1b]133;A\x07");
+		app.session.poll();
+		assert_ne!(open_url(&mut app, "https://prompt.example/"), browser);
+	}
 
 	#[test]
 	fn the_lines_around_the_linked_one_are_kept() {
