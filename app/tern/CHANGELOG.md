@@ -212,6 +212,7 @@ versions (`src/changelog.rs`).
 - A file reopened while still opening, or opened just as another window closed it, could stay empty, stop updating or no longer save what you typed
 - Zooming or changing a setting could undo unrelated changes made in `settings.json` or from the tray, and another window could undo resizing the Files pane
 - Full-screen windows on macOS and Windows came back from an update or restart out of full screen, sometimes on another display and too large to move; windows also no longer jump from the default position when their saved one is ready at launch
+- Deeply nested braces in a file search pattern could crash Tern
 - Edit predictions could linger after Select All, a caret jump or typing over them on a phone, letting Tab insert text at the old spot, and could appear in unfocused editors or after being turned off in Settings
 - Edit predictions could take over Tab in a snippet or fail to appear after an IME or the Command Palette; they and inline AI could trigger from rendered Markdown's hidden source or include snippets from closed files
 - The cursor takes the color a program or shell sets for it, and keeps it when a window reattaches

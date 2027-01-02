@@ -530,6 +530,42 @@ fn compile_glob(raw: &str) -> Result<Option<GlobPattern>, SearchError> {
 
 /// Translates glob syntax into regex syntax.
 fn glob_to_regex(pat: &str, out: &mut String) {
+	// Only unmatched opens are literal. Find them once, rather than scanning
+	// the rest of the pattern again at each nested alternative.
+	let mut opens = Vec::new();
+	let mut classes = Vec::new();
+	let mut class_end = 0;
+	let mut scanned = 0;
+	for (i, ch) in pat.match_indices(['{', '}', '[']) {
+		if i < class_end {
+			continue;
+		}
+		match ch {
+			"{" => opens.push(i),
+			"}" => {
+				opens.pop();
+			},
+			_ if i >= scanned => {
+				// Alternatives are split before classes are parsed. A class
+				// cannot borrow its closing bracket from the next alternative.
+				let rest = &pat[i + 1..];
+				let end = if opens.is_empty() {
+					rest.find(']')
+				} else {
+					rest.find([']', ',', '}'])
+				};
+				scanned = end.map_or(pat.len(), |n| i + 1 + n);
+				if pat.as_bytes().get(scanned) == Some(&b']') {
+					class_end = scanned;
+					classes.push((i, scanned));
+				}
+			},
+			_ => {},
+		}
+	}
+	let mut literals = opens.into_iter().peekable();
+	let mut classes = classes.into_iter().peekable();
+	let mut depth = 0;
 	let bytes = pat.as_bytes();
 	let mut i = 0;
 	while i < bytes.len() {
@@ -552,25 +588,26 @@ fn glob_to_regex(pat: &str, out: &mut String) {
 				i += 1;
 			},
 			'{' => {
-				if let Some(close) = find_matching_brace(&pat[i..]) {
-					let inner = &pat[i + 1..i + close];
-					out.push_str("(?:");
-					for (idx, part) in split_brace_alternatives(inner).into_iter().enumerate() {
-						if idx > 0 {
-							out.push('|');
-						}
-						glob_to_regex(part, out);
-					}
-					out.push(')');
-					i += close + 1;
-				} else {
+				if literals.next_if_eq(&i).is_some() {
 					out.push_str(r"\{");
-					i += 1;
+				} else {
+					out.push_str("(?:");
+					depth += 1;
 				}
+				i += 1;
+			},
+			',' if depth > 0 => {
+				out.push('|');
+				i += 1;
+			},
+			'}' if depth > 0 => {
+				out.push(')');
+				depth -= 1;
+				i += 1;
 			},
 			'[' => {
-				if let Some(close) = pat[i + 1..].find(']') {
-					let class = &pat[i + 1..i + 1 + close];
+				if let Some((_, close)) = classes.next_if(|&(start, _)| start == i) {
+					let class = &pat[i + 1..close];
 					out.push('[');
 					if let Some(neg) = class.strip_prefix('!').or_else(|| class.strip_prefix('^')) {
 						out.push('^');
@@ -579,7 +616,7 @@ fn glob_to_regex(pat: &str, out: &mut String) {
 						out.push_str(class);
 					}
 					out.push(']');
-					i += close + 2;
+					i = close + 1;
 				} else {
 					out.push_str(r"\[");
 					i += 1;
@@ -596,42 +633,6 @@ fn glob_to_regex(pat: &str, out: &mut String) {
 			},
 		}
 	}
-}
-
-fn find_matching_brace(s: &str) -> Option<usize> {
-	let mut depth = 0usize;
-	for (i, ch) in s.char_indices() {
-		match ch {
-			'{' => depth += 1,
-			'}' => {
-				depth = depth.saturating_sub(1);
-				if depth == 0 {
-					return Some(i);
-				}
-			},
-			_ => {},
-		}
-	}
-	None
-}
-
-fn split_brace_alternatives(s: &str) -> Vec<&str> {
-	let mut parts = Vec::new();
-	let mut depth = 0usize;
-	let mut start = 0usize;
-	for (i, ch) in s.char_indices() {
-		match ch {
-			'{' => depth += 1,
-			'}' => depth = depth.saturating_sub(1),
-			',' if depth == 0 => {
-				parts.push(&s[start..i]);
-				start = i + 1;
-			},
-			_ => {},
-		}
-	}
-	parts.push(&s[start..]);
-	parts
 }
 
 #[cfg(native)]
@@ -1435,6 +1436,27 @@ mod native {
 			assert_eq!(lines[1].column, 1);
 			assert_eq!(lines[1].text, "");
 			assert!(lines[1].ranges.is_empty());
+		}
+
+		#[test]
+		fn nested_globs_keep_literals_and_report_the_regex_nesting_limit() {
+			let split = GlobFilter::compile(&["{file[,file]}.rs".into()], &[]).unwrap();
+			assert!(split.matches("file[.rs"));
+			assert!(split.matches("file].rs"));
+			assert!(!split.matches("file,.rs"));
+			let many = format!("{{{}last}}", "[,".repeat(1000));
+			let filter = GlobFilter::compile(&[many], &[]).unwrap();
+			assert!(filter.matches("last"));
+			assert!(filter.matches("["));
+			let filter = GlobFilter::compile(&["{src,{lib,bin}}/**/[{},]*.rs".into()], &[]).unwrap();
+			assert!(filter.matches("lib/sub/{file.rs"));
+			assert!(filter.matches("bin/,file.rs"));
+			assert!(!filter.matches("other/}file.rs"));
+			let filter = GlobFilter::compile(&["{x{a,b}".into()], &[]).unwrap();
+			assert!(filter.matches("{xb"));
+			assert!(!filter.matches("xa"));
+			let deep = format!("{}a{}", "{".repeat(1024), "}".repeat(1024));
+			assert!(GlobFilter::compile(&[], &[deep]).is_err());
 		}
 
 		#[test]
