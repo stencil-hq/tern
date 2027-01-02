@@ -310,6 +310,7 @@ ends that happened meanwhile (at most 64 per plugin). The payload:
 | `command_finished` | `(ev, cx)` | `{pane: number, line: string, status: number, took_ms: number}` |
 | `cwd` | `(ev, cx)` | `{pane: number, path: string}` |
 | `title` | `(ev, cx)` | `{pane: number, title: string}` |
+| `editor_changed` | `(ev, cx)` | `{pane: number?, surface: string?, node: string?, text: string?}` |
 | `agent_state` | `(ev, cx)` | `{pane: number, old: string?, new: string}` |
 | `status_changed` | `(ev, cx)` | `{pane: number, state: string, outcome: string?}` |
 | `review_changed` | `(ev, cx)` | `{pane: number}` |
@@ -421,6 +422,19 @@ by the window, from the start report it saw to the finish report.
 
 As the host events of the same name, for every pane in this window's
 sessions. A remote pane's `path` is a path on its host.
+
+### `editor_changed`
+
+The focused pane's editable dock composer is reported when it appears,
+including after plugin load or reload, and when its pane, surface, editor
+node or text changes. Local typing can arrive before the program echoes
+it; programmatic replacements also count. Moving only the caret or
+selection does not. Changes can coalesce to the latest rendered state.
+
+Check `ev.surface` and `ev.node` before using `ev.text`. An empty string is an
+empty draft. An empty event table means the composer is no longer available:
+clear any marks on the previously active pane. Secret, read-only and modal
+editors are excluded. The event doesn't require a timer or a surface read.
 
 ### `agent_state`
 

@@ -573,6 +573,20 @@ impl View {
 		Some(Draft { node: node.to_owned(), text, cursor, attachments })
 	}
 
+	/// Inspect the editable dock composer without copying its text or reading
+	/// attachments. Includes local edits awaiting their program echo; skips
+	/// secret, modal and read-only editors just like [`View::draft`].
+	pub fn with_composer_text<T>(
+		&self,
+		ui: &stencil_ui::Document,
+		read: impl FnOnce(&str, &str) -> T,
+	) -> Option<T> {
+		let st = self.st.borrow();
+		let (node, m) = composer_editor(ui, &st)?;
+		let (text, _) = kinds::editor::editable(ui, m)?;
+		Some(read(node, text))
+	}
+
 	/// Whether [`View::draft`] has a draft now, without copying its text or
 	/// reading its attachments.
 	pub fn has_draft(&self, ui: &stencil_ui::Document) -> bool {

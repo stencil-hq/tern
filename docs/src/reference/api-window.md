@@ -1098,6 +1098,7 @@ a fresh `cx`, except `window_start`, which receives only `cx`.
 | `command_finished` | `({pane, line, status, took_ms}, cx)` |
 | `cwd` | `({pane, path}, cx)` |
 | `title` | `({pane, title}, cx)` |
+| `editor_changed` | `(ev: EditorChangedEvent, cx)`: the focused dock composer's pane, surface, node or text changed; an empty table when it disappears. See [editor changes](events.md#editor_changed). |
 | `agent_state` | `({pane, old, new}, cx)`: an agent's state, as `cx.agents:list()` gives it (`working`, `waiting_input`, `idle`, `exited`), changed; `old` is `nil` for an agent new since the last look |
 | `status_changed` | `({pane, state, outcome?}, cx)`: what a pane's program reports it is doing (OSC 7501) changed, in any pane, local or remote: `state` is `working`, `waiting_input` or `idle`, `outcome` `done` or `error` once it said how its work ended; `cx.session:panes()` gives the same as `status` ([Events](events.md#status_changed)) |
 | `review_changed` | `({pane}, cx)`: a review of a local repository opened, or shows another source, side or file, or other files marked reviewed; read it with `cx.git:review(ev.pane)` |

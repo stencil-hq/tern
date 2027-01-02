@@ -2540,7 +2540,7 @@ pub fn has_content(ui: &Document, m: &Mounted) -> bool {
 }
 
 /// [`content`], borrowed from editor `m`.
-fn editable<'m>(ui: &Document, m: &'m Mounted) -> Option<(&'m str, usize)> {
+pub(crate) fn editable<'m>(ui: &Document, m: &'m Mounted) -> Option<(&'m str, usize)> {
 	let ed = m.get::<Ed>()?;
 	if ed.modal || ed.secret.is_some() || !ed.ahead.kept.is_empty() {
 		return None;

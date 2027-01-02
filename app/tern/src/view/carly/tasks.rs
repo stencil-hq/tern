@@ -1354,6 +1354,7 @@ fn deliver(app: &mut Tern, events: &[Event]) {
 			Event::StatusChanged { .. }
 			| Event::PaneExited { .. }
 			| Event::PaneAlertChanged { .. }
+			| Event::EditorChanged
 			| Event::ReviewChanged { .. }
 			| Event::GitChanged { .. }
 			| Event::SettingsChanged

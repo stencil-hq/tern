@@ -80,7 +80,7 @@ const CALL: Duration = Context::Window.budget();
 /// Most inputs a formatter's cache keeps before it starts over.
 const CACHE_MAX: usize = 256;
 /// The `tern.on` names the window context knows.
-const EVENTS: [&str; 32] = [
+const EVENTS: [&str; 33] = [
 	"window_start",
 	"locale",
 	"canvas_action",
@@ -91,6 +91,7 @@ const EVENTS: [&str; 32] = [
 	"editor_hover",
 	"budget",
 	"agent_state",
+	"editor_changed",
 	"status_changed",
 	"review_changed",
 	"git_changed",
@@ -127,6 +128,8 @@ pub struct Window {
 	/// The chrome formatters' results, dropped on a reload, locale change,
 	/// registration or `tern.chrome.refresh`, and pending failures.
 	chrome:   ChromeCache,
+	/// Only the current focused composer while an editor listener exists.
+	editor:   Option<Composer>,
 	/// The `agent_state` polling.
 	agents:   AgentWatch,
 	/// What reviews last showed, while a plugin listens to
@@ -1394,7 +1397,7 @@ fn pane_value(lua: &Lua, pane: &PaneInput, value: &serde_json::Value) -> mlua::R
 }
 
 /// `event`'s payload.
-fn event_table(lua: &Lua, event: &Event) -> mlua::Result<Table> {
+fn event_table(lua: &Lua, event: &Event, editor: Option<&Composer>) -> mlua::Result<Table> {
 	let t = lua.create_table()?;
 	match event {
 		Event::Focus { pane, tab } => {
@@ -1446,6 +1449,14 @@ fn event_table(lua: &Lua, event: &Event) -> mlua::Result<Table> {
 			t.set("outcome", state.outcome())?;
 		},
 		Event::GitChanged { repo } => t.set("repo", repo.as_str())?,
+		Event::EditorChanged => {
+			if let Some(editor) = editor {
+				t.set("pane", lua_id(editor.pane))?;
+				t.set("surface", editor.surface.as_str())?;
+				t.set("node", editor.node.as_str())?;
+				t.set("text", editor.text.as_str())?;
+			}
+		},
 		Event::SettingsChanged => {},
 		Event::FloatMoved { pane, tab, over, corner, stashed, docked } => {
 			t.set("pane", lua_id(*pane))?;
@@ -1565,6 +1576,50 @@ fn listens(w: &Window, name: &str) -> bool {
 		.plugins
 		.iter()
 		.any(|p| p.handlers.borrow().events.iter().any(|(e, _)| e == name))
+}
+
+/// The focused dock editor, excluding selection and caret movement.
+struct Composer {
+	pane:    u64,
+	surface: String,
+	node:    String,
+	text:    String,
+}
+
+/// Observe the mounted editor after both native input and program frames.
+/// Don't build a surface snapshot or schedule a clock wake for idle panes.
+pub fn editor_rendered(app: &mut Tern) {
+	if !listens(&app.plugins, "editor_changed") {
+		app.plugins.editor = None;
+		return;
+	}
+	let current = &mut app.plugins.editor;
+	let changed = app.session.focus_id().and_then(|pane| {
+		let term = app.session.pane(pane)?.term.as_ref()?;
+		let surface = term.screen().surfaces().active_inline()?.id();
+		let view = app.stage.surfaces(pane)?.active_inline(term)?;
+		view.with_composer_text(&app.ui, |node, text| {
+			if current.as_ref().is_some_and(|old| {
+				old.pane == pane && old.surface == surface && old.node == node && old.text == text
+			}) {
+				return false;
+			}
+			*current = Some(Composer {
+				pane,
+				surface: surface.to_owned(),
+				node: node.to_owned(),
+				text: text.to_owned(),
+			});
+			true
+		})
+	});
+	if changed.unwrap_or_else(|| current.take().is_some()) {
+		let events = &mut app.session.plugin.events;
+		if !events.contains(&Event::EditorChanged) {
+			events.push(Event::EditorChanged);
+			app.service_wake(Capability::Plugins).wake();
+		}
+	}
 }
 
 /// How often agents' states are compared at most ([`agent_states`]).
@@ -2026,6 +2081,8 @@ fn land_read(app: &mut Tern) {
 
 /// Replaces the plugins `asked` with those `found` (`None`: no plugins).
 fn land(app: &mut Tern, asked: Asked, found: Option<Found>) {
+	// A reloaded plugin needs the current draft even if focus never moved.
+	app.plugins.editor = None;
 	let all = asked == Asked::All;
 	match asked {
 		Asked::All => land_all(app, found),
@@ -3259,7 +3316,11 @@ fn deliver_events(w: &mut Window, app: &mut Tern) -> bool {
 			};
 			let func = p.handlers.borrow().events[listener.index].1.clone();
 			let args = |lua: &Lua| -> mlua::Result<MultiValue> {
-				Ok(MultiValue::from_vec(vec![Value::Table(event_table(lua, &event)?)]))
+				Ok(MultiValue::from_vec(vec![Value::Table(event_table(
+					lua,
+					&event,
+					w.editor.as_ref(),
+				)?)]))
 			};
 			invoke(p, app, name, CALL, &func, args, |_| Ok(()));
 		}

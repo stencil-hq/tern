@@ -1,8 +1,6 @@
 --!strict
 -- The ACP editor owns the draft. Notes draw over it without handling input.
 local INPUT = "dock.composer.editor.line.input"
-local EDITOR: SurfaceOpts = { root = INPUT, nodes = 1 }
-local POLL_MS = 160
 
 -- Each note takes up to 16 ranges. Luau string positions are 1-based bytes;
 -- notes use the same bytes, but start at zero and exclude the end.
@@ -125,9 +123,8 @@ local function paint(cx: WindowCx, pane: number, tone: "info" | "success", batch
 	return #batches
 end
 
--- Keep only the current editor's last value, never a history or a pane map.
+-- Keep only the pane and the number of annotations to retire.
 local active: number? = nil
-local draft: string? = nil
 local commandCount, skillCount = 0, 0
 
 local function clear(cx: WindowCx)
@@ -135,77 +132,23 @@ local function clear(cx: WindowCx)
 	if pane and commandCount + skillCount > 0 then
 		cx.session:unannotate(pane)
 	end
-	active, draft = nil, nil
+	active = nil
 	commandCount, skillCount = 0, 0
 end
 
-local function input(cx: WindowCx, pane: number): string?
-	local tree = cx.session:surface(pane, EDITOR)
-	if not tree or type(tree) == "string" or tree.surface.id ~= "acp" then
-		return nil
-	end
-	local node = tree.main
-	if not node or node.id ~= INPUT or node.k ~= "editor" then
-		return nil
-	end
-	local p = node.p
-	return if p and not p.readonly and type(p.text) == "string" then p.text else nil
-end
-
--- No composer-change event: poll only the input node while an agent has
--- focus. A bootstrap tick also handles reloads, which don't replay focus.
-local timer: TimerHandle? = nil
-local function tick(cx: WindowCx?)
-	timer = nil
-	if not cx then
-		return
-	end
-	local info = cx.session:pane("@focused")
-	if not info or info.kind ~= "agent" or info.exited ~= nil then
+-- The host coalesces native edits and program replacements after rendering.
+-- An empty event means focus left the editable composer.
+tern.on("editor_changed", function(ev: EditorChangedEvent, cx: WindowCx)
+	local pane, text = ev.pane, ev.text
+	if not pane or ev.surface ~= "acp" or ev.node ~= INPUT or not text or not text:find("[/$]") then
 		clear(cx)
 		return
 	end
-	timer = tern.timer(POLL_MS, tick)
-	local pane = info.pane
 	if pane ~= active then
 		clear(cx)
 	end
-	local text = input(cx, pane)
-	if text == draft then
-		return
-	end
-	if text and text:find("[/$]") then
-		local commands, skills = tokens(text)
-		commandCount = paint(cx, pane, "info", commands, commandCount)
-		skillCount = paint(cx, pane, "success", skills, skillCount)
-	else
-		clear(cx)
-	end
-	active, draft = pane, text
-end
-
-timer = tern.timer(POLL_MS, tick)
-tern.on("focus", function(_ev: FocusEvent, cx: WindowCx)
-	if timer then
-		timer:cancel()
-	end
-	tick(cx)
+	active = pane
+	local commands, skills = tokens(text)
+	commandCount = paint(cx, pane, "info", commands, commandCount)
+	skillCount = paint(cx, pane, "success", skills, skillCount)
 end)
-
--- A shell can become an agent without changing focus. Pane creation also
--- covers agents present at the first (silent) agent_state comparison.
-local function wake(ev: AgentStateEvent | PaneLifecycleEvent, cx: WindowCx)
-	if not timer and ev.pane == cx.session:focused() then
-		tick(cx)
-	end
-end
-tern.on("pane_created", wake)
-tern.on("agent_state", wake)
-
-local function forget(ev: PaneLifecycleEvent, cx: WindowCx)
-	if ev.pane == active then
-		clear(cx)
-	end
-end
-tern.on("pane_closed", forget)
-tern.on("pane_exited", forget)

@@ -1274,6 +1274,8 @@ impl Tern {
 			crate::plugins::settings_rendered(self);
 		}
 		self.ui.render_components();
+		#[cfg(native)]
+		crate::plugins::editor_rendered(self);
 	}
 
 	/// Sets the host config and the appearance the settings and the system
