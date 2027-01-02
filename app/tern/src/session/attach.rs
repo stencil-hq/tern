@@ -3164,7 +3164,10 @@ impl Session {
 				changed = true;
 			}
 		}
-		for update in updates {
+		// Panes the structures left out below named.
+		let mut passed = HashSet::new();
+		let mut updates = updates.into_iter().peekable();
+		while let Some(update) = updates.next() {
 			tracing::trace!(
 				host,
 				kind = match &update {
@@ -3213,6 +3216,15 @@ impl Session {
 					self.attached.histories.push_back((id, instance, bytes));
 				},
 				Update::Layout { json, revision } => {
+					// Another client can send them faster than a busy window
+					// shows them: of those that came back to back only the
+					// newest is, or the window falls further behind.
+					if let Some(Update::Layout { json: next, .. }) = updates.peek()
+						&& layout_sync::superseded(&json, next)
+					{
+						passed.extend(layout_sync::named_panes(&json));
+						continue;
+					}
 					if let Ok(structure) =
 						serde_json::from_str::<Structure>(&json).inspect_err(|error| {
 							tracing::warn!(host, error = %error, "cannot decode daemon layout");
@@ -3259,6 +3271,12 @@ impl Session {
 					} else if let Some(h) = self.host_mut(host) {
 						// Keep the revision for the window's next edit.
 						h.ids.sync.took(revision, json);
+					}
+					// Opened and closed again meanwhile: their screens came.
+					for id in passed.drain() {
+						if self.pane(tag(id)).is_none() {
+							daemon.forget(id);
+						}
 					}
 				},
 				Update::LayoutSwapped { id, swapped, revision } => {

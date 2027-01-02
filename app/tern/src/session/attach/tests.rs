@@ -4087,3 +4087,149 @@ fn fresh_desktop_windows_suppress_remote_host_reconnection() {
 	}
 	holder.detach();
 }
+
+/// What a window does with the structures other clients sent while it was
+/// busy.
+#[cfg(desktop)]
+mod layout_backlog {
+	use super::*;
+	use crate::daemon::{
+		client,
+		identity::Identity,
+		wire::{Reply, Request, VERSION},
+	};
+
+	/// A window with one tab, attached to a daemon whose replies the test
+	/// plays.
+	fn window() -> (Session, Client, Arc<Mutex<Vec<Request>>>) {
+		let mut s = Session::new(crate::settings::Settings::default(), std::env::temp_dir(), true);
+		let (client, sent) = client::recording(VERSION, None);
+		let layout = serde_json::to_string(&s.structure(LOCAL)).unwrap();
+		s.attach(client.clone(), Welcome {
+			ids:      100,
+			layout:   Some(layout),
+			identity: Identity::local(),
+			conn:     1,
+			build:    None,
+			version:  VERSION,
+			plugins:  None,
+			window:   Some(String::new()),
+		});
+		s.set_wake(stencil_thread::Wake::Noop);
+		s.poll();
+		(s, client, sent)
+	}
+
+	fn hear(client: &Client, structure: &Structure, revision: u64) {
+		let json = serde_json::to_string(structure).unwrap();
+		client.hear(Reply::Layout { json, revision });
+	}
+
+	fn named(s: &Session, name: &str) -> Structure {
+		let mut structure = s.structure(LOCAL);
+		structure.tabs[0].name = Some(name.to_owned());
+		structure
+	}
+
+	/// The window's structure with pane `id` in a second tab.
+	fn with_block(s: &Session, id: u64) -> Structure {
+		let mut structure = s.structure(LOCAL);
+		let pane = SavedPane { id, ..structure.panes[0].clone() };
+		let tab =
+			SavedTab { id: id + 1, root: Node::Leaf(id), focus: id, ..structure.tabs[0].clone() };
+		structure.panes.push(pane);
+		structure.tabs.push(tab);
+		structure
+	}
+
+	/// Each adoption counts the tab it changes, for the tab bar to flash.
+	#[test]
+	fn structures_queued_while_busy_count_as_one_change() {
+		let (mut s, client, _sent) = window();
+		let tab = s.tab().unwrap().id;
+		for (name, revision) in [("one", 1), ("two", 2), ("three", 3)] {
+			hear(&client, &named(&s, name), revision);
+		}
+		s.poll();
+		assert_eq!(s.tab().unwrap().name.as_deref(), Some("three"));
+		assert_eq!(s.peer_changes(tab), 1, "only the newest is adopted");
+		assert_eq!(s.host(LOCAL).unwrap().ids.sync.revision, 3);
+	}
+
+	/// The window's own edit goes again over the newest structure, whether
+	/// the daemon has yet to hear it or refused it between two others.
+	#[test]
+	fn an_edit_outlives_the_structures_queued_over_it() {
+		for published in [false, true] {
+			let (mut s, client, sent) = window();
+			let theirs = [named(&s, "one"), named(&s, "two"), named(&s, "three")];
+			s.spaces[0].name = String::from("mine");
+			hear(&client, &theirs[0], 1);
+			if published {
+				s.publish();
+				let edit = sent
+					.lock()
+					.iter()
+					.find_map(|request| match request {
+						Request::SwapLayout { id, .. } => Some(*id),
+						_ => None,
+					})
+					.expect("the edit went out");
+				client.hear(Reply::LayoutSwapped { id: edit, swapped: false, revision: 1 });
+			}
+			hear(&client, &theirs[1], 2);
+			hear(&client, &theirs[2], 3);
+			s.poll();
+			assert_eq!(s.spaces[0].name, "mine", "published: {published}");
+			assert_eq!(s.tab().unwrap().name.as_deref(), Some("three"));
+		}
+	}
+
+	/// `tern focus` asks for a pane in one structure only: the next one
+	/// does not swallow it.
+	#[test]
+	fn a_pane_asked_for_shows_though_another_structure_follows() {
+		let (mut s, client, _) = window();
+		let mut theirs = with_block(&s, 50);
+		theirs.reveal = Some(50);
+		hear(&client, &theirs, 1);
+		theirs.reveal = None;
+		hear(&client, &theirs, 2);
+		s.poll();
+		assert_eq!(s.focus_id(), Some(tagged(LOCAL, 50)));
+	}
+
+	/// An empty structure is not shown, so the one before it still is.
+	#[test]
+	fn an_empty_structure_does_not_hide_the_one_before_it() {
+		let (mut s, client, _) = window();
+		hear(&client, &named(&s, "one"), 1);
+		client.hear(Reply::Layout { json: String::from("{}"), revision: 2 });
+		s.poll();
+		assert_eq!(s.tab().unwrap().name.as_deref(), Some("one"));
+		assert_eq!(s.host(LOCAL).unwrap().ids.sync.revision, 2);
+	}
+
+	/// The screen of a pane opened and closed elsewhere meanwhile does not
+	/// stay behind.
+	#[test]
+	fn a_pane_opened_and_closed_meanwhile_leaves_no_screen() {
+		let (mut s, client, _) = window();
+		let before = s.structure(LOCAL);
+		client.hear(Reply::Snapshot {
+			pane:       50,
+			cols:       80,
+			rows:       24,
+			exited:     None,
+			keep_open:  true,
+			screen:     stencil_term::Screen::new(80, 24).save().into(),
+			instance:   1,
+			restart_id: 0,
+		});
+		assert!(client.screen_waits(50));
+		hear(&client, &with_block(&s, 50), 1);
+		hear(&client, &before, 2);
+		s.poll();
+		assert!(!client.screen_waits(50));
+	}
+}
