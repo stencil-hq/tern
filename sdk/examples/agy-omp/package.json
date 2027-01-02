@@ -1,0 +1,28 @@
+{
+  "name": "agy-omp",
+  "private": true,
+  "version": "0.1.0",
+  "description": "OMP-style Tern Surface Protocol (TSP) UI and transparent ACP stdio proxy for Google Antigravity (agy acp)",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/LinhDangDev/agy-omp.git"
+  },
+  "keywords": [
+    "tern",
+    "tern-plugin",
+    "acp",
+    "antigravity",
+    "tern-surface-protocol",
+    "bun"
+  ],
+  "type": "module",
+  "scripts": {
+    "test": "bun test",
+    "typecheck": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "bun-types": "1.5.0",
+    "typescript": "6.0.3"
+  }
+}

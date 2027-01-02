@@ -1,0 +1,9 @@
+node_modules/
+dist/
+*.log
+.DS_Store
+Thumbs.db
+tern.d.luau
+.agy-omp/
+.agy-omp-settings.json
+.agy-omp-stats.db*
