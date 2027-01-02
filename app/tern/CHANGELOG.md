@@ -205,7 +205,7 @@ versions (`src/changelog.rs`).
 
 ### Fixed
 
-- TypeScript plugins lost U+FEFF when typed or pasted at the start of a selection
+- TypeScript plugins lost U+FEFF anywhere in typed input and at the start of pasted text
 - Connections to remote hosts stayed on the relay when one side used IPv6 or sat behind a strict router, or the computer had just woken or changed networks
 - Blank screenshot tiles in agent chats when a picture's middle is empty, and dark transparent pictures vanishing on dark themes
 - The window could freeze shortly after launch or while Carly saved task history on a slow disk, or when a window plugin listed panes as a remote pane processed output
