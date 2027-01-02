@@ -764,6 +764,9 @@ pub struct NodeInput {
 	/// This text input takes a secret, as a password input does
 	/// ([`Document::set_secret`]).
 	secret: bool,
+	/// The app pastes pictures into this text input
+	/// ([`Document::set_takes_pictures`]).
+	takes_pictures: bool,
 	/// Text-field state, boxed on the element's first edit (`None` reads as
 	/// [`FieldState::EMPTY`]).
 	field: Option<Box<FieldState>>,
@@ -808,6 +811,7 @@ crate::lazy::vacant!(NodeInput, NodeInput {
 	ime_off:             false,
 	key_repeat:          false,
 	secret:              false,
+	takes_pictures:      false,
 	field:               None,
 	edit:                None,
 	host_text:           None,
@@ -1551,6 +1555,20 @@ impl Document {
 			input.secret = on;
 			self.mark_layout(node);
 		}
+	}
+
+	/// Says whether a picture pasted while text input `node` is focused goes
+	/// somewhere (a program that attaches it, a note), or not (the default):
+	/// phone keyboards offer their pictures only there
+	/// ([`Self::takes_pictures`]).
+	pub fn set_takes_pictures(&mut self, node: NodeId, on: bool) {
+		self.node_mut(node).input.takes_pictures = on;
+	}
+
+	/// Whether text input `node` takes pasted pictures
+	/// ([`Self::set_takes_pictures`]); one holding a secret never does.
+	pub fn takes_pictures(&self, node: NodeId) -> bool {
+		self.node(node).input.takes_pictures && !self.is_secret(node)
 	}
 
 	/// Stamps the input the next [`Document::handle_input`] feeds with the

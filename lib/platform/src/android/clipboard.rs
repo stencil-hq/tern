@@ -14,8 +14,6 @@
 //! the Java UI thread is needed for `ClipboardManager` or the picture's
 //! provider.
 
-use std::sync::Arc;
-
 use android_activity::AndroidApp;
 use jni::{
 	Env, JavaVM,
@@ -27,7 +25,9 @@ use stencil_filetype::{
 	clipboard::{Text, picture_from_mime},
 	mime,
 };
+use stencil_image::Limits;
 
+use super::inserted::decode;
 use crate::{ClipboardData, Image};
 
 /// A picture the primary clip holds.
@@ -452,7 +452,7 @@ fn picture_image(
 	picture: &Picture,
 ) -> Option<Image> {
 	let bytes = picture_bytes(env, activity, clip, picture)?;
-	if let Some(image) = decode(&bytes) {
+	if let Some(image) = decode(&bytes, Limits::NONE) {
 		return Some(image);
 	}
 	let transcoded = transcode(env, activity, &bytes);
@@ -460,23 +460,7 @@ fn picture_image(
 		tracing::debug!(mime = %picture.mime, "the system cannot decode the clipboard picture");
 		return None;
 	};
-	decode(&transcoded)
-}
-
-/// The size and straight-alpha pixels of `bytes`, in a format stencil-image
-/// reads, as an image at scale 1.
-fn decode(bytes: &[u8]) -> Option<Image> {
-	let format = stencil_image::Format::sniff(bytes)?;
-	let image = stencil_image::decode(format, bytes, stencil_image::Limits::NONE)
-		.inspect_err(|error| tracing::debug!(%error, "cannot decode the clipboard picture"))
-		.ok()?;
-	Some(Image {
-		width:    image.width,
-		height:   image.height,
-		scale:    1.0,
-		pixels:   Arc::from(image.pixels),
-		template: false,
-	})
+	decode(&transcoded, Limits::NONE)
 }
 
 /// Converts a nullable Java String using JNI's modified-UTF-8 decoder.

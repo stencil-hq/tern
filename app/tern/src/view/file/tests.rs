@@ -3653,13 +3653,20 @@ fn a_pasted_image_is_encoded_off_the_windows_thread() {
 }
 
 /// A note showing its Markdown source, or one this window may not change,
-/// refuses a pasted image with an error message.
+/// refuses a pasted image with an error message, and offers keyboards none of
+/// theirs.
 #[test]
 fn a_note_in_source_or_read_only_refuses_a_pasted_image() {
 	let dir = tempfile::tempdir().expect("tmp");
 	let (hub, notes) = notes_hub(dir.path());
 	let (mut app, _) = window_on(&hub, dir.path());
 	let (block, _) = note_with_caret(&mut app);
+	let offers = |app: &mut Tern| {
+		crate::view::window::publish_pictures(app);
+		let input = app.ui.focused().expect("the note's text");
+		app.ui.takes_pictures(input)
+	};
+	assert!(offers(&mut app), "a rendered note takes pictures");
 	let refuses = |app: &mut Tern| {
 		crate::view::stage::focus_grid(app);
 		assert!(paste_image(app, clipboard_image(8, false)));
@@ -3669,6 +3676,7 @@ fn a_note_in_source_or_read_only_refuses_a_pasted_image() {
 	app.session.set_file_mode(block, Mode::Source);
 	app.render();
 	refuses(&mut app);
+	assert!(!offers(&mut app), "its source takes none");
 
 	clear_toasts(&mut app);
 	app.session.set_file_mode(block, Mode::Rendered);
@@ -3681,6 +3689,7 @@ fn a_note_in_source_or_read_only_refuses_a_pasted_image() {
 		frame(&mut app);
 		thread::sleep(Duration::from_millis(5));
 	}
+	assert!(!offers(&mut app), "a read-only note takes none");
 	assert!(pngs_in(&notes).is_empty());
 }
 

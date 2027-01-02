@@ -134,6 +134,7 @@ versions (`src/changelog.rs`).
 - **Report from the phone**: search for Report performance issue to send a 20-second recording of a slowdown, or Report issue or feature request… to send feedback with a screenshot
 - Browser blocks and web pages in agent replies open inside Tern on Android
 - On Android, your keyboard can correct, suggest and swipe words in agent prompts in terminals, such as Claude Code's (Settings › Keyboard › Your keyboard's autocorrect in agent prompts)
+- On Android, pictures picked in the keyboard, such as from Gboard's clipboard, paste into Tern
 - The key row can stay out of chats, where **+** then has New line and Escape, or hide everywhere (Settings › Keyboard › Key row › Show key row)
 - New (+) lists the blocks your computer's plugins offer, under Plugins
 - Swipe sideways on an omp question to go to the next or previous one; a swipe never answers or submits

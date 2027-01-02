@@ -67,6 +67,7 @@ mod hint;
 mod host;
 mod ime;
 mod input;
+mod inserted;
 #[cfg(feature = "notifications")]
 mod live;
 mod moves;
@@ -350,6 +351,9 @@ pub(crate) struct State {
 	edge_touch:    RefCell<Option<input::EdgeTouch>>,
 	/// The Java input connection and its ordered edits.
 	ime:           ime::Ime,
+	/// The picture the keyboard inserted while its paste is delivered: what
+	/// that paste reads in place of the clipboard.
+	inserted:      RefCell<Option<inserted::Inserted>>,
 	/// The system pickers' answers, as Java reports them.
 	picker:        picker::Picker,
 	/// How the share sheets ended, as Java reports them.
@@ -397,6 +401,7 @@ impl State {
 	fn new(activity: AndroidApp) -> Self {
 		Self {
 			ime: ime::Ime::new(&activity).expect("initialize Android's input connection"),
+			inserted: RefCell::new(None),
 			picker: picker::Picker::new(&activity).expect("take Android's picker answers"),
 			#[cfg(feature = "share")]
 			shares: share::Shares::new(&activity).expect("take Android's share sheet answers"),
@@ -1051,6 +1056,11 @@ impl Looper {
 				},
 				ime::Edit::Command(command) => {
 					self.dispatch(Event::Command(command));
+				},
+				ime::Edit::Picture(picture) => {
+					self.state.inserted.replace(Some(picture));
+					self.dispatch(Event::Command(crate::EditCommand::Paste));
+					self.state.inserted.replace(None);
 				},
 				ime::Edit::Key(key) => {
 					let state = Rc::clone(&self.state);

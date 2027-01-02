@@ -13,6 +13,7 @@ import android.content.IntentFilter;
 import android.content.pm.PackageManager;
 import android.content.pm.ProviderInfo;
 import android.content.pm.ResolveInfo;
+import android.content.res.AssetFileDescriptor;
 import android.database.Cursor;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
@@ -23,9 +24,15 @@ import android.media.ExifInterface;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.CancellationSignal;
+import android.os.SystemClock;
 import android.provider.MediaStore;
 import android.provider.OpenableColumns;
 import android.provider.Settings;
+import android.system.ErrnoException;
+import android.system.Os;
+import android.system.OsConstants;
+import android.system.StructPollfd;
 import android.text.Editable;
 import android.text.InputType;
 import android.text.Selection;
@@ -51,6 +58,7 @@ import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.ExtractedText;
 import android.view.inputmethod.ExtractedTextRequest;
 import android.view.inputmethod.InputConnection;
+import android.view.inputmethod.InputContentInfo;
 import android.view.inputmethod.InputMethodInfo;
 import android.view.inputmethod.InputMethodManager;
 import android.view.inputmethod.SurroundingText;
@@ -70,6 +78,12 @@ import java.text.BreakIterator;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.Semaphore;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * NativeActivity's surface and input queue, with web pages over the surface, an
@@ -92,6 +106,8 @@ public final class StencilActivity extends NativeActivity {
     private static final int KEY_REPEAT = 6;
     // The range of the native field the next COMMIT or PREEDIT replaces (UTF-16).
     private static final int SELECT = 7;
+    // A picture the keyboard inserts, by its number: nativePictureRead brings its bytes.
+    private static final int PICTURE = 8;
     // The generation of edit menu picks: they belong to no input connection.
     private static final long MENU_SESSION = -1;
     private static final String TAG = "stencil";
@@ -124,6 +140,10 @@ public final class StencilActivity extends NativeActivity {
     // The focused input takes a secret: the keyboard types a password (see
     // SECRET_INPUT_TYPE).
     private boolean secretKeys;
+    // The focused input takes pictures: the keyboard may insert its own.
+    private boolean takesPictures;
+    // What the last connection told the keyboard of that.
+    private boolean offersPictures;
     // The insets last pushed to native code (UI thread only).
     private boolean insetsPushed;
     private boolean keyboardVisible;
@@ -181,6 +201,11 @@ public final class StencilActivity extends NativeActivity {
 
     private static native void nativeEdit(
             long generation, long seq, int kind, String text, int start, int end);
+
+    /** Whether native code holds few enough of the keyboard's pictures to take another. */
+    private static native boolean nativePictureRoom();
+
+    private static native void nativePictureRead(int id, byte[] bytes);
 
     private static native void nativeInsets(
             boolean keyboardVisible, int backGestureLeft, int backGestureRight);
@@ -933,9 +958,10 @@ public final class StencilActivity extends NativeActivity {
     }
 
     /**
-     * Called by native code on its thread (clipboard.rs): {@code bytes}, a copied
-     * picture of a type native code doesn't read (HEIC), as a JPEG, or as a PNG when
-     * it has transparency; null when the system can't decode it either.
+     * {@code bytes}, a picture of a type native code doesn't read (HEIC), as a JPEG, or
+     * as a PNG when it has transparency; null when the system can't decode it
+     * either. Called by native code on its thread for a copied picture
+     * (clipboard.rs), and on their own threads for a keyboard's pictures.
      */
     public static byte[] transcodePicture(byte[] bytes) {
         try {
@@ -1084,6 +1110,21 @@ public final class StencilActivity extends NativeActivity {
     }
 
     /**
+     * Whether {@code uri} is content another app serves. A file link, or one to this
+     * app's own providers, would have it send its private files on the asker's behalf.
+     */
+    private boolean servedByAnotherApp(Uri uri) {
+        String authority = uri.getAuthority();
+        if (!ContentResolver.SCHEME_CONTENT.equals(uri.getScheme()) || authority == null) {
+            return false;
+        }
+        // The resolver opens USER@AUTHORITY as AUTHORITY.
+        ProviderInfo provider = getPackageManager().resolveContentProvider(
+                authority.substring(authority.lastIndexOf('@') + 1), 0);
+        return provider == null || !getPackageName().equals(provider.packageName);
+    }
+
+    /**
      * Copies the shared images and text files at {@code uris} (the intent's type
      * {@code type}) into a new share directory and hands their paths and the
      * share's {@code text} (null: none) to native code on the UI thread; items that
@@ -1092,8 +1133,6 @@ public final class StencilActivity extends NativeActivity {
      */
     private void copyReceived(ArrayList<Uri> uris, String type, String text) {
         ContentResolver resolver = getContentResolver();
-        PackageManager packages = getPackageManager();
-        String own = getPackageName();
         File dir;
         try {
             dir = ReceivedShare.newShareDir(
@@ -1105,17 +1144,10 @@ public final class StencilActivity extends NativeActivity {
         HashSet<String> taken = new HashSet<>();
         ArrayList<String> paths = new ArrayList<>();
         for (Uri uri : uris) {
-            // A file link, or one to Tern's own providers, would have Tern send
-            // its private files on the sender's behalf.
-            if (!ContentResolver.SCHEME_CONTENT.equals(uri.getScheme())) {
-                Log.w(TAG, "a share item is no content link");
-                continue;
-            }
             File file = null;
             try {
-                ProviderInfo provider = packages.resolveContentProvider(uri.getAuthority(), 0);
-                if (provider != null && own.equals(provider.packageName)) {
-                    Log.w(TAG, "a share item is Tern's own");
+                if (!servedByAnotherApp(uri)) {
+                    Log.w(TAG, "a share item is no other app's content");
                     continue;
                 }
                 String mime = FileMedia.offered(resolver.getType(uri), type);
@@ -1465,14 +1497,22 @@ public final class StencilActivity extends NativeActivity {
     /**
      * Called on the UI thread; an unchanged session never restarts composition. Native
      * code starts a new generation when {@code raw} (raw keys) or {@code secret} (a
-     * password input) changes, so the input method reads the new input type.
+     * password input) changes, so the input method reads what the input takes now. A
+     * change of {@code pictures} (the input takes pictures) alone keeps the generation
+     * and the composition (see offerPictures).
      */
     public void setTextInput(long nextGeneration, boolean enabled, boolean showKeyboard,
-            boolean raw, boolean secret) {
+            boolean raw, boolean secret, boolean pictures) {
         rawKeys = raw;
         secretKeys = secret;
+        boolean reoffer = takesPictures != pictures;
+        takesPictures = pictures;
         boolean restart = generation != nextGeneration || inputEnabled != enabled;
-        if (!restart && keyboardRequested == showKeyboard && !showKeyboard) {
+        if (!restart && reoffer) {
+            offerPictures();
+        }
+        // A change of pictures alone doesn't bring back a keyboard the user dismissed.
+        if (!restart && keyboardRequested == showKeyboard && (!showKeyboard || reoffer)) {
             return;
         }
         if (restart && editor != null) {
@@ -1480,6 +1520,7 @@ public final class StencilActivity extends NativeActivity {
         }
         if (generation != nextGeneration) {
             lastSeq = 0;
+            pictureReads = new Semaphore(INPUT_PICTURE_READS);
         }
         generation = nextGeneration;
         inputEnabled = enabled;
@@ -1546,6 +1587,26 @@ public final class StencilActivity extends NativeActivity {
             }
         } catch (RuntimeException e) {
             Log.e(TAG, "cannot mirror the text field", e);
+        } finally {
+            if (session == generation) {
+                // The edit it reports may have ended the composition.
+                offerPictures();
+            }
+        }
+    }
+
+    /**
+     * Connects the input method anew when it was told otherwise than takesPictures,
+     * unless it is composing: that would discard the word.
+     */
+    private void offerPictures() {
+        if (editor == null || editor.connection == null || offersPictures == takesPictures
+                || editor.connection.isComposing()) {
+            return;
+        }
+        editor.cancelConnection();
+        if (inputEnabled && editor.hasFocus()) {
+            inputMethodManager().restartInput(editor);
         }
     }
 
@@ -1568,6 +1629,147 @@ public final class StencilActivity extends NativeActivity {
             lastSeq = seq;
         }
         nativeEdit(session, seq, kind, text, start, end);
+    }
+
+    // How long the keyboard's provider gets to hand over a picture (inserted.rs
+    // INSERT_WAIT): what is typed after it waits that long.
+    static final int PICTURE_READ_MS = 1800;
+    // The largest picture file read from a keyboard.
+    static final int MAX_PICTURE_BYTES = 32 << 20;
+    // The largest picture of a keyboard's decoded (inserted.rs LIMITS).
+    private static final int MAX_PICTURE_SIDE = 16384;
+    private static final long MAX_PICTURE_PIXELS = 64L << 20;
+    // Threads reading pictures, of all inputs together. Native code bounds the pictures
+    // waiting to be pasted (nativePictureRoom); this bounds the providers that ignore
+    // their cancellation, which keep a thread until they return but no picture's place.
+    static final Semaphore PICTURE_THREADS = new Semaphore(16);
+    // How many of them one generation of text input may hold, so that providers that
+    // hang in one input leave some to the next.
+    private static final int INPUT_PICTURE_READS = 4;
+    private Semaphore pictureReads = new Semaphore(INPUT_PICTURE_READS);
+    private static final ScheduledExecutorService PICTURE_EXPIRY =
+            Executors.newSingleThreadScheduledExecutor(task -> {
+                Thread thread = new Thread(task, "stencil-picture-expiry");
+                thread.setDaemon(true);
+                return thread;
+            });
+    // The number of the last picture a keyboard inserted (UI thread only).
+    private int lastPicture;
+
+    /**
+     * Reads picture {@code id}, which a keyboard inserted, and hands native code its
+     * bytes, or null when they don't come in time, are too many or are no picture; a
+     * type programs don't read (HEIC) is re-encoded first. Holds one of PICTURE_THREADS
+     * and of its input's {@code reads} while it runs, and the keyboard's grant until it
+     * is finished.
+     */
+    private static final class PictureRead implements Runnable {
+        private final ContentResolver resolver;
+        private final InputContentInfo content;
+        private final int id;
+        private final Semaphore reads;
+        private final CancellationSignal cancel = new CancellationSignal();
+        private final AtomicBoolean finished = new AtomicBoolean();
+        private final long deadline = SystemClock.uptimeMillis() + PICTURE_READ_MS;
+
+        PictureRead(ContentResolver resolver, InputContentInfo content, int id,
+                Semaphore reads) {
+            this.resolver = resolver;
+            this.content = content;
+            this.id = id;
+            this.reads = reads;
+        }
+
+        @Override
+        public void run() {
+            // Opening waits on the provider, which only its cancellation ends.
+            ScheduledFuture<?> expiry = PICTURE_EXPIRY.schedule(
+                    this::expire, PICTURE_READ_MS, TimeUnit.MILLISECONDS);
+            byte[] bytes = null;
+            try {
+                bytes = read();
+                if (nativePictureType(bytes) == null) {
+                    bytes = tooLarge(bytes) ? null : transcodePicture(bytes);
+                }
+            } catch (IOException | ErrnoException | RuntimeException | OutOfMemoryError e) {
+                bytes = null;
+                Log.w(TAG, "cannot read the keyboard's picture", e);
+            } finally {
+                expiry.cancel(false);
+                PICTURE_THREADS.release();
+                reads.release();
+                finish(bytes);
+            }
+        }
+
+        private static boolean tooLarge(byte[] bytes) {
+            BitmapFactory.Options size = new BitmapFactory.Options();
+            size.inJustDecodeBounds = true;
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.length, size);
+            boolean large = Math.max(size.outWidth, size.outHeight) > MAX_PICTURE_SIDE
+                    || (long) size.outWidth * size.outHeight > MAX_PICTURE_PIXELS;
+            if (large) {
+                Log.w(TAG, "the keyboard's picture is too large to re-encode: "
+                        + size.outWidth + "x" + size.outHeight);
+            }
+            return large;
+        }
+
+        private void expire() {
+            finish(null);
+            cancel.cancel();
+        }
+
+        /** Answers native code and gives the grant back, for whoever comes first. */
+        private void finish(byte[] bytes) {
+            if (!finished.compareAndSet(false, true)) {
+                return;
+            }
+            try {
+                nativePictureRead(id, bytes);
+            } finally {
+                try {
+                    content.releasePermission();
+                } catch (RuntimeException e) {
+                    Log.w(TAG, "cannot give back the keyboard's picture", e);
+                }
+            }
+        }
+
+        private byte[] read() throws IOException, ErrnoException {
+            try (AssetFileDescriptor file = resolver.openAssetFileDescriptor(
+                    content.getContentUri(), "r", cancel)) {
+                if (file == null) {
+                    throw new IOException("the provider has no such picture");
+                }
+                if (file.getLength() > MAX_PICTURE_BYTES) {
+                    throw new IOException("the picture is too large: " + file.getLength());
+                }
+                StructPollfd ready = new StructPollfd();
+                ready.fd = file.getFileDescriptor();
+                ready.events = (short) OsConstants.POLLIN;
+                ByteArrayOutputStream out = new ByteArrayOutputStream();
+                byte[] buffer = new byte[64 * 1024];
+                try (InputStream in = file.createInputStream()) {
+                    while (true) {
+                        // A pipe whose writer neither writes nor closes would block the
+                        // read for good.
+                        long left = deadline - SystemClock.uptimeMillis();
+                        if (left <= 0 || Os.poll(new StructPollfd[] {ready}, (int) left) == 0) {
+                            throw new IOException("the provider did not finish in time");
+                        }
+                        int n = in.read(buffer);
+                        if (n <= 0) {
+                            return out.toByteArray();
+                        }
+                        if (out.size() + n > MAX_PICTURE_BYTES) {
+                            throw new IOException("the picture is too large");
+                        }
+                        out.write(buffer, 0, n);
+                    }
+                }
+            }
+        }
     }
 
     /**
@@ -1816,6 +2018,10 @@ public final class StencilActivity extends NativeActivity {
                     | EditorInfo.IME_FLAG_NO_FULLSCREEN
                     | (secretKeys ? EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING : 0);
             info.initialCapsMode = 0;
+            offersPictures = takesPictures;
+            if (takesPictures) {
+                info.contentMimeTypes = new String[] {FileMediaCatalog.IMAGE};
+            }
             FieldMirror mirror = field != null && field.session == generation ? field : null;
             if (mirror == null) {
                 info.inputType = secretKeys ? SECRET_INPUT_TYPE
@@ -1905,6 +2111,12 @@ public final class StencilActivity extends NativeActivity {
             return isCurrent() && view.hasFocus() && view.hasWindowFocus();
         }
 
+        /** Whether the input method holds a word here that it has yet to commit. */
+        final boolean isComposing() {
+            Editable text = getEditable();
+            return text != null && getComposingSpanStart(text) < getComposingSpanEnd(text);
+        }
+
         /** Invalidates the connection: nothing it gets later reaches native code. */
         void cancel() {
             valid = false;
@@ -1965,6 +2177,51 @@ public final class StencilActivity extends NativeActivity {
             finishComposingText();
             // BaseInputConnection supplies Enter down/up through our sendKeyEvent.
             return super.performEditorAction(actionCode);
+        }
+
+        /** Ends the composition before something other than text goes in. */
+        void settle() {
+            finishComposingText();
+        }
+
+        @Override
+        public boolean commitContent(InputContentInfo content, int flags, Bundle options) {
+            if (!isActive() || !takesPictures
+                    || !content.getDescription().hasMimeType(FileMediaCatalog.IMAGE)) {
+                return false;
+            }
+            if (!servedByAnotherApp(content.getContentUri())) {
+                Log.w(TAG, "the keyboard's picture is no other app's content");
+                return false;
+            }
+            Semaphore reads = pictureReads;
+            boolean room = nativePictureRoom() && reads.tryAcquire();
+            if (room && !PICTURE_THREADS.tryAcquire()) {
+                reads.release();
+                room = false;
+            }
+            if (!room) {
+                Log.w(TAG, "too many of the keyboard's pictures are still waiting");
+                return false;
+            }
+            if ((flags & InputConnection.INPUT_CONTENT_GRANT_READ_URI_PERMISSION) != 0) {
+                try {
+                    content.requestPermission();
+                } catch (RuntimeException e) {
+                    PICTURE_THREADS.release();
+                    reads.release();
+                    Log.w(TAG, "cannot open the keyboard's picture", e);
+                    return false;
+                }
+            }
+            int id = ++lastPicture;
+            // Its place among the edits is taken now, in this connection: a Return
+            // typed while it is read doesn't overtake it.
+            settle();
+            send(PICTURE, "", id, 0);
+            new Thread(new PictureRead(getContentResolver(), content, id, reads),
+                    "stencil-keyboard-picture").start();
+            return true;
         }
     }
 
@@ -2700,10 +2957,15 @@ public final class StencilActivity extends NativeActivity {
             if (command < 0) {
                 return false;
             }
-            finishComposingText();
-            committed.setLength(0);
+            settle();
             send(COMMAND, "", command, 0);
             return true;
+        }
+
+        @Override
+        void settle() {
+            super.settle();
+            committed.setLength(0);
         }
     }
 

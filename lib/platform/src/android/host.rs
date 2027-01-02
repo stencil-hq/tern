@@ -244,7 +244,8 @@ impl Host {
 	/// selection, and the app answers each with the field's new state before
 	/// it returns. A prose field ([`TextInput::autocorrect`]) gets the
 	/// keyboard's suggestions and autocorrection, a secret one
-	/// ([`TextInput::secret`]) a password keyboard. Focus moving or the
+	/// ([`TextInput::secret`]) a password keyboard, and one taking pictures
+	/// ([`TextInput::pictures`]) those the keyboard has. Focus moving or the
 	/// field's text or selection changing closes the edit menu.
 	pub fn set_text_input(&mut self, input: Option<&TextInput>) {
 		let edited = self.state.ime.set_field(
@@ -255,6 +256,10 @@ impl Host {
 			.state
 			.ime
 			.set_secret(input.is_some_and(|input| input.secret));
+		self
+			.state
+			.ime
+			.set_pictures(input.is_some_and(|input| input.pictures));
 		let element = input.map(|input| input.element);
 		let was = self.state.text_input.replace(element);
 		if element.is_none() || was.is_none() {
@@ -453,6 +458,15 @@ impl Host {
 	/// MIME order. Unsupported or unreadable values are omitted.
 	pub fn clipboard_flavors(&self, types: &[&str]) -> Vec<(String, Vec<u8>)> {
 		super::clipboard::flavors(&self.state.activity, types)
+	}
+
+	/// The picture the keyboard inserted, while its paste is delivered: it
+	/// stands for the clipboard there, read off the UI thread
+	/// ([`Clipboard::detach`](crate::Clipboard::detach)). `None` for every
+	/// other paste.
+	pub(crate) fn inserted_picture(&self) -> Option<Box<dyn crate::Clipboard + Send>> {
+		let picture = self.state.inserted.borrow().clone()?;
+		Some(Box::new(picture))
 	}
 
 	/// Writes text and HTML together; equivalent UTF-8 custom flavors are

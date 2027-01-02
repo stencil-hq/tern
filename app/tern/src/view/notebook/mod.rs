@@ -2614,6 +2614,12 @@ pub(super) mod tests {
 		super::ops::insert(app, id, super::ops::Place::Below, CellKind::Code, false);
 	}
 
+	/// Edits a new Markdown cell at notebook `id`'s end.
+	#[cfg(desktop)]
+	pub(in crate::view) fn edit_markdown(app: &mut super::Tern, id: u64) {
+		super::ops::append(app, id, stencil_notebook::CellKind::Markdown);
+	}
+
 	#[test]
 	fn editor_ids_round_trip_and_stay_out_of_sqlite_s() {
 		let id = code_id(42, 7);

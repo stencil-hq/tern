@@ -218,7 +218,7 @@ const fn apple_command(key: Key, m: Modifiers) -> Option<EditCommand> {
 
 /// The pane whose grid has keyboard focus, and whether the IME is still
 /// composing in it.
-fn grid_focus(app: &Tern) -> Option<(u64, bool)> {
+pub(super) fn grid_focus(app: &Tern) -> Option<(u64, bool)> {
 	let input = app
 		.ui
 		.focused()

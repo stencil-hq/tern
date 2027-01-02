@@ -270,7 +270,9 @@ pub(super) use opening::{
 	toggles_page,
 };
 use paste::*;
-pub use paste::{paste_markdown_image, pasted_markdown, takes_image, takes_markdown};
+pub use paste::{
+	inserts_image, paste_markdown_image, pasted_markdown, takes_image, takes_markdown,
+};
 #[cfg(desktop)]
 pub(crate) use paths::resolve_job;
 pub(super) use paths::{HubPath, linked_file, look_up};

@@ -34,6 +34,10 @@ pub struct TextInput {
 	/// it as one, suggesting and learning nothing (Android's password input
 	/// type, iOS secure text entry). Other hosts ignore it.
 	pub secret:      bool,
+	/// A picture pasted into the focused input goes somewhere: phone
+	/// keyboards offer theirs (Android's `commitContent`) only then. Other
+	/// hosts ignore it.
+	pub pictures:    bool,
 	/// The focused text field when the host reads fields: the text the app
 	/// keeps for the focused input (a program's composer), else the focused
 	/// field when it takes handwriting (an editable, visible field that is

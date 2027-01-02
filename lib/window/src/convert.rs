@@ -18,8 +18,9 @@ const MIN_SCALE: f64 = 1e-3;
 
 /// The document's text input as the host takes it (`None`: off): the
 /// focused input's caret, accessibility id, whether it takes prose (its
-/// `spellcheck` state, [`Document::spellchecks`]) and whether a secret
-/// ([`Document::password_focused`]) and, for a host that reads
+/// `spellcheck` state, [`Document::spellchecks`]), whether a secret
+/// ([`Document::password_focused`]), whether pasted pictures
+/// ([`Document::takes_pictures`]) and, for a host that reads
 /// fields (`fields`), the text the app keeps for the focused input
 /// ([`Document::host_text`]: its caret then stands for the input's, as wide
 /// as a beam), else the focused text field when it takes handwriting
@@ -44,6 +45,7 @@ pub fn text_input(doc: &Document, fields: bool) -> Option<platform::TextInput> {
 		element: focused.map_or_default(|node| a11y::node_id(node).0),
 		autocorrect: focused.is_some_and(|node| doc.spellchecks(node)),
 		secret: doc.password_focused(),
+		pictures: focused.is_some_and(|node| doc.takes_pictures(node)),
 		field,
 	})
 }
@@ -74,9 +76,11 @@ pub fn sync_text_input(
 		};
 		let autocorrect = doc.spellchecks(node);
 		let secret = doc.password_focused();
+		let pictures = doc.takes_pictures(node);
 		let changed = caret != input.caret
 			|| autocorrect != input.autocorrect
 			|| secret != input.secret
+			|| pictures != input.pictures
 			|| selection != field.selection
 			|| live != field.live
 			|| frame != field.frame;
@@ -86,6 +90,7 @@ pub fn sync_text_input(
 		input.caret = caret;
 		input.autocorrect = autocorrect;
 		input.secret = secret;
+		input.pictures = pictures;
 		return changed;
 	}
 	*lines = key;
@@ -342,6 +347,29 @@ mod tests {
 			assert!(sync_text_input(&doc, true, &mut old, &mut lines));
 			assert_eq!(old.as_ref().unwrap().field.as_ref().unwrap().live, live);
 		}
+	}
+
+	/// What the focused field takes can change while its text stays (the
+	/// program in a terminal starts reading pastes): the host hears of it.
+	#[test]
+	fn taking_pictures_updates_without_new_glyphs_and_never_for_a_secret() {
+		let mut doc = Document::new();
+		let field = doc.create(stencil_ui::Tag::Textarea);
+		doc.append(doc.body(), field);
+		doc.focus(field);
+		doc.update(0.0);
+		let (mut old, mut lines) = (None, None);
+		assert!(sync_text_input(&doc, true, &mut old, &mut lines));
+		assert!(!old.as_ref().unwrap().pictures, "a plain field takes none");
+		for on in [true, false, true] {
+			doc.set_takes_pictures(field, on);
+			assert!(sync_text_input(&doc, true, &mut old, &mut lines));
+			assert_eq!(old.as_ref().unwrap().pictures, on);
+		}
+		doc.set_secret(field, true);
+		doc.update(1.0);
+		assert!(sync_text_input(&doc, true, &mut old, &mut lines));
+		assert!(!old.as_ref().unwrap().pictures, "a secret field takes none");
 	}
 
 	#[test]

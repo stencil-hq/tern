@@ -823,10 +823,10 @@ fn paste(app: &mut Tern, to: super::Paste, clipboard: &dyn stencil_window::Clipb
 	app.render();
 }
 
-/// A paste into the focused draft editor: its program takes files and
+/// A paste into the focused draft's text: its program takes files and
 /// pictures; text is the editor's own.
 fn paste_draft(app: &mut Tern, clipboard: &dyn stencil_window::Clipboard) -> bool {
-	if super::draft::focused(app).is_none() || super::draft::value_focused(app) {
+	if super::draft::focused_composer(app).is_none() {
 		return false;
 	}
 	if let Some(reader) = clipboard.detach() {
@@ -1189,18 +1189,23 @@ fn read_paste(app: &mut Tern, reader: Box<dyn stencil_window::Clipboard + Send>,
 	// A pane's or a draft's paste reads what it hands on; the others read
 	// everything any route reads, to run in memory.
 	let whole = !matches!(landing, Landing::Pane(_) | Landing::Draft);
+	let inserted = reader.inserted();
 	stencil_window::read_clipboard(
 		&mut app.ui,
 		root,
 		reader,
 		move |clipboard| {
-			if whole {
-				read_ahead(clipboard)
+			if inserted && clipboard.types().is_empty() {
+				None
+			} else if whole {
+				Some(read_ahead(clipboard))
 			} else {
-				pane_data(clipboard)
+				Some(pane_data(clipboard))
 			}
 		},
-		move |doc, data| super::defer(doc, move |app| land_paste(app, landing, block, read, data)),
+		move |doc, data| {
+			super::defer(doc, move |app| land_paste(app, landing, block, read, inserted, data));
+		},
 	);
 }
 
@@ -1224,36 +1229,48 @@ fn read_ahead(clipboard: &dyn stencil_window::Clipboard) -> ClipboardData {
 
 /// Lands a paste [`read_paste`] read: `data` where `landing` says, while
 /// the block focused when the paste was asked (`block`) still is; dropped
-/// (logged) otherwise, as a pane's paste is when its pane closed.
+/// (logged) otherwise, as a pane's paste is when its pane closed. A picture
+/// the host's keyboard inserted ([`stencil_window::Clipboard::inserted`])
+/// lands in its place or not at all: it is dropped when it never came (no
+/// `data`), or when the input behind it went on.
 fn land_paste(
 	app: &mut Tern,
 	landing: Landing,
 	block: Option<u64>,
 	read: Option<u64>,
-	data: ClipboardData,
+	inserted: bool,
+	data: Option<ClipboardData>,
 ) {
 	if let Landing::Pane(pane) = landing {
 		// The clipboard reader answers in request order, including for one pane.
 		if let Some(id) = read {
-			Pastes::land_reading(&mut app.ui, pane, id, data);
+			let waiting = Pastes::waits(&mut app.ui, pane, id);
+			match data {
+				Some(data) if waiting || !inserted => {
+					Pastes::land_reading(&mut app.ui, pane, id, data);
+				},
+				_ => {
+					tracing::info!(pane, "the keyboard's picture came too late or never: discarded");
+					Pastes::expire(&mut app.ui, pane, id);
+				},
+			}
 			advance(app, pane);
 			app.render();
 		}
 		return;
 	}
-	if app.session.focus_id() != block {
+	let Some(data) = data else {
+		tracing::info!("the keyboard's picture never came: discarded");
+		return;
+	};
+	let moved = app.session.focus_id() != block
+		|| matches!(landing, Landing::Draft) && super::draft::focused_composer(app).is_none();
+	if moved {
 		tracing::info!("focus moved before the clipboard was read: paste discarded");
 		return;
 	}
 	match landing {
 		Landing::Pane(_) => {},
-		Landing::Draft
-			if super::draft::focused(app).is_none() || super::draft::value_focused(app) =>
-		{
-			tracing::info!(
-				"the draft editor lost focus before the clipboard was read: paste discarded"
-			);
-		},
 		Landing::Draft => {
 			let text = data.text.clone().filter(|t| !t.is_empty());
 			if !finish_draft_paste(app, data)
@@ -1307,6 +1324,15 @@ impl Pastes {
 
 	fn queue(doc: &mut Document, pane: u64) -> Option<&mut VecDeque<PaneInput>> {
 		doc.state_mut::<Self>(doc.root())?.queue.get_mut(&pane)
+	}
+
+	/// Whether input for pane `pane` still waits for its read `id`.
+	fn waits(doc: &mut Document, pane: u64, id: u64) -> bool {
+		Self::queue(doc, pane).is_some_and(|queue| {
+			queue
+				.iter()
+				.any(|item| matches!(item, PaneInput::Reading { id: current, .. } if *current == id))
+		})
 	}
 
 	/// Queues the `data` pane `pane`'s read `id` answered: in the read's place,
@@ -1823,6 +1849,42 @@ fn paste_doc(app: &mut Tern, clipboard: &dyn stencil_window::Clipboard) -> bool 
 	}
 	paste(app, super::Paste::Text, clipboard);
 	true
+}
+
+/// Whether a picture the host's keyboard inserts now goes somewhere: into a
+/// rendered note, or to the program of the focused pane or of the draft being
+/// edited over it.
+fn takes_pictures(app: &Tern) -> bool {
+	if super::file::inserts_image(app) {
+		return true;
+	}
+	// A composition in progress doesn't change what the pane takes.
+	let pane = super::draft::focused_composer(app)
+		.or_else(|| super::composer::grid_focus(app).map(|(pane, _)| pane));
+	pane.is_some_and(|pane| pane_takes_pictures(app, pane))
+}
+
+/// Whether pane `pane` is handed a pasted picture ([`prepare_pane_paste`]):
+/// its program reads pastes, or its host saves the picture there. A program
+/// here that does neither would read the system clipboard instead.
+fn pane_takes_pictures(app: &Tern, pane: u64) -> bool {
+	!hosts::on_this_machine(hosts::host_of(pane))
+		|| app
+			.session
+			.pane(pane)
+			.and_then(|p| p.term.as_ref())
+			.is_some_and(|t| t.with_screen_summary(|s| s.paste_events))
+}
+
+/// Tells the focused text input whether it takes pictures
+/// ([`Document::set_takes_pictures`]), for the host's keyboard to offer its
+/// own. Runs after every frame, as the composer's text does
+/// ([`super::composer::publish`]).
+pub(super) fn publish_pictures(app: &mut Tern) {
+	if let Some(input) = app.ui.focused() {
+		let takes = takes_pictures(app);
+		app.ui.set_takes_pictures(input, takes);
+	}
 }
 
 /// The host's own Paste was chosen: carries out the pastes that waited for
@@ -3441,6 +3503,266 @@ mod tests {
 			assert!(Instant::now() < deadline, "the late paste never landed: {text}");
 			thread::sleep(Duration::from_millis(20));
 		}
+	}
+
+	/// What a program's link was handed: typed bytes, or a paste's text and
+	/// its other flavors.
+	#[derive(Debug, PartialEq, Eq)]
+	enum Sent {
+		Typed(Vec<u8>),
+		Pasted(String, Vec<(String, Vec<u8>)>),
+	}
+
+	/// A window whose focused grid's program turned `modes` on.
+	fn program(modes: &[u8]) -> (Tern, u64, flume::Receiver<Sent>) {
+		struct Heard(flume::Sender<Sent>);
+		impl stencil_term::Link for Heard {
+			fn write(&mut self, bytes: &[u8]) {
+				let _ = self.0.send(Sent::Typed(bytes.to_vec()));
+			}
+
+			fn resize(&mut self, _: u16, _: u16, _: u16, _: u16) {}
+
+			fn paste(&mut self, text: &str, flavors: Vec<(String, Vec<u8>)>) {
+				let _ = self.0.send(Sent::Pasted(text.to_owned(), flavors));
+			}
+
+			fn exit_status(&mut self) -> Option<i32> {
+				None
+			}
+
+			fn clear(&mut self) {}
+		}
+
+		let settings = Settings { shell: String::from("/bin/sh"), ..Settings::default() };
+		let mut app = Tern::new(Session::new(settings, std::env::temp_dir(), true));
+		app.session.set_wake(Wake::Noop);
+		let pane = app.session.focus_id().expect("a pane");
+		let mut screen = stencil_term::Screen::new(80, 24);
+		screen.feed(modes);
+		let (tx, rx) = flume::unbounded();
+		let term = stencil_term::Terminal::remote(screen, Heard(tx), &stencil_term::Inbox::new());
+		app.session.pane_mut(pane).expect("the pane").term = Some(term);
+		app.ui.set_viewport(1280.0, 800.0, 1.0);
+		super::super::keys::apply(&mut app);
+		app.render();
+		super::super::stage::focus_grid(&mut app);
+		(app, pane, rx)
+	}
+
+	/// A picture a keyboard inserts, standing for the clipboard: reads wait
+	/// until `answer` gets its PNG, or closes without one.
+	#[derive(Clone)]
+	struct Picked {
+		answer: flume::Receiver<Vec<u8>>,
+		came:   std::sync::Arc<std::sync::OnceLock<Option<Vec<u8>>>>,
+	}
+
+	impl Picked {
+		fn new() -> (flume::Sender<Vec<u8>>, Self) {
+			let (tx, answer) = flume::bounded(1);
+			(tx, Self { answer, came: std::sync::Arc::default() })
+		}
+
+		fn bytes(&self) -> Option<Vec<u8>> {
+			self
+				.came
+				.get_or_init(|| self.answer.recv_timeout(Duration::from_secs(5)).ok())
+				.clone()
+		}
+	}
+
+	impl stencil_window::Clipboard for Picked {
+		fn text(&self) -> Option<String> {
+			None
+		}
+
+		fn data(&self) -> ClipboardData {
+			ClipboardData::default()
+		}
+
+		fn types(&self) -> Vec<String> {
+			self
+				.bytes()
+				.map(|_| String::from("image/png"))
+				.into_iter()
+				.collect()
+		}
+
+		fn flavors(&self, types: &[&str]) -> Vec<(String, Vec<u8>)> {
+			self
+				.bytes()
+				.filter(|_| types.contains(&"image/png"))
+				.map(|bytes| (String::from("image/png"), bytes))
+				.into_iter()
+				.collect()
+		}
+
+		fn inserted(&self) -> bool {
+			true
+		}
+
+		fn detach(&self) -> Option<Box<dyn stencil_window::Clipboard + Send>> {
+			Some(Box::new(self.clone()))
+		}
+	}
+
+	/// Types Return into the focused grid.
+	fn press_return(app: &mut Tern) {
+		let (code, unshifted) = Key::Enter.us_physical();
+		app.ui().handle_input(InputEvent::KeyDown {
+			key:      Key::Enter,
+			mods:     Modifiers::default(),
+			repeat:   false,
+			physical: stencil_ui::Physical { code, unshifted },
+		});
+		app.stage.reclaim_terms(&mut app.session);
+		app.drain_deferred();
+	}
+
+	/// What the program hears, in order, up to its Return.
+	fn heard(app: &mut Tern, rx: &flume::Receiver<Sent>) -> Vec<Sent> {
+		let mut sent = Vec::new();
+		let deadline = Instant::now() + Duration::from_secs(10);
+		loop {
+			app.ui.drain_work();
+			app.drain_deferred();
+			sent.extend(rx.drain());
+			if sent.contains(&Sent::Typed(b"\r".to_vec())) {
+				return sent;
+			}
+			assert!(Instant::now() < deadline, "no Return: {sent:?}");
+			thread::sleep(Duration::from_millis(10));
+		}
+	}
+
+	/// Return pressed while the keyboard's picture is still read sends the
+	/// message with it, not before it.
+	#[test]
+	fn return_waits_for_the_picture_picked_before_it() {
+		let (mut app, _, rx) = program(b"\x1b[?5522h");
+		let mut png = Vec::new();
+		stencil_image::encode_png(2, 2, &[stencil_color::Rgba8::new(9, 8, 7, 255); 4], &mut png)
+			.expect("a PNG");
+		let (answer, picked) = Picked::new();
+		rx.drain().for_each(drop);
+		assert!(Doc::paste(&mut app, &picked));
+		press_return(&mut app);
+		assert!(rx.is_empty(), "Return overtook the picture");
+		answer.send(png.clone()).unwrap();
+		assert_eq!(heard(&mut app, &rx), [
+			Sent::Pasted(String::new(), vec![(String::from("image/png"), png)]),
+			Sent::Typed(b"\r".to_vec()),
+		]);
+	}
+
+	/// A picture that never comes pastes nothing, not even an empty paste (a
+	/// program answers one by reading the system clipboard), and lets go of
+	/// the Return behind it.
+	#[test]
+	fn a_picture_that_never_comes_pastes_nothing() {
+		let (mut app, _, rx) = program(b"\x1b[?5522h");
+		let (answer, picked) = Picked::new();
+		rx.drain().for_each(drop);
+		assert!(Doc::paste(&mut app, &picked));
+		press_return(&mut app);
+		drop(answer);
+		assert_eq!(heard(&mut app, &rx), [Sent::Typed(b"\r".to_vec())]);
+	}
+
+	/// A picture that came in time but waited behind a stalled clipboard until
+	/// Return went ahead is dropped, not pasted into the next prompt; the
+	/// clipboard's own paste still lands late.
+	#[test]
+	fn a_picture_whose_place_expired_is_dropped() {
+		let (mut app, _, rx) = program(b"\x1b[?5522h");
+		let (hold, gate) = flume::bounded::<()>(0);
+		let (answer, picked) = Picked::new();
+		answer.send(b"\x89PNG\r\n\x1a\n".to_vec()).unwrap();
+		rx.drain().for_each(drop);
+		assert!(Doc::paste(&mut app, &Stalled { gate: gate.clone(), text: "late" }));
+		assert!(Doc::paste(&mut app, &picked));
+		press_return(&mut app);
+		app.ui.set_time(app.ui.now + READ_WAIT_MS);
+		app.ui.run_callbacks();
+		assert_eq!(heard(&mut app, &rx), [Sent::Typed(b"\r".to_vec())]);
+		drop(hold);
+		// Read after the picture, so the picture was dealt with once this lands.
+		assert!(Doc::paste(&mut app, &Stalled { gate, text: "after" }));
+		let pasted = |text: &str| Sent::Pasted(text.to_owned(), Vec::new());
+		let mut sent = Vec::new();
+		let deadline = Instant::now() + Duration::from_secs(10);
+		while !sent.contains(&pasted("after")) {
+			assert!(Instant::now() < deadline, "the last paste never landed: {sent:?}");
+			app.ui.drain_work();
+			app.drain_deferred();
+			sent.extend(rx.drain());
+			thread::sleep(Duration::from_millis(10));
+		}
+		assert_eq!(sent, [pasted("late"), pasted("after")]);
+	}
+
+	/// A composer's draft takes pictures for its program in its text, not in
+	/// the find bar over it.
+	#[test]
+	fn a_drafts_find_bar_takes_no_pictures() {
+		use super::super::draft;
+
+		let (mut app, pane, rx) = program(b"\x1b[?5522h");
+		draft::tests::compose(&mut app, pane, "draft");
+		app.render();
+		let offers = |app: &mut Tern| {
+			publish_pictures(app);
+			let input = app.ui.focused().expect("a focused input");
+			(input, app.ui.takes_pictures(input))
+		};
+		let (text, takes) = offers(&mut app);
+		assert!(takes, "the draft's text takes pictures");
+		draft::run_code_chord(&mut app, stencil_code::keys::Chord::Find(true));
+		let (find, takes) = offers(&mut app);
+		assert_ne!(find, text, "the find bar has the keys");
+		assert!(!takes, "the find bar offers to take pictures");
+		rx.drain().for_each(drop);
+		let (_answer, picked) = Picked::new();
+		assert!(!Doc::paste(&mut app, &picked), "the find bar's paste went to the program");
+		assert!(rx.is_empty());
+	}
+
+	/// The focused input takes pictures only while its program reads pastes;
+	/// a plain text field never does.
+	#[test]
+	fn only_an_input_that_pastes_pictures_says_so() {
+		for (modes, takes) in [(&b""[..], false), (b"\x1b[?5522h", true)] {
+			let (mut app, pane, _rx) = program(modes);
+			publish_pictures(&mut app);
+			let grid = app.stage.grid(&app.ui, pane).expect("its grid").input();
+			assert_eq!(app.ui.focused(), Some(grid));
+			assert_eq!(app.ui.takes_pictures(grid), takes, "modes {modes:?}");
+			let field = app.ui.create(stencil_ui::Tag::Input);
+			let body = app.ui.body();
+			app.ui.append(body, field);
+			app.ui.focus(field);
+			publish_pictures(&mut app);
+			assert_eq!(app.ui.focused(), Some(field));
+			assert!(!app.ui.takes_pictures(field), "a plain field, modes {modes:?}");
+		}
+	}
+
+	/// A notebook's Markdown cell takes pictures from Tern's own Paste alone,
+	/// not from the host's, which a keyboard's picture comes by: it must not
+	/// offer to take one and then drop it.
+	#[cfg(desktop)]
+	#[test]
+	fn a_markdown_cell_offers_keyboards_no_pictures() {
+		use super::super::notebook;
+
+		let (mut app, ..) = program(b"\x1b[?5522h");
+		let id = notebook::tests::draft(&mut app);
+		notebook::tests::edit_markdown(&mut app, id);
+		assert!(notebook::wants_image(&app), "the cell's editor has the keys");
+		publish_pictures(&mut app);
+		let input = app.ui.focused().expect("the cell's editor");
+		assert!(!app.ui.takes_pictures(input));
 	}
 
 	/// A window reopens where it was while a display still shows enough of

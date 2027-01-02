@@ -264,6 +264,11 @@ pub mod android;
 #[allow(dead_code, reason = "only its tests run off Android")]
 #[path = "android/field.rs"]
 mod android_field;
+// The pictures an Android keyboard inserts, tested everywhere.
+#[cfg(all(test, native, not(target_os = "android")))]
+#[allow(dead_code, reason = "only its tests run off Android")]
+#[path = "android/inserted.rs"]
+mod android_inserted;
 // How long the Android host's frames wait for a finger, tested everywhere.
 #[cfg(all(test, not(target_os = "android")))]
 #[path = "android/moves.rs"]

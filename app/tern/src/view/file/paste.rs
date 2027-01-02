@@ -28,6 +28,13 @@ pub fn takes_image(app: &Tern) -> bool {
 	focused_note(app).is_some_and(|id| editing(app, id))
 }
 
+/// Whether an image pasted now goes into the focused note: the keyboard is in
+/// its rendered text, which can be edited. Its source takes none
+/// ([`paste_markdown_image`]).
+pub fn inserts_image(app: &Tern) -> bool {
+	focused_note(app).is_some_and(|id| rendered(app, id) && editing(app, id))
+}
+
 /// The focused block, when it shows a note.
 fn focused_note(app: &Tern) -> Option<u64> {
 	app.session

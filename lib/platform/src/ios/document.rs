@@ -790,6 +790,7 @@ mod tests {
 			element:     7,
 			autocorrect: true,
 			secret:      false,
+			pictures:    false,
 			field:       Some(TextField {
 				id: 7,
 				live: false,

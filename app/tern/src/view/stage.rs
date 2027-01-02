@@ -5230,6 +5230,7 @@ pub fn fit(app: &mut Tern) {
 	app.stage.mounted.clone().fit(app, &visible);
 	// The composer as the frame laid it out, for the host's text system.
 	super::composer::publish(app);
+	super::window::publish_pictures(app);
 	// Then the typing held while an agent started goes into it.
 	super::composer::release(app);
 }

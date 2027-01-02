@@ -5229,6 +5229,26 @@ mod host_tests {
 		}
 	}
 
+	/// Browse Data's grid takes pictures from Tern's own Paste alone, not from
+	/// the host's, which a keyboard's picture comes by: it must not offer to
+	/// take one and then drop it.
+	#[test]
+	fn the_grid_offers_keyboards_no_pictures() {
+		let (_dir, mut app, id) = shortcut_app([]);
+		super::world::Script::Exec("CREATE TABLE t(a)".into())
+			.run(&mut app)
+			.unwrap();
+		until(&mut app, "the table", super::settled);
+		super::show_area(&mut app, id, Area::Browse);
+		until(&mut app, "the rows", super::settled);
+		super::browse::focus_grid(&mut app, id);
+		let grid = app.ui.query_all(".sq-br-grid").unwrap()[0];
+		assert_eq!(app.ui.focused(), Some(grid));
+		assert!(super::wants_image(&app), "its own Paste takes an image");
+		crate::view::window::publish_pictures(&mut app);
+		assert!(!app.ui.takes_pictures(grid));
+	}
+
 	/// A project on another host opens through the block's document (its
 	/// database taken from it, then opened by the host's engine) and saves
 	/// back through it: the file on the host holds what the block wrote.
