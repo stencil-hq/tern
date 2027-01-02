@@ -189,8 +189,10 @@ fn the_source_chord_acts_on_the_glimpse_the_files_pane_opened() {
 	w.swap("key Meta+e", block, Some(&code));
 	w.run("file wait");
 	let d_row = Window::row("d.html");
-	w.look(&format!("click {d_row}"), Some(&page("d.html")));
-	w.look("key Meta+e", Some(&text("d.html")));
+	// The next HTML file starts in the source view just chosen for b.html.
+	w.look(&format!("click {d_row}"), Some(&text("d.html")));
+	w.run("file wait");
+	w.look("key Meta+e", Some(&page("d.html")));
 	assert_eq!(w.shown(block).as_ref(), Some(&code), "the block under it");
 	w.look(&format!("click {c_row}"), Some(&text("c.txt")));
 	w.run("key Meta+e");

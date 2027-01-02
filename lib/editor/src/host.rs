@@ -602,8 +602,10 @@ pub(crate) fn open_popup(
 pub enum EditorAction {
 	/// Saves the document (`version` to write; `as_path` / `ask` for Save As).
 	Save(SaveRequest),
-	/// Switches or persists the view's mode.
+	/// A user-selected view mode.
 	Mode(Mode),
+	/// Switches views to reveal a location without changing the user's default.
+	RevealMode(Mode),
 	/// A toolbar, bar, card, or menu action (`FileAction`).
 	File(FileAction),
 	/// A local edit was applied to the document (by Markdown, data, or table

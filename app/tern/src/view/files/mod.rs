@@ -2055,7 +2055,7 @@ mod tests {
 		// Headless sessions don't publish their saves: do it for them.
 		let toggled = |app: &mut Tern, other: &mut Tern| {
 			toggle(app);
-			crate::settings::publish(&app.session.settings);
+			crate::settings::publish(&app.session);
 			assert!(other.session.follow_saved().is_some(), "the other window takes the save on");
 		};
 		let (mut a, mut b) = (window(Settings::default()), window(Settings::default()));
@@ -2101,7 +2101,7 @@ mod tests {
 		a.change_chrome(|c| {
 			(c.files.sort, c.files.descending) = (FilesSort::Modified, true);
 		});
-		crate::settings::publish(&a.session.settings);
+		crate::settings::publish(&a.session);
 		assert!(b.session.follow_saved().is_some(), "the other window takes the save on");
 		b.render();
 		b.ui.update(0.0);

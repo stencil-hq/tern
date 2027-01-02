@@ -1538,7 +1538,7 @@ mod tests {
 				// opens, before this window gets another sync.
 				let mut other = sleeping(ConfirmClose::RunningPrograms);
 				other.session.settings.copy_on_select = copy_on_select;
-				crate::settings::publish(&other.session.settings);
+				crate::settings::publish(&other.session);
 				assert!(app.ui.click(dialog.primary.expect("Close")));
 			} else {
 				app.ui.handle_input(stencil_ui::InputEvent::KeyDown {

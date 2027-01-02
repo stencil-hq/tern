@@ -66,7 +66,10 @@ use super::{
 	Tern,
 	file::{self, FileRef, Open, TEXT_BYTES, Where},
 };
-use crate::{session::file::line_mode, settings::FilesSide};
+use crate::{
+	session::file::preview_mode,
+	settings::{FileSettings, FilesSide},
+};
 
 /// The id the peek's file view and web page are hosted under (no block
 /// has it).
@@ -121,12 +124,11 @@ enum Target {
 
 impl Target {
 	/// The mode the peek shows it in once it is known to be `kind`: a
-	/// link's lines in one that has them ([`line_mode`]).
-	fn mode(&self, kind: Kind, rendered: bool) -> Mode {
-		let mode = kind.default_mode(rendered);
+	/// link's lines in one that has them ([`preview_mode`]).
+	fn mode(&self, kind: Kind, settings: &FileSettings) -> Mode {
 		match self {
-			Self::File(file, Some(line), _) => line_mode(kind, &file.path, mode, *line),
-			_ => mode,
+			Self::File(file, line, _) => preview_mode(kind, &file.path, settings, *line),
+			Self::Url(_) => kind.default_mode(settings.markdown_rendered),
 		}
 	}
 }
@@ -134,37 +136,39 @@ impl Target {
 /// The open card.
 struct Pop {
 	/// Which peek (see [`QuickLook::seq`]).
-	n:       u64,
+	n:         u64,
+	load_id:   u64,
 	/// `.pop.tn-ql`.
-	root:    NodeId,
+	root:      NodeId,
 	/// Registration of an interactive card in the overlay stack.
-	layer:   Option<stencil_kit::AttachedPopover>,
+	layer:     Option<stencil_kit::AttachedPopover>,
 	/// The block peeked from (`None`: a Files pane row's card).
-	owner:   Option<u64>,
+	owner:     Option<u64>,
 	/// A Files pane row's card's own state.
-	row:     Option<Row>,
+	row:       Option<Row>,
 	/// What it shows.
-	target:  Target,
+	target:    Target,
 	/// The file view and the read-only source it shares with its child editors.
-	preview: Option<Preview>,
+	preview:   Option<Preview>,
 	/// The page's view.
-	web:     Option<Browser>,
+	web:       Option<Browser>,
 	/// The file's kind (settled by its bytes).
-	kind:    Kind,
+	kind:      Kind,
 	/// The file's size in bytes, once read (its card's).
-	size:    Option<u64>,
+	size:      Option<u64>,
 	/// When it last changed, for a kind shown as its card.
-	changed: Option<String>,
-	/// The file loaded or failed.
-	loaded:  bool,
+	changed:   Option<String>,
+	/// None during the read, then whether it succeeded.
+	succeeded: Option<bool>,
+	choice:    Option<crate::session::file::ModeChoice>,
 	/// The bytes read for it being made ready off the UI thread
 	/// ([`present_preview`]); dropping it calls the work off.
-	ready:   Option<work::Handle<Ready>>,
+	ready:     Option<work::Handle<Ready>>,
 	/// Its Markdown text being parsed off the UI thread before it shows
 	/// rendered ([`show_text`]).
-	reading: Option<Reading>,
+	reading:   Option<Reading>,
 	/// Keeps a streamed remote audio/video file alive for its player.
-	copy:    Option<file::LocalCopy>,
+	copy:      Option<file::LocalCopy>,
 }
 
 /// The mounted editor and its stable source, kept together across hover rows.
@@ -538,7 +542,9 @@ pub fn open(app: &mut Tern, owner: u64, target: &OpenTarget, at: Rect) -> bool {
 		kind,
 		size: None,
 		changed: None,
-		loaded: false,
+		succeeded: None,
+		choice: None,
+		load_id: 0,
 		ready: None,
 		reading: None,
 		copy: None,
@@ -561,7 +567,7 @@ pub fn open(app: &mut Tern, owner: u64, target: &OpenTarget, at: Rect) -> bool {
 			}
 		},
 		Target::File(file, ..) => {
-			let mode = target.mode(kind, app.session.settings.files.markdown_rendered);
+			let mode = target.mode(kind, &app.session.settings.files);
 			let preview = mount_view(app, card_body, kind, mode);
 			if let Some(pop) = app.quicklook.pop.as_mut() {
 				pop.preview = Some(preview);
@@ -599,7 +605,33 @@ fn mount_view(app: &mut Tern, body: NodeId, kind: Kind, mode: Mode) -> Preview {
 			}
 			match event {
 				EditorAction::File(what) => action(app, what),
-				EditorAction::Mode(mode) => {
+				EditorAction::Mode(mode) | EditorAction::RevealMode(mode) => {
+					if matches!(event, EditorAction::Mode(_))
+						&& let Some(pop) = &mut app.quicklook.pop
+						&& let Target::File(file, ..) = &pop.target
+						&& !file.is_note()
+						&& pop.kind.modes(true).contains(&mode)
+					{
+						pop.choice = app
+							.session
+							.preview_choice(file, pop.kind, mode, pop.succeeded);
+						if pop.kind == Kind::Model
+							&& let Some(preview) = &pop.preview
+							&& preview
+								.doc
+								.borrow()
+								.as_ref()
+								.is_none_or(|d| d.meta.size > TEXT_BYTES)
+						{
+							// Neither a pending read nor a source prefix can supply
+							// the other viewer. Do not render a truncated mesh.
+							let (n, file) = (pop.n, file.clone());
+							preview.doc.borrow_mut().take();
+							handle.with_view(&mut app.ui, |ui, view| view.set_mode(ui, None, mode));
+							load(app, n, &file);
+							return;
+						}
+					}
 					handle.with(&mut app.ui, |ui, view, doc| view.set_mode(ui, doc.as_deref(), mode));
 				},
 				other => file::editor_host::dispatch(app, BLOCK, other),
@@ -745,10 +777,14 @@ fn show_row(
 		.and_then(|r| file.path.strip_prefix(&r.key.path).ok())
 		.map_or_else(|| full.clone(), |rel| rel.to_string_lossy().into_owned());
 	let (dir, name) = split_name(&path);
-	let kind = file::shown_kind(&app.session.settings, Kind::guess(&file.path));
+	let kind = app
+		.session
+		.settings
+		.files
+		.shown_kind(Kind::guess(&file.path));
 	let label = tr!("stage.quicklook.peek_2", name = AsRef::<str>::as_ref(&name));
 	let rendered = app.session.settings.files.markdown_rendered;
-	let mode = kind.default_mode(rendered);
+	let mode = preview_mode(kind, &file.path, &app.session.settings.files, None);
 	let ui = &mut app.ui;
 	// The card's own nodes: the kept shell's, back on the document where a
 	// new card is put, else mounted.
@@ -823,7 +859,9 @@ fn show_row(
 		kind,
 		size: None,
 		changed: None,
-		loaded: false,
+		succeeded: None,
+		choice: None,
+		load_id: 0,
 		ready: None,
 		reading: None,
 		copy: None,
@@ -1012,6 +1050,15 @@ fn place(app: &mut Tern, pop: NodeId, at: Rect, page: bool) {
 /// Reads the peek's file: the window's own text when it has the file open,
 /// else its bytes through the host's hub.
 fn load(app: &mut Tern, n: u64, file: &FileRef) {
+	// Switching model views can supersede a read without closing the peek.
+	let Some(pop) = app.quicklook.pop.as_mut().filter(|p| p.n == n) else {
+		return;
+	};
+	pop.load_id += 1;
+	pop.ready = None;
+	pop.reading = None;
+	let load_id = pop.load_id;
+	let current = move |p: &Pop| p.n == n && p.load_id == load_id;
 	let _span = tracing::debug_span!("quicklook_load", path = %file.path.display()).entered();
 	if let Some(summary) = crate::view::git::changes::files::submodule_preview(app, file) {
 		if let Some(row) = app.quicklook.pop.as_mut().and_then(|p| p.row.as_mut()) {
@@ -1036,12 +1083,16 @@ fn load(app: &mut Tern, n: u64, file: &FileRef) {
 		return;
 	}
 	let target = file.clone();
+	let mode = editor(app)
+		.and_then(|handle| handle.view(&app.ui))
+		.map(|v| (v.kind(), v.mode()));
 	file::preview_file(
 		app,
 		BLOCK,
 		file,
+		mode,
 		move |app, kind, size| {
-			if !app.quicklook.pop.as_ref().is_some_and(|p| p.n == n) {
+			if !app.quicklook.pop.as_ref().is_some_and(current) {
 				return false;
 			}
 			set_kind(app, kind);
@@ -1051,7 +1102,7 @@ fn load(app: &mut Tern, n: u64, file: &FileRef) {
 				&& file::hold_peek(app, Some(&target)))
 		},
 		move |app, result| {
-			if app.quicklook.pop.as_ref().is_some_and(|p| p.n == n) {
+			if app.quicklook.pop.as_ref().is_some_and(current) {
 				if let Some(row) = app.quicklook.pop.as_mut().and_then(|p| p.row.as_mut()) {
 					(row.text, row.git) = (true, true);
 				}
@@ -1145,9 +1196,9 @@ fn take_ready(app: &mut Tern) {
 	match got {
 		Some(Ready::Text { text, meta, size, cut }) => show_text(app, text, meta, size, cut),
 		Some(Ready::Bytes(bytes, note)) => {
-			status(app, Load::Ready, note);
+			preview_status(app, Load::Ready, note, Some(false));
 			if let Some(handle) = editor(app) {
-				handle.with_view(&mut app.ui, |ui, view| view.show_bytes(ui, &bytes));
+				handle.with_view(&mut app.ui, |ui, view| file::preview_bytes(ui, view, &bytes));
 			}
 		},
 		None => {},
@@ -1156,15 +1207,14 @@ fn take_ready(app: &mut Tern) {
 
 /// The file turned out to be `kind` (its bytes say): the view follows.
 fn set_kind(app: &mut Tern, kind: Kind) {
-	let kind = file::shown_kind(&app.session.settings, kind);
-	let rendered = app.session.settings.files.markdown_rendered;
+	let kind = app.session.settings.files.shown_kind(kind);
 	let Tern { ui, quicklook, .. } = app;
 	let Some(pop) = quicklook.pop.as_mut() else {
 		return;
 	};
 	if pop.kind != kind {
 		pop.kind = kind;
-		let mode = pop.target.mode(kind, rendered);
+		let mode = pop.target.mode(kind, &app.session.settings.files);
 		if let Some(preview) = &pop.preview {
 			preview
 				.handle
@@ -1184,12 +1234,12 @@ fn show_text(app: &mut Tern, text: Rope, meta: FileMeta, size: u64, cut: bool) {
 		return;
 	};
 	pop.reading = None;
-	let rendered = kind == Kind::Markdown
-		&& pop
-			.preview
-			.as_ref()
-			.and_then(|preview| preview.handle.view(&app.ui))
-			.is_some_and(|v| v.mode() == Mode::Rendered);
+	let mode = pop
+		.preview
+		.as_ref()
+		.and_then(|preview| preview.handle.view(&app.ui))
+		.map(|v| v.mode());
+	let rendered = kind == Kind::Markdown && mode == Some(Mode::Rendered);
 	if !rendered {
 		present_text(app, text, meta, size, cut, None);
 		return;
@@ -1245,7 +1295,7 @@ fn present_text(
 			human_size = human(size),
 		)
 	});
-	status(app, Load::Ready, note);
+	preview_status(app, Load::Ready, note, Some(true));
 	let waker = file::editor_host::waker(app);
 	let Some(pop) = &app.quicklook.pop else {
 		return;
@@ -1286,13 +1336,26 @@ fn reveal(ui: &mut UiDocument, handle: FileHandle) {
 
 /// Shows where the peek's load stands, and `note` under the body.
 fn status(app: &mut Tern, load: Load, note: Option<String>) {
+	preview_status(app, load, note, None);
+}
+
+/// Only actual content verifies mode choices. A "too large" message
+/// settles the peek but supplies neither text nor bytes.
+fn preview_status(app: &mut Tern, load: Load, note: Option<String>, has_text: Option<bool>) {
 	let now = app.ui.now;
 	let Tern { ui, quicklook, .. } = app;
 	let Some(pop) = quicklook.pop.as_mut() else {
 		return;
 	};
-	pop.loaded = !matches!(load, Load::Opening | Load::Loading { .. });
+	pop.succeeded =
+		(!matches!(load, Load::Opening | Load::Loading { .. })).then_some(has_text.is_some());
 	if let (Some(preview), Target::File(file, ..)) = (&pop.preview, &pop.target) {
+		if let Some(has_text) = has_text
+			&& let Some(choice) = pop.choice.take()
+		{
+			app.session
+				.settle_file_mode(&file.path, pop.kind, choice, has_text);
+		}
 		let status = Status {
 			path: file.path.to_string_lossy().into_owned(),
 			load,
@@ -1545,7 +1608,7 @@ pub fn settled(app: &Tern) -> bool {
 	};
 	let ui = &app.ui;
 	let text = preview.doc.borrow();
-	pop.loaded
+	pop.succeeded.is_some()
 		&& ui.state::<Reveal>(preview.handle.root()).is_none()
 		&& pop.row.as_ref().is_none_or(|row| row.git)
 		&& preview.handle.view(ui).is_some_and(|view| {
@@ -1665,6 +1728,70 @@ mod tests {
 				.text_content(card(&app).unwrap())
 				.contains("generated-output")
 		);
+	}
+
+	#[test]
+	fn a_hex_block_preference_does_not_trap_a_markdown_preview() {
+		let mut app = app();
+		let file = FileRef { host: LOCAL, path: "/nowhere/ordinary.md".into() };
+		app.session.remember_file_mode(&file.path, Mode::Hex);
+		let pending = app
+			.session
+			.preview_choice(&file, Kind::Markdown, Mode::Source, None)
+			.unwrap();
+		app.session
+			.settle_file_mode(&file.path, Kind::Vector, pending, true);
+		assert_eq!(app.session.settings.files.file_mode(&file.path), Some(Mode::Hex));
+		let row = Rect::new(20.0, 120.0, 200.0, 22.0);
+		let side = Rect::new(0.0, 0.0, 240.0, 800.0);
+		assert!(hover_row(&mut app, &file, row, side, true));
+		let handle = editor(&app).unwrap();
+		assert_ne!(handle.view(&app.ui).unwrap().mode(), Mode::Hex);
+		let Ready::Text { text, meta, size, cut } =
+			ready(b"# Title\n".to_vec(), "ordinary.md".into(), Kind::Markdown, 8)
+		else {
+			panic!("expected Markdown");
+		};
+		handle.with_view(&mut app.ui, |ui, view| view.set_mode(ui, None, Mode::Source));
+		show_text(&mut app, text, meta, size, cut);
+		handle.with(&mut app.ui, |_, view, doc| {
+			assert_eq!(view.kind(), Kind::Markdown);
+			assert_eq!(&*doc.unwrap().text.text(0..8), "# Title\n");
+		});
+	}
+
+	#[test]
+	fn a_text_model_preview_can_switch_back_to_the_model() {
+		let mut app = app();
+		let file = FileRef { host: LOCAL, path: "/nowhere/cloud.ply".into() };
+		app.session.remember_file_mode(&file.path, Mode::Text);
+		let row = Rect::new(20.0, 120.0, 200.0, 22.0);
+		let side = Rect::new(0.0, 0.0, 240.0, 800.0);
+		assert!(hover_row(&mut app, &file, row, side, true));
+		let bytes = b"ply\nformat ascii 1.0\nelement vertex 1\nproperty float x\nproperty float y\nproperty float z\nend_header\n0 0 0\n";
+		let Ready::Text { text, meta, size, cut } =
+			ready(bytes.to_vec(), "cloud.ply".into(), Kind::Model, bytes.len() as u64)
+		else {
+			panic!("expected model source");
+		};
+		show_text(&mut app, text, meta, size, cut);
+		let handle = editor(&app).unwrap();
+		handle.with(&mut app.ui, |ui, view, doc| {
+			assert_eq!((view.kind(), view.mode()), (Kind::Model, Mode::Text));
+			view.set_mode(ui, doc.as_deref(), Mode::Model);
+			assert_eq!(view.mode(), Mode::Model);
+		});
+		handle.with_view(&mut app.ui, |ui, view| {
+			file::preview_bytes(ui, view, &Arc::from(&bytes[..]));
+			assert!(!ui.query_all(".ed-modes > *").unwrap().is_empty());
+			// If the prefix alone cannot confirm ASCII, the bounded source
+			// read cannot switch views even though the full mesh is text.
+			view.show_preview_bytes(ui, &Arc::from(&bytes[..]), b"ply\nformat ".len());
+			assert!(ui.query_all(".ed-modes > *").unwrap().is_empty());
+			let binary = b"ply\nformat binary_little_endian 1.0\nend_header\n";
+			file::preview_bytes(ui, view, &Arc::from(&binary[..]));
+			assert!(ui.query_all(".ed-modes > *").unwrap().is_empty());
+		});
 	}
 
 	#[test]

@@ -944,6 +944,9 @@ impl PrefsModel for TernPrefsModel {
 				|| old.tabs != next.tabs;
 			let old_chrome = old.window_chrome();
 			let new_chrome = next.window_chrome();
+			if old.files.view_modes != next.files.view_modes {
+				app.session.reconcile_file_choices(&next.files);
+			}
 			app.session.settings = next;
 			app.session.apply_settings_chrome(&old_chrome, &new_chrome);
 			app.session.save_settings();

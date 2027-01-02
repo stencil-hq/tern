@@ -138,9 +138,23 @@ pub fn action(app: &mut Tern, id: u64, action: FileAction) {
 		},
 		FileAction::Show(mode) => super::editor_host::mode(app, id, mode),
 		FileAction::ViewAsText => {
-			bind::choose_mode(app, id, true);
-			app.session.set_file_kind(id, Kind::Code);
-			app.session.set_file_mode(id, Mode::Text);
+			if let Some(kind) = app.session.pane(id).and_then(Pane::file).map(|b| b.kind)
+				// Record source for a known text type at selection time, not
+				// after a slow read can overwrite a newer choice in another tab.
+				&& app.files.doc_of_block(id).is_none_or(|d| {
+					d.text.is_some() || matches!(d.load, Load::Opening | Load::Loading { .. })
+				})
+				&& kind
+					.modes(true)
+					.contains(&crate::session::file::source_mode(kind))
+			{
+				super::editor_host::mode(app, id, crate::session::file::source_mode(kind));
+			} else {
+				// A forced text decoding belongs only to this file.
+				bind::choose_mode(app, id, true);
+				app.session.set_file_kind(id, Kind::Code);
+				app.session.set_file_mode(id, Mode::Text);
+			}
 		},
 		FileAction::ToggleWrap => toggle_wrap(app, id),
 		FileAction::CopyPath => copy_text(app, &file.path.to_string_lossy()),
@@ -370,6 +384,9 @@ pub fn command(app: &mut Tern, command: crate::view::commands::Command) {
 				.and_then(Pane::file)
 				.map(|b| (b.kind, b.mode))
 			{
+				Some((kind, Mode::Hex)) if kind.is_text() && has_text(app, id) => {
+					crate::session::file::source_mode(kind)
+				},
 				Some((_, Mode::Rendered | Mode::Diagram)) => Mode::Source,
 				Some((Kind::Diagram, Mode::Source)) => Mode::Diagram,
 				// Data: the outline and its source; a manifest's (workflows

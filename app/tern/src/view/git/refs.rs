@@ -4352,7 +4352,7 @@ mod tests {
 		let mut a = window(settings::Settings::default());
 		let mut b = window(settings::Settings::default());
 		set_folded(&mut a, Kind::Branches, true);
-		settings::publish(&a.session.settings);
+		settings::publish(&a.session);
 		assert!(b.session.follow_saved().is_some());
 
 		assert!(folded(&a, Kind::Branches));

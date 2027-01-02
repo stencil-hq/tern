@@ -511,7 +511,8 @@ pub(super) fn apply(app: &mut Tern, event: FileEvent, now: f64) -> bool {
 			for (id, leave) in leaving {
 				match leave {
 					Leave::Close => app.session.close_pane(id),
-					Leave::Table => swap_to_table(app, id),
+					Leave::Table(choice) if clean => swap_to_table(app, id, choice),
+					Leave::Table(_) => {},
 					Leave::Stage => disk::staged(app, id),
 				}
 			}

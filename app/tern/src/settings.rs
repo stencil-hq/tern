@@ -1659,6 +1659,8 @@ pub const CODE_LINE_HEIGHT: (u16, u16) = (110, 200);
 pub struct FileSettings {
 	/// Starting view for new Files blocks; existing blocks keep their view.
 	pub default_block_view:       crate::session::explorer::ViewMode,
+	/// Last explicitly selected file presentation, by canonical file type.
+	pub view_modes:               BTreeMap<String, String>,
 	/// Text size in file editors and previews (px), independent of the terminal.
 	pub font_size:                u16 = DEFAULT_FONT,
 	/// Code line height as a percentage of the editor font size.
@@ -2530,19 +2532,30 @@ pub fn flush() {
 	writer::flush();
 }
 
+/// Click order travels between windows but is meaningless on disk.
+pub(crate) type FileChoices = stencil_hash::HashMap<String, (u64, Option<stencil_code::Mode>)>;
+
+struct Published {
+	settings: Settings,
+	choices:  FileChoices,
+}
+
 thread_local! {
 	/// The settings a window saved last, and how many window saves came
 	/// before and with it ([`publish`]). The windows all run on this thread.
-	static SAVED: RefCell<(u64, Option<Settings>)> = const { RefCell::new((0, None)) };
+	static SAVED: RefCell<(u64, Option<Published>)> = const { RefCell::new((0, None)) };
 }
 
-/// Keeps `settings`, which a window just saved, for this process's other
+/// Keeps the settings a window just saved for this process's other
 /// windows to take on ([`saved_since`]), so a later save of theirs keeps
 /// them. Returns the number of window saves so far.
-pub fn publish(settings: &Settings) -> u64 {
+pub(crate) fn publish(session: &crate::session::Session) -> u64 {
 	SAVED.with_borrow_mut(|saved| {
 		saved.0 += 1;
-		saved.1 = Some(settings.clone());
+		saved.1 = Some(Published {
+			settings: session.settings.clone(),
+			choices:  session.file_choices().clone(),
+		});
 		saved.0
 	})
 }
@@ -2554,13 +2567,13 @@ pub fn saves() -> u64 {
 
 /// The settings a window saved last, with the number of saves so far, when
 /// it saved after save number `seen`.
-pub fn saved_since(seen: u64) -> Option<(u64, Settings)> {
+pub(crate) fn saved_since(seen: u64) -> Option<(u64, Settings, FileChoices)> {
 	SAVED.with_borrow(|saved| {
 		let (saves, settings) = saved;
 		settings
 			.as_ref()
 			.filter(|_| *saves > seen)
-			.map(|settings| (*saves, settings.clone()))
+			.map(|saved| (*saves, saved.settings.clone(), saved.choices.clone()))
 	})
 }
 

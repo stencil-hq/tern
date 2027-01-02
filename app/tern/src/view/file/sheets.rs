@@ -52,6 +52,7 @@ pub fn phone_more(app: &mut Tern, pane: u64, page: NodeId) {
 	};
 	let file = block.file.clone();
 	let mode = block.mode;
+	let kind = block.kind;
 	let dirty = block.dirty;
 	let note = block.is_note();
 	let covered = app.session.covered(pane).is_some();
@@ -150,6 +151,20 @@ pub fn phone_more(app: &mut Tern, pane: u64, page: NodeId) {
 			});
 		})
 		.mount(ui, view);
+	}
+	if mode == Mode::Hex
+		&& let Some((label, action)) = stencil_editor::file::hex_return(kind)
+	{
+		Row::new(label)
+			.icon(Icon::File)
+			.key("file-view")
+			.on_click(move |doc| {
+				crate::view::defer(doc, move |app| {
+					phone_sheet::close(app);
+					super::action(app, pane, action);
+				});
+			})
+			.mount(ui, view);
 	}
 	let (label, action) = if mode == Mode::Hex {
 		(stencil_i18n::tr!("files_carly.file_sheets.view_as_text"), FileAction::ViewAsText)

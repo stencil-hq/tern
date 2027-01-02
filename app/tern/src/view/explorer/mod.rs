@@ -375,7 +375,7 @@ pub fn editor(app: &Tern, pane_id: u64) -> Option<&FileView> {
 /// Switches the preview mode (e.g. Rendered ↔ Source ↔ Hex) for Explorer block
 /// `pane_id`.
 pub fn set_preview_mode(app: &mut Tern, pane_id: u64, mode: Mode) {
-	preview::set_mode(app, pane_id, mode);
+	preview::set_mode(app, pane_id, mode, true);
 	app.render();
 }
 

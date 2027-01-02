@@ -191,7 +191,7 @@ enum Then {
 	/// Quitting Tern.
 	Quit,
 	/// Showing this block's file as text in its place ([`show_text`]).
-	Text(u64),
+	Text(u64, crate::session::file::ModeChoice),
 }
 
 /// Where a block's database stands.
@@ -2471,6 +2471,17 @@ fn sync(app: &mut Tern, id: u64) {
 	dialogs::sync(ui, view, block, settings);
 }
 
+/// Trust the host's open result: a SQLite database named .json stays a
+/// database.
+fn offers_text(view: &SqliteView, block: &SqliteBlock) -> bool {
+	view.status.data_file
+		&& block
+			.target
+			.path()
+			.and_then(stencil_filetype::FileType::from_path)
+			.is_some_and(|ty| ty.is_text() && stencil_db::format::for_type(ty).is_some())
+}
+
 /// The header, the containers and the state card.
 fn sync_chrome(
 	ui: &mut Document,
@@ -2542,14 +2553,7 @@ fn sync_chrome(
 		sheet_focused: view.in_sheet(ui),
 		sheet_width: block.sheet_width,
 		log_open: block.log_open,
-		// A SQLite database named .json stays a database: trust the host's open
-		// result.
-		show_view_switch: status.data_file
-			&& block
-				.target
-				.path()
-				.and_then(stencil_filetype::FileType::from_path)
-				.is_some_and(|ty| ty.is_text() && stencil_db::format::for_type(ty).is_some()),
+		show_view_switch: offers_text(view, block),
 		state_card,
 	};
 	ui.patch_component::<SqlitePane>(view.root, props);
@@ -3494,7 +3498,7 @@ fn continue_close(app: &mut Tern, then: Then) {
 			guard::close(app, target);
 		},
 		Then::Quit => super::windows::quit::go_on(app),
-		Then::Text(id) => swap_to_text(app, id),
+		Then::Text(id, choice) => swap_to_text(app, id, choice),
 	}
 	// A guard that returned before reaching the sequence (a locked
 	// session) leaves no flag behind.
@@ -3890,14 +3894,21 @@ pub fn open_recent(app: &mut Tern) {
 /// The block's close steps come first (the Edit Cell sheet's edit, unsaved
 /// SQL tabs), as when it closes.
 pub fn show_text(app: &mut Tern, id: u64) {
-	if !sequence(app, &[id], Then::Text(id)) {
-		swap_to_text(app, id);
+	let Some(path) = app.session.pane(id).and_then(|p| p.sqlite()?.target.path()) else {
+		return;
+	};
+	let mode = crate::session::file::source_mode(stencil_code::Kind::guess(path));
+	let choice = crate::session::file::ModeChoice::new(&app.session.settings.files, path, mode);
+	if !sequence(app, &[id], Then::Text(id, choice)) {
+		swap_to_text(app, id, choice);
 	}
 }
 
 /// Puts SQLite block `id`'s file's text in its place now.
-fn swap_to_text(app: &mut Tern, id: u64) {
+fn swap_to_text(app: &mut Tern, id: u64, choice: crate::session::file::ModeChoice) {
 	if let Some(text) = app.session.swap_to_text(id) {
+		super::file::remember_table_source(app, text, choice);
+		super::file::replace_page(app, id, text);
 		tracing::debug!(id, text, "table shown as text");
 	}
 	app.render();

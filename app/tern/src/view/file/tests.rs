@@ -494,6 +494,417 @@ fn a_glimpsed_page_opened_to_stay_is_kept_as_the_page() {
 	}
 }
 
+#[test]
+fn explicit_mode_choices_outlast_line_links_and_glimpse_reuse() {
+	let dir = tempfile::tempdir().unwrap();
+	let (mut app, _) = window_on(&hub(), dir.path());
+	let file = |name| file_in(dir.path(), name, "a: 1\nb: 2\n");
+	let mode = |app: &Tern, id| app.session.pane(id).and_then(Pane::file).unwrap().mode;
+	let first = open_row(&mut app, &file("one.yaml"), Where::Glimpse);
+	until_text(&mut app, first, "a: 1\nb: 2\n");
+	editor_host::mode(&mut app, first, Mode::Outline);
+	editor_host::dispatch(&mut app, first, stencil_editor::EditorAction::RevealMode(Mode::Source));
+	assert_eq!(mode(&app, first), Mode::Source);
+	let mut link = Open::new(file("link.yml"), Where::Tab);
+	link.line = Some(stencil_code::LineRange::new(1, 2));
+	let linked = open(&mut app, link).unwrap();
+	until_text(&mut app, linked, "a: 1\nb: 2\n");
+	assert_eq!(mode(&app, linked), Mode::Source);
+	let next = open_row(&mut app, &file("next.yml"), Where::Glimpse);
+	until_text(&mut app, next, "a: 1\nb: 2\n");
+	assert_eq!(mode(&app, next), Mode::Outline);
+}
+
+#[test]
+fn opening_as_text_after_hex_restores_text_for_the_next_source_file() {
+	let dir = tempfile::tempdir().unwrap();
+	let (mut app, _) = window_on(&hub(), dir.path());
+	let first = file_in(dir.path(), "main.rs", "fn main() {}\n");
+	let id = open_row(&mut app, &first, Where::Tab);
+	until_text(&mut app, id, "fn main() {}\n");
+	action(&mut app, id, FileAction::ViewAsHex);
+	assert_eq!(app.session.settings.files.file_mode(&first.path), Some(Mode::Hex));
+	action(&mut app, id, FileAction::ViewAsText);
+	let next = file_in(dir.path(), "other.rs", "fn other() {}\n");
+	let next = open_row(&mut app, &next, Where::Tab);
+	until_text(&mut app, next, "fn other() {}\n");
+	assert_eq!(app.session.pane(next).unwrap().file().unwrap().mode, Mode::Text);
+}
+
+#[test]
+fn choosing_text_before_the_first_reply_replaces_the_remembered_hex_view() {
+	let dir = tempfile::tempdir().unwrap();
+	let (mut app, _) = window_on(&hub(), dir.path());
+	let first = file_in(dir.path(), "pending.rs", "fn main() {}\n");
+	app.session.remember_file_mode(&first.path, Mode::Hex);
+	let id = open_row(&mut app, &first, Where::Tab);
+	action(&mut app, id, FileAction::ViewAsText);
+	until_text(&mut app, id, "fn main() {}\n");
+	let next = file_in(dir.path(), "next.rs", "fn other() {}\n");
+	let next = open_row(&mut app, &next, Where::Tab);
+	until_text(&mut app, next, "fn other() {}\n");
+	assert_eq!(app.session.pane(next).unwrap().file().unwrap().mode, Mode::Text);
+}
+
+#[test]
+fn a_long_ascii_point_cloud_header_does_not_hide_its_source() {
+	let dir = tempfile::tempdir().unwrap();
+	let (mut app, _) = window_on(&hub(), dir.path());
+	let contents = format!(
+		"# .PCD v0.7\n# {}\nFIELDS x y z\nSIZE 4 4 4\nTYPE F F F\nPOINTS 1\nDATA ascii\n1 2 3\n",
+		"x".repeat(crate::files::disk::BLOCK)
+	);
+	let cloud = file_in(dir.path(), "cloud.pcd", &contents);
+	app.session.remember_file_mode(&cloud.path, Mode::Hex);
+	let id = open_row(&mut app, &cloud, Where::Tab);
+	action(&mut app, id, FileAction::ViewAsText);
+	until_text(&mut app, id, &contents);
+	assert_eq!(app.session.settings.files.file_mode(&cloud.path), Some(Mode::Text));
+	assert_eq!(app.session.pane(id).unwrap().file().unwrap().mode, Mode::Text);
+}
+
+#[test]
+fn an_object_array_can_return_to_table_after_choosing_json_source() {
+	let dir = tempfile::tempdir().unwrap();
+	let (mut app, _) = window_on(&hub(), dir.path());
+	let text = r#"[{"id":1}]"#;
+	let file = file_in(dir.path(), "records.json", text);
+	app.session.remember_file_mode(&file.path, Mode::Source);
+	let id = open_row(&mut app, &file, Where::Tab);
+	until_text(&mut app, id, text);
+	assert!(record::offers_table(app.files.doc_of_block(id).unwrap()));
+	editor_host::mode(&mut app, id, Mode::Table);
+	assert_eq!(app.session.settings.files.file_mode(&file.path), Some(Mode::Table));
+	let plain = file_in(dir.path(), "object.json", r#"{"id":1}"#);
+	let other = open_row(&mut app, &plain, Where::Tab);
+	until_text(&mut app, other, r#"{"id":1}"#);
+	assert!(!record::offers_table(app.files.doc_of_block(other).unwrap()));
+}
+
+#[test]
+fn utf16_json_is_editable_but_not_a_utf8_table() {
+	let dir = tempfile::tempdir().unwrap();
+	let (mut app, _) = window_on(&hub(), dir.path());
+	let path = dir.path().join("utf16.json");
+	let records = r#"[{"id":1}]"#;
+	let bytes: Vec<_> = std::iter::once(0xfeff)
+		.chain(records.encode_utf16())
+		.flat_map(u16::to_le_bytes)
+		.collect();
+	std::fs::write(&path, bytes).unwrap();
+	let file = FileRef::local(path.canonicalize().unwrap());
+	let id = open_source(&mut app, Open::new(file.clone(), Where::Tab)).unwrap();
+	until_text(&mut app, id, records);
+	assert!(!record::offers_table(app.files.doc_of_block(id).unwrap()));
+	editor_host::mode(&mut app, id, Mode::Table);
+	assert_eq!(app.session.settings.files.file_mode(&file.path), None);
+	assert_eq!(app.session.pane(id).unwrap().file().unwrap().mode, Mode::Source);
+}
+
+#[test]
+fn table_switch_and_reopen_inspect_the_same_json_prefix_with_a_bom() {
+	let dir = tempfile::tempdir().unwrap();
+	let (mut app, _) = window_on(&hub(), dir.path());
+	for (name, fits) in [("inside.json", true), ("outside.json", false)] {
+		let spaces = stencil_filetype::HEAD_BYTES - 4 - usize::from(fits);
+		let records = format!("{}[{{}}]", " ".repeat(spaces));
+		let file = file_in(dir.path(), name, &format!("\u{feff}{records}"));
+		let id = open_source(&mut app, Open::new(file.clone(), Where::Tab)).unwrap();
+		until_text(&mut app, id, &records);
+		assert_eq!(record::offers_table(app.files.doc_of_block(id).unwrap()), fits);
+	}
+}
+
+#[test]
+fn json_tables_cannot_be_selected_for_lossy_text_or_utf16_archives() {
+	let dir = tempfile::tempdir().unwrap();
+	let (mut app, _) = window_on(&hub(), dir.path());
+	for (name, bytes) in [
+		("events.ndjson", b"\xef\xbb\xbf{\"msg\":\"\xff\"}\n".as_slice()),
+		("recording.har", b"\xff\xfe{\0}\0"),
+	] {
+		let path = dir.path().join(name);
+		std::fs::write(&path, bytes).unwrap();
+		let file = FileRef::local(path.canonicalize().unwrap());
+		let id = open_source(&mut app, Open::new(file.clone(), Where::Tab)).unwrap();
+		loaded_in(&mut app, id);
+		assert!(!record::offers_table(app.files.doc_of_block(id).unwrap()));
+		editor_host::mode(&mut app, id, Mode::Table);
+		assert!(app.session.pane(id).and_then(Pane::file).is_some());
+		assert_eq!(app.session.settings.files.file_mode(&file.path), None);
+	}
+}
+
+#[test]
+fn a_binary_table_named_csv_does_not_set_a_text_preference() {
+	let dir = tempfile::tempdir().unwrap();
+	let (mut app, _) = window_on(&hub(), dir.path());
+	let file = file_in(dir.path(), "export.csv", "PAR1\0\0\0\0PAR1");
+	let id = open_row(&mut app, &file, Where::Tab);
+	until(&mut app, "table", |app| app.session.pane(id).and_then(Pane::sqlite).is_some());
+	crate::view::sqlite::show_text(&mut app, id);
+	let source = app.session.focus_id().unwrap();
+	loaded_in(&mut app, source);
+	assert_eq!(app.session.settings.files.file_mode(&file.path), None);
+}
+
+#[test]
+fn discarding_json_edits_opens_the_saved_array_as_a_table() {
+	let dir = tempfile::tempdir().unwrap();
+	let (mut app, _) = window_on(&hub(), dir.path());
+	let text = r#"[{"id":1}]"#;
+	let file = file_in(dir.path(), "records.json", text);
+	app.session.remember_file_mode(&file.path, Mode::Source);
+	let id = open_row(&mut app, &file, Where::Tab);
+	until_text(&mut app, id, text);
+	let h = open_document(&mut app, id, &file, false);
+	replace_document(&mut app, h, r#"[{"id":2}]"#);
+	let request = Ask::Table(id, close::request_table(&mut app, id).unwrap());
+	close::answer(&mut app, request, &DialogResult::Message { button: 1, checked: false });
+	until(&mut app, "saved table", |app| {
+		app.session
+			.focus_id()
+			.and_then(|id| app.session.pane(id))
+			.and_then(Pane::sqlite)
+			.is_some()
+	});
+	assert_eq!(std::fs::read_to_string(&file.path).unwrap(), text);
+	assert_eq!(app.session.settings.files.file_mode(&file.path), Some(Mode::Table));
+}
+
+#[test]
+fn a_later_view_choice_cancels_an_outstanding_table_switch() {
+	let dir = tempfile::tempdir().unwrap();
+	let (mut app, _) = window_on(&hub(), dir.path());
+	let text = r#"[{"id":1}]"#;
+	let file = file_in(dir.path(), "records.json", text);
+	app.session.remember_file_mode(&file.path, Mode::Source);
+	let id = open_row(&mut app, &file, Where::Tab);
+	until_text(&mut app, id, text);
+	let h = open_document(&mut app, id, &file, false);
+	replace_document(&mut app, h, r#"[{"id":2}]"#);
+	let request = Ask::Table(id, close::request_table(&mut app, id).unwrap());
+	close::answer(&mut app, request, &DialogResult::Message { button: 1, checked: false });
+	editor_host::mode(&mut app, id, Mode::Outline);
+	until(&mut app, "saved header", |app| app.files.fetches.is_empty());
+	assert_eq!(app.session.pane(id).unwrap().file().unwrap().mode, Mode::Outline);
+	assert_eq!(app.session.settings.files.file_mode(&file.path), Some(Mode::Outline));
+}
+
+#[test]
+fn discarding_a_json_array_does_not_open_a_plain_object_as_a_table() {
+	let dir = tempfile::tempdir().unwrap();
+	let (mut app, _) = window_on(&hub(), dir.path());
+	let text = r#"{"id":1}"#;
+	let file = file_in(dir.path(), "object.json", text);
+	app.session.remember_file_mode(&file.path, Mode::Source);
+	let id = open_row(&mut app, &file, Where::Tab);
+	until_text(&mut app, id, text);
+	let h = open_document(&mut app, id, &file, false);
+	replace_document(&mut app, h, r#"[{"id":1}]"#);
+	assert!(record::offers_table(app.files.doc_of_block(id).unwrap()));
+	let request = Ask::Table(id, close::request_table(&mut app, id).unwrap());
+	close::answer(&mut app, request, &DialogResult::Message { button: 1, checked: false });
+	until(&mut app, "saved header", |app| app.files.fetches.is_empty());
+	until_text(&mut app, id, text);
+	assert_eq!(app.session.settings.files.file_mode(&file.path), Some(Mode::Source));
+}
+
+#[test]
+fn a_provisional_json_choice_does_not_override_a_database_header() {
+	let dir = tempfile::tempdir().unwrap();
+	let (mut app, _) = window_on(&hub(), dir.path());
+	let path = dir.path().join("report.json");
+	stencil_db::sqlite::conn::Conn::new()
+		.open(stencil_db::sqlite::conn::Target::Create(path.clone()), &Default::default())
+		.expect("create database");
+	let file = FileRef::local(path.canonicalize().unwrap());
+	let id = open_row(&mut app, &file, Where::Tab);
+	editor_host::mode(&mut app, id, Mode::Source);
+	until(&mut app, "the SQLite viewer", |app| {
+		app.session.pane(id).and_then(Pane::sqlite).is_some()
+	});
+	assert_eq!(app.session.settings.files.file_mode(&file.path), None);
+}
+
+#[test]
+fn an_opening_markdown_preference_is_not_an_explicit_choice_for_a_png() {
+	let dir = tempfile::tempdir().unwrap();
+	let (mut app, _) = window_on(&hub(), dir.path());
+	let mut png = Vec::new();
+	stencil_image::encode_png(1, 1, &[stencil_color::Rgba8::new(40, 120, 220, 255)], &mut png)
+		.unwrap();
+	let path = dir.path().join("photo.md");
+	std::fs::write(&path, png).unwrap();
+	let file = FileRef::local(path.canonicalize().unwrap());
+	app.session.remember_file_mode(&file.path, Mode::Hex);
+	let id = open_row(&mut app, &file, Where::Tab);
+	app.session.remember_file_mode(&file.path, Mode::Source);
+	loaded_in(&mut app, id);
+	let block = app.session.pane(id).unwrap().file().unwrap();
+	assert_eq!(block.kind, Kind::Image);
+	assert_ne!(block.mode, Mode::Hex);
+}
+
+#[test]
+fn a_png_named_markdown_does_not_choose_hex_for_markdown_files() {
+	let dir = tempfile::tempdir().unwrap();
+	let (mut app, _) = window_on(&hub(), dir.path());
+	let mut png = Vec::new();
+	stencil_image::encode_png(1, 1, &[stencil_color::Rgba8::new(40, 120, 220, 255)], &mut png)
+		.unwrap();
+	let path = dir.path().join("mislabeled.md");
+	std::fs::write(&path, png).unwrap();
+	let file = FileRef::local(path.canonicalize().unwrap());
+	let id = open_source(&mut app, Open::new(file, Where::Tab)).unwrap();
+	// No pending route, but the hub has not yet reported the real type.
+	action(&mut app, id, FileAction::ViewAsHex);
+	loaded_in(&mut app, id);
+	assert_eq!(app.session.pane(id).unwrap().file().unwrap().kind, Kind::Image);
+	action(&mut app, id, FileAction::ViewAsHex);
+	assert_eq!(app.session.pane(id).unwrap().file().unwrap().mode, Mode::Hex);
+	let next = file_in(dir.path(), "ordinary.md", "# Hello\n");
+	let next = open_row(&mut app, &next, Where::Tab);
+	until_text(&mut app, next, "# Hello\n");
+	assert_ne!(app.session.pane(next).unwrap().file().unwrap().mode, Mode::Hex);
+}
+
+#[test]
+fn concurrent_header_reads_remember_the_last_choice_even_if_the_first_file_is_reopened() {
+	let dir = tempfile::tempdir().unwrap();
+	let (mut app, _) = window_on(&hub(), dir.path());
+	let a = file_in(dir.path(), "first.yaml", "a: 1\n");
+	let b = file_in(dir.path(), "second.yml", "b: 2\n");
+	let first = open_row(&mut app, &a, Where::Tab);
+	editor_host::mode(&mut app, first, Mode::Outline);
+	let second = open_row(&mut app, &b, Where::Tab);
+	editor_host::mode(&mut app, second, Mode::Hex);
+	assert_eq!(open_row(&mut app, &a, Where::Default), first);
+	loaded_in(&mut app, first);
+	loaded_in(&mut app, second);
+	assert_eq!(app.session.pane(first).unwrap().file().unwrap().mode, Mode::Outline);
+	assert_eq!(app.session.settings.files.file_mode(&a.path), Some(Mode::Hex));
+}
+
+#[test]
+fn a_misnamed_preview_cannot_displace_a_valid_pending_choice_or_a_settings_change() {
+	let dir = tempfile::tempdir().unwrap();
+	let (mut app, _) = window_on(&hub(), dir.path());
+	let file = file_in(dir.path(), "first.md", "# One\n");
+	let id = open_row(&mut app, &file, Where::Tab);
+	editor_host::mode(&mut app, id, Mode::Source);
+	let other = FileRef::local(dir.path().join("other.md"));
+	app.session
+		.preview_choice(&other, Kind::Markdown, Mode::Rendered, Some(false));
+	let pending = app
+		.session
+		.preview_choice(&other, Kind::Markdown, Mode::Rendered, None)
+		.unwrap();
+	app.session
+		.settle_file_mode(&other.path, Kind::Image, pending, false);
+	loaded_in(&mut app, id);
+	assert_eq!(app.session.settings.files.file_mode(&file.path), Some(Mode::Source));
+
+	let pending = app
+		.session
+		.preview_choice(&other, Kind::Markdown, Mode::Rendered, None)
+		.unwrap();
+	app.session
+		.settings
+		.files
+		.view_modes
+		.insert("md".into(), "hex".into());
+	app.session
+		.settle_file_mode(&other.path, Kind::Markdown, pending, true);
+	assert_eq!(app.session.settings.files.file_mode(&file.path), Some(Mode::Hex));
+}
+
+#[test]
+fn a_new_file_can_choose_a_default_before_its_first_save() {
+	let dir = tempfile::tempdir().unwrap();
+	let (mut app, _) = window_on(&hub(), dir.path());
+	let file = FileRef::local(dir.path().canonicalize().unwrap().join("new.md"));
+	let id = open_row(&mut app, &file, Where::Tab);
+	editor_host::mode(&mut app, id, Mode::Source);
+	until_text(&mut app, id, "");
+	assert_eq!(app.session.settings.files.file_mode(&file.path), Some(Mode::Source));
+}
+
+#[test]
+fn a_table_header_cannot_replace_source_chosen_during_open() {
+	let dir = tempfile::tempdir().unwrap();
+	let (mut app, _) = window_on(&hub(), dir.path());
+	let file = file_in(dir.path(), "events.jsonl", "{\"n\":1}\n");
+	app.session.remember_file_mode(&file.path, Mode::Table);
+	let id = open_row(&mut app, &file, Where::Tab);
+	editor_host::mode(&mut app, id, Mode::Source);
+	assert_eq!(open_row(&mut app, &file, Where::Default), id);
+	until_text(&mut app, id, "{\"n\":1}\n");
+	assert_eq!(app.session.pane(id).unwrap().file().unwrap().mode, Mode::Source);
+}
+
+#[test]
+fn the_markdown_shortcut_can_leave_a_remembered_hex_view() {
+	let dir = tempfile::tempdir().unwrap();
+	let (mut app, _) = window_on(&hub(), dir.path());
+	let file = file_in(dir.path(), "example.md", "# First\n");
+	app.session.remember_file_mode(&file.path, Mode::Hex);
+	let id = open_row(&mut app, &file, Where::Tab);
+	loaded_in(&mut app, id);
+	assert_eq!(app.session.pane(id).unwrap().file().unwrap().mode, Mode::Hex);
+	toggle_source(&mut app);
+	until_text(&mut app, id, "# First\n");
+	assert_eq!(app.session.settings.files.file_mode(&file.path), Some(Mode::Source));
+}
+
+#[test]
+fn viewing_markdown_as_text_from_hex_chooses_source_for_the_next_file() {
+	let dir = tempfile::tempdir().unwrap();
+	let (mut app, _) = window_on(&hub(), dir.path());
+	let first = file_in(dir.path(), "first.md", "# First\n");
+	let id = open_row(&mut app, &first, Where::Tab);
+	until_text(&mut app, id, "# First\n");
+	action(&mut app, id, FileAction::ViewAsHex);
+	action(&mut app, id, FileAction::ViewAsText);
+	let next = file_in(dir.path(), "second.md", "# Second\n");
+	let next = open_row(&mut app, &next, Where::Tab);
+	until_text(&mut app, next, "# Second\n");
+	let block = app.session.pane(next).unwrap().file().unwrap();
+	assert_eq!((block.kind, block.mode), (Kind::Markdown, Mode::Source));
+}
+
+#[test]
+fn missing_html_cannot_change_the_default_view() {
+	let dir = tempfile::tempdir().unwrap();
+	let (mut app, _) = window_on(&hub(), dir.path());
+	let file = file_in(dir.path(), "gone.html", HTML);
+	let page = open_row(&mut app, &file, Where::Tab);
+	until_page(&mut app, page, &file);
+	std::fs::remove_file(&file.path).unwrap();
+	show_source(&mut app, page);
+	until(&mut app, "file lookup", |app| app.files.io.is_empty());
+	assert_eq!(app.session.page_file(page), Some(file.clone()));
+	assert_eq!(app.session.settings.files.file_mode(&file.path), None);
+}
+
+#[test]
+fn choosing_html_source_only_changes_new_pages() {
+	let dir = tempfile::tempdir().unwrap();
+	let (mut app, _) = window_on(&hub(), dir.path());
+	let file = file_in(dir.path(), "first.html", HTML);
+	let page = open_row(&mut app, &file, Where::Tab);
+	until_page(&mut app, page, &file);
+	let other = file_in(dir.path(), "other.html", HTML);
+	let source = open_row(&mut app, &other, Where::Tab);
+	until_page(&mut app, source, &other);
+	show_source(&mut app, source);
+	until_text(&mut app, source, HTML);
+	assert_eq!(open_row(&mut app, &file, Where::Default), page);
+	assert_eq!(app.session.page_file(page), Some(file));
+	let new = open_row(&mut app, &file_in(dir.path(), "new.html", HTML), Where::Tab);
+	until_text(&mut app, new, HTML);
+}
+
 /// Source and Rendered swap the text and the page in one block, which stays
 /// the glimpse, and a glimpse switched to its source is kept as that.
 #[test]
@@ -1154,6 +1565,84 @@ fn a_block_opened_on_an_open_file_shows_its_settled_kind() {
 	app.render();
 	assert_ne!(second, first);
 	assert_eq!(shown(&app, second), Some((Kind::Hex, Mode::Hex)));
+}
+
+#[test]
+fn explicit_source_survives_disabling_structured_views() {
+	let dir = tempfile::tempdir().unwrap();
+	let (mut app, _) = window_on(&hub(), dir.path());
+	app.session.settings.files.structured = false;
+	let file = file_in(dir.path(), "settings.yaml", "n: 1\n");
+	app.session.remember_file_mode(&file.path, Mode::Hex);
+	let id = open_source(&mut app, Open::new(file, Where::Tab)).unwrap();
+	until_text(&mut app, id, "n: 1\n");
+	let block = app.session.pane(id).unwrap().file().unwrap();
+	assert_eq!((block.kind, block.mode), (Kind::Code, Mode::Text));
+	action(&mut app, id, FileAction::ViewAsHex);
+	action(&mut app, id, FileAction::ViewAsText);
+	app.session.settings.files.structured = true;
+	let next = file_in(dir.path(), "another.yml", "a: 2\n");
+	assert_eq!(
+		app.session
+			.settings
+			.files
+			.preferred_mode(Kind::Data, &next.path),
+		Some(Mode::Source)
+	);
+}
+
+#[test]
+fn a_key_link_can_reveal_text_without_changing_the_hex_default() {
+	let dir = tempfile::tempdir().unwrap();
+	let (mut app, _) = window_on(&hub(), dir.path());
+	let file = file_in(dir.path(), "child.toml", "key = 1\n");
+	let source = open_row(&mut app, &file, Where::Tab);
+	let other = file_in(dir.path(), "parent.toml", "key = 2\n");
+	app.session.remember_file_mode(&other.path, Mode::Hex);
+	data::open_beside(&mut app, source, &other.path, &["key".into()]);
+	let id = app.session.focus_id().unwrap();
+	assert_ne!(id, source);
+	loaded_in(&mut app, id);
+	assert_eq!(app.session.pane(id).unwrap().file().unwrap().mode, Mode::Source);
+	assert_eq!(app.session.settings.files.file_mode(&file.path), Some(Mode::Hex));
+}
+
+#[test]
+fn a_binary_mesh_cannot_remember_a_provisional_text_choice() {
+	let dir = tempfile::tempdir().unwrap();
+	let (mut app, _) = window_on(&hub(), dir.path());
+	let file =
+		file_in(dir.path(), "scan.ply", "ply\nformat binary_little_endian 1.0\nend_header\n\0");
+	app.session.remember_file_mode(&file.path, Mode::Model);
+	let id = open_row(&mut app, &file, Where::Tab);
+	editor_host::mode(&mut app, id, Mode::Text);
+	loaded_in(&mut app, id);
+	assert_eq!(app.session.pane(id).unwrap().file().unwrap().mode, Mode::Model);
+	assert_eq!(app.session.settings.files.file_mode(&file.path), Some(Mode::Model));
+}
+
+#[test]
+fn a_binary_mesh_skips_the_text_preference_without_forgetting_it() {
+	let dir = tempfile::tempdir().unwrap();
+	let (mut app, _) = window_on(&hub(), dir.path());
+	let file = file_in(
+		dir.path(),
+		"scan.ply",
+		"ply\nformat binary_little_endian 1.0\nelement vertex 1\nproperty float x\nproperty float \
+		 y\nproperty float z\nend_header\n\0\0\0\0\0\0\0\0\0\0\0\0",
+	);
+	let ascii = "ply\nformat ascii 1.0\nelement vertex 1\nproperty float x\nproperty float \
+	             y\nproperty float z\nend_header\n0 0 0\n";
+	let text = file_in(dir.path(), "text.ply", ascii);
+	let first = open_row(&mut app, &text, Where::Tab);
+	until_text(&mut app, first, ascii);
+	action(&mut app, first, FileAction::ViewAsHex);
+	action(&mut app, first, FileAction::ViewAsText);
+	let id = open_row(&mut app, &file, Where::Tab);
+	loaded_in(&mut app, id);
+	let block = app.session.pane(id).unwrap().file().unwrap();
+	assert_eq!((block.kind, block.mode), (Kind::Model, Mode::Model));
+	assert_eq!(app.session.settings.files.file_mode(&file.path), Some(Mode::Text));
 }
 
 #[test]
@@ -4451,6 +4940,36 @@ fn a_link_to_a_remote_page_opens_in_a_browser_block_on_its_host() {
 	let rooted = path.strip_prefix("/").expect("rooted").display();
 	let page = follow(&mut app, &format!("~/{up}{rooted}"));
 	until(&mut app, "page under the home", |app| app.session.browser_showing(&url) == Some(page));
+}
+
+#[test]
+fn switching_between_a_table_and_its_source_waits_for_back_to_restore_files() {
+	let dir = tempfile::tempdir().unwrap();
+	let (mut app, under) = window_on(&hub(), dir.path());
+	let file = file_in(dir.path(), "rows.jsonl", "{\"n\":1}\n");
+	let page = open_from(&mut app, Open::new(file, Where::Over(under)), plugins::Origin::Link)
+		.block()
+		.unwrap();
+	until_text(&mut app, page, "{\"n\":1}\n");
+	let restores = Arc::new(AtomicUsize::new(0));
+	let calls = restores.clone();
+	phone::set_return(&mut app, page, Return {
+		label:   "Files".into(),
+		restore: Some(Box::new(move |_| {
+			calls.fetch_add(1, Ordering::Relaxed);
+		})),
+	});
+	show_table(&mut app, page);
+	let table = app.session.focus_id().unwrap();
+	assert!(app.session.pane(table).unwrap().sqlite().is_some());
+	assert_eq!(restores.load(Ordering::Relaxed), 0);
+	crate::view::sqlite::show_text(&mut app, table);
+	let source = app.session.focus_id().unwrap();
+	until_text(&mut app, source, "{\"n\":1}\n");
+	assert_eq!(restores.load(Ordering::Relaxed), 0);
+	phone_pop(&mut app, source, 1);
+	assert_eq!(app.session.focus_id(), Some(under));
+	assert_eq!(restores.load(Ordering::Relaxed), 1);
 }
 
 /// An HTML file opened over a pane, as the phone opens files, goes back to

@@ -4870,6 +4870,37 @@ struct Opener {
 	access:  Access,
 }
 
+fn text_header(
+	path: &Path,
+	block: &[u8],
+	size: u64,
+) -> Result<Option<stencil_editor::ModelHeader>, Error> {
+	use std::ops::ControlFlow::{Break, Continue};
+	match super::probe_bytes(path, block) {
+		Break(false) => Ok(None),
+		Break(true) => Err(Error::Binary(size)),
+		Continue(header) => Ok(Some(header)),
+	}
+}
+
+/// Only a point-cloud header spanning blocks needs lookahead. Don't pass
+/// any bytes to the decoder until the encoding declaration is complete.
+fn finish_header(
+	blocks: &mut Blocks,
+	mut header: stencil_editor::ModelHeader,
+	size: u64,
+) -> Result<(), Error> {
+	use std::ops::ControlFlow::{Break, Continue};
+	loop {
+		let (block, last) = blocks.next()?;
+		match header.binary(block) {
+			Break(false) => return Ok(blocks.rewind()?),
+			Continue(next) if !last => header = next,
+			_ => return Err(Error::Binary(size)),
+		}
+	}
+}
+
 /// Loads `path` as `handle`, streaming it to `opener` as it decodes (the
 /// last chunk is left for the hub thread to send).
 fn load(path: &Path, public: &str, handle: u64, opener: &Opener) -> Result<Loaded, Error> {
@@ -4904,10 +4935,12 @@ fn load(path: &Path, public: &str, handle: u64, opener: &Opener) -> Result<Loade
 	let (mut offset, mut read, mut first, mut announced) = (0u64, 0u64, true, false);
 	loop {
 		let (block, last) = blocks.next()?;
-		if first && super::requires_bytes(path, block) {
-			return Err(Error::Binary(stat.size));
+		if std::mem::take(&mut first)
+			&& let Some(header) = text_header(path, block, stat.size)?
+		{
+			finish_header(&mut blocks, header, stat.size)?;
+			continue;
 		}
-		first = false;
 		read += block.len() as u64;
 		let Ok(text) = decoder.feed(block, last) else {
 			// Not UTF-8 after all: start over as Windows-1252.
@@ -5199,8 +5232,11 @@ pub(super) fn read_text(
 	let mut first = true;
 	loop {
 		let (block, last) = blocks.next()?;
-		if std::mem::take(&mut first) && super::requires_bytes(path, block) {
-			return Err(Error::Binary(stat.size));
+		if std::mem::take(&mut first)
+			&& let Some(header) = text_header(path, block, stat.size)?
+		{
+			finish_header(&mut blocks, header, stat.size)?;
+			continue;
 		}
 		// An explicit encoding never asks to restart.
 		if let Ok(text) = decoder.feed(block, last) {

@@ -430,10 +430,22 @@ pub fn open_page(
 	if let Some(back) = back
 		&& app.session.covered(id).is_some()
 	{
-		app.files.pages.backs.retain(|(page, _)| *page != id);
-		app.files.pages.backs.push((id, back));
+		set_return(app, id, back);
 	}
 	Some(id)
+}
+
+pub(super) fn set_return(app: &mut Tern, id: u64, back: Return) {
+	app.files.pages.backs.retain(|(page, _)| *page != id);
+	app.files.pages.backs.push((id, back));
+}
+
+/// A different viewer took the same page's place. Back still belongs
+/// to the page, not the viewer that just closed.
+pub(in crate::view) fn replace_page(app: &mut Tern, old: u64, new: u64) {
+	if let Some((page, _)) = app.files.pages.backs.iter_mut().find(|(id, _)| *id == old) {
+		*page = new;
+	}
 }
 
 /// A page now covers pane `under`: the keyboard leaves its text (a field

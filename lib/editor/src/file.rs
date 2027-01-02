@@ -2432,7 +2432,7 @@ fn touch_edit(ui: &mut UiDocument, root: NodeId) {
 
 /// A mode's name: the mode control's tooltips, the `⋯` menu's rows (a
 /// justfile's Form is its recipes).
-fn mode_label(kind: Kind, mode: Mode) -> Cow<'static, str> {
+pub fn mode_label(kind: Kind, mode: Mode) -> Cow<'static, str> {
 	match mode {
 		Mode::Form if kind == Kind::Tasks => tr!("file_mode.recipes"),
 		Mode::Text => tr!("file_mode.text"),
@@ -2485,6 +2485,17 @@ fn show_mode_label(kind: Kind, mode: Mode) -> Cow<'static, str> {
 		Mode::Packages => tr!("file_mode.show_packages"),
 		Mode::Rules => tr!("file_mode.show_rules"),
 	}
+}
+
+/// The way back to a file's regular viewer when Hex hides the mode switch.
+/// Plain text and unknown binaries already offer Open as Text Anyway.
+pub fn hex_return(kind: Kind) -> Option<(Cow<'static, str>, FileAction)> {
+	let mode = match kind {
+		Kind::Code | Kind::Hex => return None,
+		Kind::Data => Mode::Outline,
+		_ => kind.default_mode(true),
+	};
+	Some((show_mode_label(kind, mode), FileAction::Show(mode)))
 }
 
 type FailureAction = (Cow<'static, str>, FileAction, bool);
@@ -2712,48 +2723,10 @@ impl FileView {
 				MenuEntry::new(tr!("file_actions.wrap_lines"), FileAction::ToggleWrap).checked(wraps),
 			);
 		}
-		if self.kind == Kind::Document && self.mode == Mode::Hex {
-			rows.push(MenuEntry::new(
-				tr!("file_actions.show_document"),
-				FileAction::Show(Mode::Document),
-			));
-		}
-		if self.kind == Kind::Pdf && self.mode == Mode::Hex {
-			rows.push(MenuEntry::new("Show PDF", FileAction::Show(Mode::Pdf)));
-		}
-		if self.kind == Kind::Markup && self.mode == Mode::Hex {
-			rows
-				.push(MenuEntry::new(tr!("file_mode.show_rendered"), FileAction::Show(Mode::Rendered)));
-		}
-		if self.kind == Kind::Archive && self.mode == Mode::Hex {
-			rows.push(MenuEntry::new(tr!("file_mode.show_archive"), FileAction::Show(Mode::Archive)));
-		}
-		if self.kind == Kind::Diagram && self.mode == Mode::Hex {
-			rows.push(MenuEntry::new(tr!("file_mode.show_diagram"), FileAction::Show(Mode::Diagram)));
-		}
-		if self.kind == Kind::Slides && self.mode == Mode::Hex {
-			rows.push(MenuEntry::new(tr!("file_mode.show_slides"), FileAction::Show(Mode::Slides)));
-		}
-		if self.kind == Kind::Font && self.mode == Mode::Hex {
-			rows.push(MenuEntry::new(tr!("file_mode.show_font"), FileAction::Show(Mode::Font)));
-		}
-		if self.kind == Kind::Audio && self.mode == Mode::Hex {
-			rows.push(MenuEntry::new("Show audio", FileAction::Show(Mode::Audio)));
-		}
-		if self.kind == Kind::Video && self.mode == Mode::Hex {
-			rows.push(MenuEntry::new("Show video", FileAction::Show(Mode::Video)));
-		}
-		if self.mode == Mode::Hex {
-			let back = match self.kind {
-				Kind::Data | Kind::BinaryData => Some(Mode::Outline),
-				Kind::Manifest | Kind::Tasks => Some(Mode::Form),
-				Kind::Lockfile => Some(Mode::Packages),
-				Kind::Rules => Some(Mode::Rules),
-				_ => None,
-			};
-			if let Some(mode) = back {
-				rows.push(MenuEntry::new(show_mode_label(self.kind, mode), FileAction::Show(mode)));
-			}
+		if self.mode == Mode::Hex
+			&& let Some((label, action)) = hex_return(self.kind)
+		{
+			rows.push(MenuEntry::new(label, action));
 		}
 		rows.push(if self.mode == Mode::Hex {
 			MenuEntry::new(tr!("file_actions.open_as_text_anyway"), FileAction::ViewAsText)

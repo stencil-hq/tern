@@ -127,6 +127,11 @@ pub fn load(app: &Tern, id: u64) -> Option<Load> {
 	app.files.doc_of_block(id).map(|d| d.load.clone())
 }
 
+/// Whether a source editor can show this block's document.
+pub(in crate::view) fn has_text(app: &Tern, id: u64) -> bool {
+	app.files.doc_of_block(id).is_some_and(|d| d.text.is_some())
+}
+
 /// The text of `file` as this window has it open (unsaved edits
 /// included), with its metadata, once it loaded.
 pub(in crate::view) fn open_text(app: &Tern, file: &FileRef) -> Option<(Rope, FileMeta)> {

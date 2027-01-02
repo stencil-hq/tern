@@ -28,25 +28,44 @@ use crate::{
 /// The cross-fade as ↑ ↓ step rows (ms).
 const STEP_MS: f64 = 200.0;
 
+/// The decoded prefix has lost its BOM; account for those bytes so the
+/// same JSON records fit in the opening probe on disk and in memory.
+pub(super) const fn head_bytes(utf8_bom: bool) -> usize {
+	stencil_filetype::HEAD_BYTES - if utf8_bom { '\u{feff}'.len_utf8() } else { 0 }
+}
+
 /// Whether this file offers a text table, using the bound document (never
 /// a client-side read of a path on another host).
 pub(super) fn offers_table(doc: &super::Doc) -> bool {
+	let Some(text) = doc.text.as_ref().filter(|_| doc.load == super::Load::Ready) else {
+		return false;
+	};
 	let Some(format) = stencil_filetype::FileType::from_path(&doc.file.path)
 		.filter(|ty| ty.is_text())
 		.and_then(stencil_db::format::for_type)
 	else {
 		return false;
 	};
+	// JSON tables parse the on-disk UTF-8 bytes, not the editor's decoded
+	// text. A UTF-16 array can look identical in the editor.
+	let text = text.borrow();
+	if (text.meta.lossy
+		|| !std::ptr::eq(text.meta.stored.encoding, stencil_textbuf::encoding::UTF_8))
+		&& matches!(
+			format.types()[0],
+			stencil_filetype::FileType::Json
+				| stencil_filetype::FileType::Jsonl
+				| stencil_filetype::FileType::Har
+		) {
+		return false;
+	}
 	if !format.requires_content_check() {
 		return true;
 	}
-	doc.text.as_ref().is_some_and(|text| {
-		let text = text.borrow();
-		let end = text
-			.text
-			.floor_char(text.text.len().min(stencil_filetype::HEAD_BYTES));
-		format.matches_content(text.text.text(0..end).as_bytes())
-	})
+	let end = text
+		.text
+		.floor_char(text.text.len().min(head_bytes(text.meta.stored.bom)));
+	format.matches_content(text.text.text(0..end).as_bytes())
 }
 
 /// Shows file block `id` (a CSV or TSV file) as its table: the phone's
@@ -55,6 +74,7 @@ pub(super) fn offers_table(doc: &super::Doc) -> bool {
 pub(super) fn table_mode(app: &mut Tern, id: u64) {
 	if app.files.doc_of_block(id).is_some_and(offers_table) {
 		show_table_mode(app, id);
+		app.session.remember_block_mode(id);
 		app.render();
 	}
 }

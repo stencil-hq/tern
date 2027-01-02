@@ -69,7 +69,7 @@ pub use media::{
 };
 pub use pdf::{PdfFacts, PdfHandle, PdfMark, PdfPassage, PdfSpan, PdfView, PdfZoom};
 pub use slides::{SlidesHandle, SlidesView};
-pub use sniff::{MAGIC_RULES, MagicRule, SNIFF_LEN, sniff};
+pub use sniff::{MAGIC_RULES, MagicRule, ModelHeader, SNIFF_LEN, binary_model, sniff};
 use stencil_ui::{Sheet, sheet};
 pub use table::{TableHandle, TableView};
 

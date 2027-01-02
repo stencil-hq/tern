@@ -213,19 +213,18 @@ pub use actions::{
 	action, command, find, find_bar, has_changes, insert_snippet, open_snippet_picker,
 	run_code_chord, run_markdown_chord, toggle_vim_mode, toggle_wrap, wraps,
 };
-pub(crate) use bind::shown_kind;
-pub(super) use bind::{editor_prefs, forget_removed_hosts, sync_preview};
+pub(super) use bind::{editor_prefs, forget_removed_hosts, remember_table_source, sync_preview};
 pub(super) use close::loses_text;
 use close::*;
 pub use close::{close_now, close_pane, guard_close, quit, show_table};
 #[cfg(native)]
 pub(super) use code_host::{peek, selection_changed, stage};
-pub(super) use content::open_text;
 #[cfg(native)]
 pub(super) use content::read_content;
 pub use content::{bar_name, clock_due, disk_caught_up, focused, load, settled, text};
 #[cfg(desktop)]
 pub(crate) use content::{document_edit, document_pane, document_saved, document_snapshot};
+pub(super) use content::{has_text, open_text};
 pub use context_menu::menu;
 use context_menu::*;
 pub(super) use context_menu::{groups, open_with_menu, send_item};
@@ -276,8 +275,11 @@ pub(crate) use paths::resolve_job;
 pub(super) use paths::{HubPath, linked_file, look_up};
 pub use paths::{file_url, link_path, page_url, pane_dir};
 pub(crate) use paths::{normalize, resolve, resolve_at};
+pub(super) use phone::replace_page;
 pub use phone::{Return, keep_as_tab, open_page, phone_crumbs, phone_pop};
-pub(super) use preview::{PreviewData, Previewed, TEXT_BYTES, preview_file, preview_text};
+pub(super) use preview::{
+	PreviewData, Previewed, TEXT_BYTES, preview_bytes, preview_file, preview_text,
+};
 pub use quick::quick_look;
 use saves::*;
 pub use saves::{auto_save_pending, save, saving, window_blurred};
@@ -362,7 +364,7 @@ pub struct Files {
 	routes:               HashMap<u64, opening::Route>,
 	/// A deliberate mode choice for a block's current file epoch. Unlike a
 	/// provisional default, it survives compatible content detection.
-	choices:              HashMap<u64, (u64, bool)>,
+	choices:              HashMap<u64, bind::Choice>,
 	/// Byte fetches for other things than a document's own bytes.
 	fetches:              Vec<Fetch>,
 	/// Disk work whose result is delivered on the next file service wake, for
@@ -880,7 +882,7 @@ enum Ask {
 	CloseAll { blocks: Vec<u64>, target: guard::Target },
 	/// Save, don't save or cancel showing dirty block `id`'s file as a
 	/// table ([`show_table`]).
-	Table(u64),
+	Table(u64, crate::session::file::ModeChoice),
 	/// Overwrite a file that changed on disk (its hash now).
 	Overwrite(u64, u64),
 }
@@ -889,7 +891,7 @@ impl Ask {
 	/// The blocks asked about.
 	fn blocks(&self) -> &[u64] {
 		match self {
-			Self::SaveAs(id) | Self::Close(id) | Self::Table(id) | Self::Overwrite(id, _) => {
+			Self::SaveAs(id) | Self::Close(id) | Self::Table(id, _) | Self::Overwrite(id, _) => {
 				std::slice::from_ref(id)
 			},
 			Self::CloseAll { blocks, .. } => blocks,
@@ -904,7 +906,7 @@ enum Leave {
 	/// It closes.
 	Close,
 	/// Its file's table takes its place ([`show_table`]).
-	Table,
+	Table(crate::session::file::ModeChoice),
 	/// Its file is staged as resolved and the page goes
 	/// ([`disk::staged`]).
 	Stage,

@@ -289,6 +289,9 @@ pub struct Session {
 	pub pulls:             crate::pulls::Pulls,
 	/// The Files pane's roots, engines and history ([`crate::filetree`]).
 	pub files:             crate::filetree::Files,
+	/// Last validated view choice by format, in click order rather than read
+	/// order.
+	file_choices:          crate::settings::FileChoices,
 	/// Reviews' comments and reviewed files per repository
 	/// ([`crate::reviews`]).
 	pub reviews:           crate::reviews::Reviews,
@@ -866,6 +869,7 @@ impl Session {
 			fast_forward: fastforward::FastForward::default(),
 			pulls: crate::pulls::Pulls::default(),
 			files: crate::filetree::Files::new(ephemeral),
+			file_choices: stencil_hash::HashMap::default(),
 			reviews: crate::reviews::Reviews::new(if ephemeral {
 				None
 			} else {
@@ -4871,7 +4875,9 @@ impl Session {
 	/// Re-reads the saved settings (a hand-edited `settings.json`).
 	pub fn reload_settings(&mut self) {
 		if !self.ephemeral {
-			self.settings = Settings::load();
+			let settings = Settings::load();
+			self.reconcile_file_choices(&settings.files);
+			self.settings = settings;
 			#[cfg(native)]
 			{
 				self.preferences = crate::settings::Preferences::from(&self.settings);
@@ -4884,12 +4890,13 @@ impl Session {
 	/// this one last saved or took them on, so a save of its own keeps
 	/// them. Returns the settings it had, when it took any on.
 	pub fn follow_saved(&mut self) -> Option<Settings> {
-		let (saves, settings) = crate::settings::saved_since(self.saves_seen)?;
+		let (saves, settings, choices) = crate::settings::saved_since(self.saves_seen)?;
 		self.saves_seen = saves;
 		#[cfg(native)]
 		{
 			self.preferences = crate::settings::Preferences::from(&settings);
 		}
+		self.follow_file_choices(&settings.files, choices);
 		let old = std::mem::replace(&mut self.settings, settings);
 		self.apply_reloaded();
 		Some(old)
@@ -4981,6 +4988,7 @@ impl Session {
 		settings.clamp();
 		let old_chrome = self.settings.window_chrome();
 		let new_chrome = settings.window_chrome();
+		self.reconcile_file_choices(&settings.files);
 		self.settings = settings;
 		self.apply_settings_chrome(&old_chrome, &new_chrome);
 		self.save_settings();
@@ -5015,7 +5023,7 @@ impl Session {
 			tracing::error!(error = %error, "cannot save session settings");
 			self.out.toasts.push(unsaved_toast(error.to_string()));
 		}
-		self.saves_seen = crate::settings::publish(&self.settings);
+		self.saves_seen = crate::settings::publish(self);
 	}
 
 	// ------------------------------------------------------------ output

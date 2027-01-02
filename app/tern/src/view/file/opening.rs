@@ -243,19 +243,25 @@ pub(in crate::view) fn open_resolved(app: &mut Tern, mut open: Open, pages: bool
 	let opened = app.session.open_file(&open)?;
 	if !open.file.is_note() && (opened.fresh || app.files.routes.contains_key(&opened.id)) {
 		let epoch = app.session.pane(opened.id)?.file()?.epoch;
-		let reading = app
+		let pending = app
 			.files
 			.routes
 			.get(&opened.id)
-			.is_some_and(|r| r.epoch == epoch && r.reading);
+			.filter(|r| r.epoch == epoch);
+		let choice = pending.and_then(|r| r.choice);
+		let mode = app.session.settings.files.file_mode(&open.file.path);
 		let route = Route {
 			epoch,
-			page,
+			mode,
+			choice,
+			page: choice.is_none()
+				&& page
+				&& !matches!(mode, Some(Mode::Text | Mode::Source | Mode::Hex)),
 			how: open.how,
 			at_line: open.line.is_some(),
 			origin,
-			reading,
-			doc: None,
+			reading: pending.is_some_and(|r| r.reading),
+			doc: pending.and_then(|r| r.doc),
 		};
 		// A hover or another block may already hold the file. Reuse its
 		// bounded prefix rather than starting a second network request.
@@ -269,10 +275,18 @@ pub(in crate::view) fn open_resolved(app: &mut Tern, mut open: Open, pages: bool
 		} else if let Some(text) = doc.and_then(|d| d.text.clone()) {
 			app.files.routes.remove(&opened.id);
 			let text = text.borrow();
-			let n = text
-				.text
-				.floor_char(text.text.len().min(stencil_filetype::HEAD_BYTES));
+			let limit = super::record::head_bytes(text.meta.stored.bom);
+			let n = text.text.floor_char(text.text.len().min(limit));
 			let head = text.text.text(0..n);
+			// A held rope is already decoded. Don't mistake that prefix for
+			// the bytes the UTF-8-only JSON reader will see on disk.
+			let mut route = route;
+			if (text.meta.lossy
+				|| !std::ptr::eq(text.meta.stored.encoding, stencil_textbuf::encoding::UTF_8))
+				&& matches!(T::from_path(&open.file.path), Some(T::Json | T::Jsonl | T::Har))
+			{
+				route.mode = Some(Mode::Source);
+			}
 			bind_target(app, opened.id, open.file.clone(), route, Some(head.as_bytes()));
 		} else if let Some(bytes) = held.and_then(|d| {
 			d.head.clone().or_else(|| {
@@ -306,6 +320,12 @@ pub(in crate::view) fn open_resolved(app: &mut Tern, mut open: Open, pages: bool
 		&& app.session.settings.files.structured
 		&& crate::view::phone::on(app)
 		&& !stencil_db::format::JSONL.names(&open.file.path)
+		&& app
+			.session
+			.settings
+			.files
+			.preferred_mode(Kind::Data, &open.file.path)
+			.is_none()
 		&& app
 			.session
 			.pane(opened.id)
@@ -389,9 +409,12 @@ pub(super) fn show_page(app: &mut Tern, id: u64) {
 	let Some(doc) = app.files.doc_of_block(id).filter(|d| has_page(d)) else {
 		return;
 	};
+	app.session.remember_file_mode(&file.path, Mode::Rendered);
 	if !dirty && !app.files.unsaved(doc) {
 		let route = Route {
 			epoch,
+			mode: Some(Mode::Rendered),
+			choice: None,
 			page: true,
 			how: Where::Default,
 			at_line: false,
@@ -442,6 +465,9 @@ pub(in crate::view) fn show_source(app: &mut Tern, id: u64) {
 	let Some(page) = app.session.page_file(id) else {
 		return;
 	};
+	// A later choice in another block wins, even if this lookup is slow.
+	let choice =
+		crate::session::file::ModeChoice::new(&app.session.settings.files, &page.path, Mode::Text);
 	look_up(app, page.clone(), move |app, file, kind| {
 		if app.session.page_file(id).as_ref() != Some(&page) {
 			// It went to another page, or closed, meanwhile.
@@ -458,15 +484,20 @@ pub(in crate::view) fn show_source(app: &mut Tern, id: u64) {
 			return;
 		}
 		let tabs = app.session.pane(id).and_then(Pane::tabs);
-		if tabs.is_some_and(|tabs| tabs.len() > 1) {
+		let source = if tabs.is_some_and(|tabs| tabs.len() > 1) {
 			app.session.focus(id);
-			open_source(app, Open::new(file, Where::Beside));
-			return;
-		}
-		app.files.note_recent(&file);
-		app.session.show_page_source(id, file);
-		bind::choose_mode(app, id, false);
-		app.render();
+			let Some(source) = open_source(app, Open::new(file, Where::Beside)) else {
+				return;
+			};
+			source
+		} else {
+			app.files.note_recent(&file);
+			app.session.show_page_source(id, file);
+			bind::choose_mode(app, id, false);
+			app.render();
+			id
+		};
+		bind::settle_mode(app, source, choice);
 	});
 }
 
@@ -474,6 +505,10 @@ pub(in crate::view) fn show_source(app: &mut Tern, id: u64) {
 #[derive(Clone, Copy)]
 pub(super) struct Route {
 	epoch:          u64,
+	/// Which viewer was requested before the header read started.
+	mode:           Option<Mode>,
+	/// An explicit choice made while the file's identity is still unknown.
+	choice:         Option<Mode>,
 	page:           bool,
 	how:            Where,
 	at_line:        bool,
@@ -482,6 +517,14 @@ pub(super) struct Route {
 	/// The document asked for unsaved text before a page shows
 	/// ([`page_settled`]).
 	pub(super) doc: Option<u64>,
+}
+
+impl Route {
+	/// Override optional promotions without bypassing the signature probe.
+	pub(super) fn choose(&mut self, choice: Mode) {
+		self.page = false;
+		self.choice = Some(choice);
+	}
 }
 
 /// Inspect the file through its owning hub before attaching a document,
@@ -524,7 +567,7 @@ pub(super) fn inspect_routes(app: &mut Tern) {
 					return;
 				};
 				route.reading = false;
-				route.page = path.is_some();
+				route.page &= path.is_some();
 				if let Some(path) = path {
 					app.session.move_file(id, &FileRef { host, path });
 				}
@@ -604,7 +647,14 @@ fn bind_target(app: &mut Tern, id: u64, file: FileRef, route: Route, head: Optio
 		sqlite::{SqliteBlock, Start, Startup, Target},
 	};
 	let ty = T::detect(&file.path, None, head.unwrap_or_default());
-	let kind = target_for_head(&file.path, ty, head, route.at_line, &app.session.settings.sqlite);
+	let kind = target_for_head(
+		&file.path,
+		ty,
+		head,
+		route.at_line,
+		route.choice.or(route.mode),
+		&app.session.settings,
+	);
 	let page = route.page && head.is_some() && matches!(ty, Some(T::Html | T::Xhtml));
 	let url = page.then(|| paths::page_url(&file)).flatten();
 	let dir = file.dir();
@@ -638,7 +688,10 @@ fn bind_target(app: &mut Tern, id: u64, file: FileRef, route: Route, head: Optio
 			},
 			TargetKind::Notebook => Body::Notebook(Box::new(NotebookBlock::new(path))),
 			TargetKind::Sqlite | TargetKind::TextTable | TargetKind::Project => {
-				if kind == TargetKind::TextTable && crate::view::phone::on(app) {
+				if kind == TargetKind::TextTable
+					&& crate::view::phone::on(app)
+					&& stencil_db::format::CSV.names(&path)
+				{
 					record::show_table_mode(app, id);
 					return;
 				}
@@ -660,7 +713,7 @@ pub(in crate::view) fn open_source(app: &mut Tern, open: Open) -> Option<u64> {
 	let opened = app.session.open_file(&open)?;
 	app.files.routes.remove(&opened.id);
 	bind::choose_mode(app, opened.id, false);
-	app.session.set_file_mode(opened.id, Mode::Source);
+	app.session.set_file_source(opened.id);
 	if let Some(under) = app.session.covered(opened.id) {
 		phone::cover(app, under);
 	}

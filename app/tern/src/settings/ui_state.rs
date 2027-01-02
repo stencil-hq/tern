@@ -259,9 +259,11 @@ fn changes(before: &Object, after: &Object, prefix: &str, edits: &mut Edits) {
 		} else {
 			format!("{prefix}.{key}")
 		};
-		// Maps, lists and enum values are single preferences. Only the
-		// sections pruned by Settings::changes have independently set fields.
-		if matches!(old.or(new), Some(Value::Object(_))) && super::schema::is_section(&name) {
+		// File types are independent choices, like the fields of a section.
+		// Other maps, lists and enum values remain single preferences.
+		if matches!(old.or(new), Some(Value::Object(_)))
+			&& (name == "files.view_modes" || super::schema::is_section(&name))
+		{
 			let empty = Object::new();
 			changes(
 				old.and_then(Value::as_object).unwrap_or(&empty),
@@ -283,12 +285,23 @@ fn apply(values: &mut Object, name: &str, value: Option<Value>) -> bool {
 		let Some(Value::Object(section)) = values.get_mut(key) else {
 			return false;
 		};
-		let changed = apply(section, rest, value);
+		// A compound file type (e.g. tar.gz) is a single map key.
+		let changed = if key == "view_modes" {
+			apply_leaf(section, rest, value)
+		} else {
+			apply(section, rest, value)
+		};
 		if changed && section.is_empty() {
 			values.shift_remove(key);
 		}
 		changed
-	} else if let Some(value) = value {
+	} else {
+		apply_leaf(values, name, value)
+	}
+}
+
+fn apply_leaf(values: &mut Object, name: &str, value: Option<Value>) -> bool {
+	if let Some(value) = value {
 		if values.get(name) == Some(&value) {
 			return false;
 		}

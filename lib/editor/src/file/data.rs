@@ -665,7 +665,7 @@ pub fn source_at(ui: &mut UiDocument, root: NodeId, offset: usize) {
 		})
 		.unwrap_or(false);
 	if switch {
-		ui.emit(root, EditorAction::Mode(Mode::Source));
+		ui.emit(root, EditorAction::RevealMode(Mode::Source));
 	} else {
 		ui.emit(root, EditorAction::SelectionChanged);
 	}

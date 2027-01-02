@@ -1050,7 +1050,7 @@ mod tests {
 		let (mut a, mut b) = (window(base.clone()), window(base));
 
 		toggle(&mut a);
-		crate::settings::publish(&a.session.settings);
+		crate::settings::publish(&a.session);
 		assert!(b.session.follow_saved().is_some(), "the other window takes the save on");
 		sync(&mut b);
 		assert_eq!((hidden(&a), hidden(&b)), (Some(true), Some(false)));
@@ -1061,13 +1061,13 @@ mod tests {
 		);
 
 		toggle(&mut b);
-		crate::settings::publish(&b.session.settings);
+		crate::settings::publish(&b.session);
 		assert_eq!(hidden(&b), Some(true));
 
 		// Opening the widget editor in window A unhides only A's bar.
 		edit(&mut a);
 		done(&mut a);
-		crate::settings::publish(&a.session.settings);
+		crate::settings::publish(&a.session);
 		assert!(b.session.follow_saved().is_some(), "the other window takes the save on");
 		sync(&mut b);
 		assert_eq!((hidden(&a), hidden(&b)), (Some(false), Some(true)));

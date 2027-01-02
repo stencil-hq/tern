@@ -13,6 +13,10 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Added
+
+- **File views**: Tern remembers the view you choose for each file type, so you can open YAML as an outline and JSON as source
+
 ## 1.1.0
 
 ### Added

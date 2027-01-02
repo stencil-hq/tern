@@ -22,6 +22,7 @@
 //! first heading or line ([`note_title`]).
 
 use std::{
+	borrow::Cow,
 	path::{Path, PathBuf},
 	sync::atomic::{AtomicU64, Ordering},
 };
@@ -41,6 +42,7 @@ use crate::view::services::Capability;
 use crate::{
 	files::wire::{NOTE_PREFIX, note_id},
 	layout::{Axis, Dir},
+	settings::FileSettings,
 };
 
 /// A file on a host: identity is (host, canonical path), canonicalized by
@@ -797,7 +799,93 @@ fn kind_of(file: &FileRef, rendered: bool) -> (Kind, Mode) {
 		return (Kind::Markdown, Kind::Markdown.default_mode(true));
 	}
 	let kind = Kind::guess(&file.path);
-	(kind, opening_mode(kind, &file.path, rendered, None))
+	(kind, default_mode(kind, &file.path, rendered))
+}
+
+/// Aliases share a choice (e.g. yml and yaml). Named formats such as
+/// package.json and GitHub workflows have their own controls.
+fn view_key(path: &Path) -> Option<Cow<'_, str>> {
+	if let Some(ty) = FileType::from_path(path) {
+		return Some(Cow::Borrowed(ty.extension().unwrap_or_else(|| ty.label())));
+	}
+	let ext = path.extension()?.to_str()?;
+	if ext.is_empty() {
+		return None;
+	}
+	Some(if ext.bytes().any(|b| b.is_ascii_uppercase()) {
+		Cow::Owned(ext.to_ascii_lowercase())
+	} else {
+		Cow::Borrowed(ext)
+	})
+}
+
+impl FileSettings {
+	/// Structured data can be shown as plain text without changing the file's
+	/// type.
+	pub(crate) const fn shown_kind(&self, kind: Kind) -> Kind {
+		if !self.structured
+			&& matches!(kind, Kind::Data | Kind::Manifest | Kind::Lockfile | Kind::Tasks | Kind::Rules)
+		{
+			Kind::Code
+		} else {
+			kind
+		}
+	}
+
+	/// Never use an unrelated filename's preferences for a detected viewer.
+	pub(crate) fn matches_kind(&self, path: &Path, kind: Kind) -> bool {
+		let named = Kind::guess(path);
+		named == kind || self.shown_kind(named) == kind
+	}
+
+	pub(crate) fn file_mode(&self, path: &Path) -> Option<Mode> {
+		if self.view_modes.is_empty() {
+			return None;
+		}
+		Mode::parse(self.view_modes.get(view_key(path)?.as_ref())?)
+	}
+
+	/// A viewer may offer fewer modes than a standalone block, or a file's
+	/// contents may disagree with its name.
+	pub(crate) fn preferred_mode(&self, kind: Kind, path: &Path) -> Option<Mode> {
+		let preference = self.file_mode(path)?;
+		if !self.matches_kind(path, kind) {
+			return None;
+		}
+		let mode = match preference {
+			Mode::Text | Mode::Source => source_mode(kind),
+			mode => mode,
+		};
+		kind.modes(true).contains(&mode).then_some(mode)
+	}
+}
+
+/// Captured when the user clicks, before a content probe can establish
+/// that the choice belongs to this format. Settings may change meanwhile.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct ModeChoice {
+	mode:     Mode,
+	order:    u64,
+	previous: Option<Mode>,
+}
+
+impl ModeChoice {
+	fn next_order() -> u64 {
+		static NEXT: AtomicU64 = AtomicU64::new(0);
+		NEXT.fetch_add(1, Ordering::Relaxed)
+	}
+
+	pub(crate) fn new(files: &FileSettings, path: &Path, mode: Mode) -> Self {
+		Self { mode, order: Self::next_order(), previous: files.file_mode(path) }
+	}
+}
+
+fn default_mode(kind: Kind, path: &Path, rendered: bool) -> Mode {
+	if kind == Kind::Data && stencil_db::format::JSONL.names(path) {
+		Mode::Outline
+	} else {
+		kind.default_mode(rendered)
+	}
 }
 
 /// The default presentation of a file block opened by a window or the
@@ -806,15 +894,36 @@ fn kind_of(file: &FileRef, rendered: bool) -> (Kind, Mode) {
 pub(crate) fn opening_mode(
 	kind: Kind,
 	path: &Path,
-	rendered: bool,
+	files: &FileSettings,
 	line: Option<LineRange>,
 ) -> Mode {
-	let mode = if kind == Kind::Data && stencil_db::format::JSONL.names(path) {
-		Mode::Outline
-	} else {
-		kind.default_mode(rendered)
-	};
+	let mode = files
+		.preferred_mode(kind, path)
+		.unwrap_or_else(|| default_mode(kind, path, files.markdown_rendered));
 	line.map_or(mode, |line| line_mode(kind, path, mode, line))
+}
+
+/// Quick Look and the Files inspector don't offer the file block's
+/// "Open as Text Anyway" or return-from-Hex menu.
+pub(crate) fn preview_mode(
+	kind: Kind,
+	path: &Path,
+	files: &FileSettings,
+	line: Option<LineRange>,
+) -> Mode {
+	match opening_mode(kind, path, files, line) {
+		Mode::Hex => default_mode(kind, path, files.markdown_rendered),
+		mode => mode,
+	}
+}
+
+/// The source editor is called Text for code and text-backed models.
+pub(crate) fn source_mode(kind: Kind) -> Mode {
+	if matches!(kind, Kind::Code | Kind::Model) {
+		Mode::Text
+	} else {
+		Mode::Source
+	}
 }
 
 /// The mode a link to `line` shows a `kind` file at `path` in, from `mode`.
@@ -831,12 +940,7 @@ pub(crate) fn line_mode(kind: Kind, path: &Path, mode: Mode, line: LineRange) ->
 		Mode::Form | Mode::Packages | Mode::Rules => line.is_single(),
 		_ => true,
 	};
-	// Code's own view is its text; it has no other source.
-	let text = if kind == Kind::Code {
-		Mode::Text
-	} else {
-		Mode::Source
-	};
+	let text = source_mode(kind);
 	if shown || !kind.modes(true).contains(&text) {
 		mode
 	} else {
@@ -1132,6 +1236,148 @@ impl Session {
 		self.touch();
 	}
 
+	/// Click order for the other windows following this session's settings.
+	pub(crate) const fn file_choices(&self) -> &crate::settings::FileChoices {
+		&self.file_choices
+	}
+
+	/// A peer's deferred choice may predate a click whose file is still
+	/// loading here. Compare clicks, not the order of the two reads.
+	pub(super) fn follow_file_choices(
+		&mut self,
+		next: &FileSettings,
+		choices: crate::settings::FileChoices,
+	) {
+		self.file_choices = choices;
+		self.reconcile_file_choices(next);
+	}
+
+	/// Order external changes alongside local clicks, even if another
+	/// window removes a preference or restores its previous value.
+	pub(crate) fn reconcile_file_choices(&mut self, next: &FileSettings) {
+		let old = &self.settings.files.view_modes;
+		for (key, mode) in &next.view_modes {
+			if old.get(key) != Some(mode) {
+				let parsed = Mode::parse(mode);
+				if self.file_choices.get(key).is_none_or(|&(_, m)| m != parsed) {
+					self
+						.file_choices
+						.insert(key.clone(), (ModeChoice::next_order(), parsed));
+				}
+			}
+		}
+		for key in old.keys() {
+			if !next.view_modes.contains_key(key)
+				&& self.file_choices.get(key).is_none_or(|&(_, m)| m.is_some())
+			{
+				self
+					.file_choices
+					.insert(key.clone(), (ModeChoice::next_order(), None));
+			}
+		}
+	}
+
+	/// A slow read must not undo a newer valid choice. A rejected choice
+	/// (e.g. a PNG called .md) never displaces a valid one.
+	fn apply_file_choice(&mut self, key: String, choice: ModeChoice) {
+		let current = self
+			.settings
+			.files
+			.view_modes
+			.get(&key)
+			.and_then(|v| Mode::parse(v));
+		let last = self.file_choices.get(&key);
+		if last.is_some_and(|&(order, _)| order >= choice.order)
+			|| (current != choice.previous && !last.is_some_and(|&(_, mode)| mode == current))
+		{
+			return;
+		}
+		self
+			.file_choices
+			.insert(key.clone(), (choice.order, Some(choice.mode)));
+		if current != Some(choice.mode) {
+			self
+				.settings
+				.files
+				.view_modes
+				.insert(key, choice.mode.name().to_owned());
+			self.save_settings();
+		} else if !self.ephemeral {
+			// A newer click still supersedes pending reads in peer windows.
+			self.saves_seen = crate::settings::publish(self);
+		}
+	}
+
+	pub(crate) fn settle_file_mode(
+		&mut self,
+		path: &Path,
+		kind: Kind,
+		choice: ModeChoice,
+		has_text: bool,
+	) {
+		// Mixed formats expose Source provisionally, before the read can
+		// distinguish text from a binary mesh or compressed markup.
+		if !has_text && matches!(choice.mode, Mode::Text | Mode::Source) {
+			return;
+		}
+		if self.settings.files.matches_kind(path, kind)
+			&& let Some(key) = view_key(path)
+		{
+			self.apply_file_choice(key.into_owned(), choice);
+		}
+	}
+
+	/// Only a user choice writes a default. Reveals, line links, automatic
+	/// kind changes and restoration all set modes without going through here.
+	pub(crate) fn remember_block_mode(&mut self, id: u64) {
+		if let Some(block) = self.pane(id).and_then(Pane::file)
+			&& !block.is_note()
+			&& self
+				.settings
+				.files
+				.matches_kind(&block.file.path, block.kind)
+			&& let Some(key) = view_key(&block.file.path)
+		{
+			let choice = ModeChoice::new(&self.settings.files, &block.file.path, block.mode);
+			self.apply_file_choice(key.into_owned(), choice);
+		}
+	}
+
+	/// A preview still waiting for its contents holds the choice until Ready.
+	pub(crate) fn preview_choice(
+		&mut self,
+		file: &FileRef,
+		kind: Kind,
+		mode: Mode,
+		succeeded: Option<bool>,
+	) -> Option<ModeChoice> {
+		if succeeded == Some(false) {
+			return None;
+		}
+		let choice = ModeChoice::new(&self.settings.files, &file.path, mode);
+		if succeeded.is_some() {
+			// A loaded preview only offers modes supported by its contents.
+			self.settle_file_mode(&file.path, kind, choice, true);
+			None
+		} else {
+			Some(choice)
+		}
+	}
+
+	pub(crate) fn remember_file_mode(&mut self, path: &Path, mode: Mode) {
+		if let Some(key) = view_key(path) {
+			let choice = ModeChoice::new(&self.settings.files, path, mode);
+			self.apply_file_choice(key.into_owned(), choice);
+		}
+	}
+
+	/// A direct request for source overrides the saved view, including Hex.
+	pub(crate) fn set_file_source(&mut self, id: u64) {
+		if let Some(block) = self.pane(id).and_then(Pane::file) {
+			self.set_file_mode(id, source_mode(block.kind));
+		}
+	}
+
 	/// Shows file block `id` in `mode` (when its kind allows it).
 	pub fn set_file_mode(&mut self, id: u64, mode: Mode) {
 		if let Some(block) = self.pane_mut(id).and_then(Pane::file_mut)
@@ -1149,17 +1395,36 @@ impl Session {
 	/// applies, else takes the kind's default; content found binary always
 	/// shows its bytes (there is no text for the Text mode its name chose).
 	pub fn set_file_kind(&mut self, id: u64, kind: Kind) {
-		let rendered = self.settings.files.markdown_rendered;
-		if let Some(block) = self.pane_mut(id).and_then(Pane::file_mut)
-			&& block.kind != kind
+		let Some(block) = self
+			.pane(id)
+			.and_then(Pane::file)
+			.filter(|b| b.kind != kind)
+		else {
+			return;
+		};
+		let mode = if kind == Kind::Hex {
+			Mode::Hex
+		} else if kind.modes(true).contains(&block.mode) {
+			block.mode
+		} else if matches!(block.mode, Mode::Source | Mode::Text)
+			&& kind.modes(true).contains(&source_mode(kind))
 		{
-			block.kind = kind;
-			if kind == Kind::Hex || !kind.modes(rendered).contains(&block.mode) {
-				let line = block.goto.map(|(line, _)| line);
-				block.mode = opening_mode(kind, &block.file.path, rendered, line);
-			}
-			self.touch();
-		}
+			source_mode(kind)
+		} else {
+			opening_mode(
+				kind,
+				&block.file.path,
+				&self.settings.files,
+				block.goto.map(|(line, _)| line),
+			)
+		};
+		let block = self
+			.pane_mut(id)
+			.and_then(Pane::file_mut)
+			.expect("file block");
+		block.kind = kind;
+		block.mode = mode;
+		self.touch();
 	}
 
 	/// Every block showing `file` starts over on it as a fresh open does:
@@ -1171,6 +1436,11 @@ impl Session {
 		for block in self.panes.iter_mut().filter_map(Pane::file_mut) {
 			if &block.file == file {
 				block.reset(rendered);
+				if !block.is_note()
+					&& let Some(mode) = self.settings.files.preferred_mode(block.kind, &file.path)
+				{
+					block.mode = mode;
+				}
 				any = true;
 			}
 		}
@@ -1217,6 +1487,7 @@ impl Session {
 			block.forward.push(old);
 		}
 		block.reset(rendered);
+		self.apply_file_mode(id);
 		self.touch();
 		true
 	}
@@ -1405,6 +1676,18 @@ impl Session {
 			.map(|&(id, _)| id)
 	}
 
+	fn apply_file_mode(&mut self, id: u64) {
+		if let Some(block) = self.pane(id).and_then(Pane::file)
+			&& !block.is_note()
+			&& let Some(mode) = self
+				.settings
+				.files
+				.preferred_mode(block.kind, &block.file.path)
+		{
+			self.set_file_mode(id, mode);
+		}
+	}
+
 	/// Block `id` starts showing `file`; one showing a page becomes a file
 	/// block, the pane staying where it is.
 	fn retarget(&mut self, id: u64, file: FileRef, rendered: bool) {
@@ -1416,6 +1699,7 @@ impl Session {
 			Body::File(block) => block.show(file, rendered),
 			body => *body = Body::File(Box::new(FileBlock::new(file, rendered))),
 		}
+		self.apply_file_mode(id);
 	}
 
 	/// Source: browser block `id` shows the text of `file`, whose page it
@@ -1426,6 +1710,7 @@ impl Session {
 			.and_then(Pane::page)
 			.map(|page| (page.profile.clone(), page.zoom));
 		self.retarget(id, file, self.settings.files.markdown_rendered);
+		self.set_file_source(id);
 		if let Some(block) = self.pane_mut(id).and_then(Pane::file_mut) {
 			block.page = look;
 		}
@@ -1442,7 +1727,7 @@ impl Session {
 		let new = self.add_file_block(file, self.settings.files.markdown_rendered, false);
 		// The SQLite switch explicitly requests the source, even for files
 		// which would normally open in their outline.
-		self.set_file_mode(new, Mode::Source);
+		self.set_file_source(new);
 		self.swap_pane(id, new);
 		Some(new)
 	}
@@ -1453,6 +1738,14 @@ impl Session {
 		let id = self.id_on(file.host);
 		let note = file.is_note();
 		let mut block = FileBlock::new(file, rendered);
+		if !note
+			&& let Some(mode) = self
+				.settings
+				.files
+				.preferred_mode(block.kind, &block.file.path)
+		{
+			block.mode = mode;
+		}
 		block.preview = preview;
 		let mut pane = Pane::file_block(id, block);
 		if note {
@@ -1772,6 +2065,48 @@ mod tests {
 		let table = s.swap_to_table(id).unwrap();
 		let text = s.swap_to_text(table).unwrap();
 		assert_eq!(mode(&s, text), Mode::Source);
+	}
+
+	#[test]
+	fn an_earlier_choice_in_another_window_cannot_override_a_later_pending_click() {
+		let mut first = session();
+		let mut second = session();
+		let path = Path::new("readme.md");
+		let earlier = ModeChoice::new(&first.settings.files, path, Mode::Source);
+		let later = ModeChoice::new(&second.settings.files, path, Mode::Hex);
+		first.settle_file_mode(path, Kind::Markdown, earlier, true);
+		crate::settings::publish(&first);
+		second.follow_saved().unwrap();
+		assert_eq!(second.settings.files.file_mode(path), Some(Mode::Source));
+		second.settle_file_mode(path, Kind::Markdown, later, true);
+		assert_eq!(second.settings.files.file_mode(path), Some(Mode::Hex));
+	}
+
+	#[test]
+	fn another_window_restoring_a_previous_mode_beats_a_pending_read() {
+		let mut s = session();
+		let path = Path::new("readme.md");
+		s.remember_file_mode(path, Mode::Source);
+		let pending = ModeChoice::new(&s.settings.files, path, Mode::Rendered);
+		for mode in ["hex", "source"] {
+			let mut next = s.settings.files.clone();
+			next.view_modes.insert("md".into(), mode.into());
+			s.reconcile_file_choices(&next);
+			s.settings.files = next;
+		}
+		s.settle_file_mode(path, Kind::Markdown, pending, true);
+		assert_eq!(s.settings.files.file_mode(path), Some(Mode::Source));
+	}
+
+	#[test]
+	fn a_page_source_request_does_not_follow_or_replace_a_later_html_preference() {
+		let mut s = session();
+		let file = FileRef::local("/tmp/page.html");
+		let id = s.new_browser("file:///tmp/page.html", Where::Tab);
+		s.remember_file_mode(&file.path, Mode::Hex);
+		s.show_page_source(id, file.clone());
+		assert_eq!(s.pane(id).unwrap().file().unwrap().mode, Mode::Text);
+		assert_eq!(s.settings.files.file_mode(&file.path), Some(Mode::Hex));
 	}
 
 	#[test]

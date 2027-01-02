@@ -3,6 +3,7 @@
 //! which editor "Open in editor" starts. These settings used to be spread
 //! over General, Appearance and Git.
 
+use stencil_code::Mode;
 use stencil_kit::prefs::{self as kit, Steps, section, segmented, stepper, switch, text};
 use stencil_ui::Document;
 
@@ -329,16 +330,28 @@ fn reading(doc: &mut Document, prefs: kit::Prefs, model: &mut TernPrefsModel) {
 		model,
 		sec,
 		&stencil_i18n::tr!("prefs.files.markdown_opens_as"),
-		&stencil_i18n::tr!(
-			"prefs.files.markdown_opens_as_hint",
-			shortcut = stencil_i18n::Arg::display(&key(Command::ToggleSource, "cmd+e"))
+		&format!(
+			"{} · {}",
+			stencil_i18n::tr!("core.commands.toggle_source"),
+			key(Command::ToggleSource, "cmd+e")
 		),
 		&[
-			(true, &stencil_i18n::tr!("prefs.files.rendered")),
-			(false, &stencil_i18n::tr!("prefs.files.source")),
+			(Mode::Rendered, &stencil_i18n::tr!("prefs.files.rendered")),
+			(Mode::Source, &stencil_i18n::tr!("prefs.files.source")),
+			(Mode::Hex, &stencil_editor::file::mode_label(stencil_code::Kind::Markdown, Mode::Hex)),
 		],
-		|s| s.files.markdown_rendered,
-		|s, v| s.files.markdown_rendered = v,
+		|s| match s.files.view_modes.get("md").map(String::as_str) {
+			Some("hex") => Mode::Hex,
+			Some("rendered") => Mode::Rendered,
+			Some("source") => Mode::Source,
+			_ => stencil_code::Kind::Markdown.default_mode(s.files.markdown_rendered),
+		},
+		|s, mode| {
+			s.files.view_modes.insert("md".into(), mode.name().into());
+			if mode != Mode::Hex {
+				s.files.markdown_rendered = mode == Mode::Rendered;
+			}
+		},
 	);
 	switch(
 		doc,

@@ -1688,7 +1688,7 @@ fn open_path(doc: &mut Document, root: NodeId, path: Vec<Seg>) {
 	if let Some(data_root) = doc.closest(root, ".ed-data") {
 		DataHandle::from_root(data_root).with(doc, |_, data| data.queue_reveal_path(path));
 	}
-	doc.emit(root, EditorAction::Mode(Mode::Outline));
+	doc.emit(root, EditorAction::RevealMode(Mode::Outline));
 }
 
 /// Runs script `name` in a pane beside.

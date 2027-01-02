@@ -13,6 +13,78 @@ use stencil_filetype::FileType;
 /// heuristic).
 pub const SNIFF_LEN: usize = stencil_filetype::BINARY_HEAD_BYTES;
 
+/// A point cloud can put its encoding declaration after an arbitrary
+/// number of comments. Keep just the two tokens needed, across disk blocks.
+pub struct ModelHeader {
+	key:   &'static [u8],
+	word:  usize,
+	value: Option<usize>,
+}
+
+impl ModelHeader {
+	/// Whether the payload needs original bytes. Incomplete headers keep
+	/// scanning; callers limited to a prefix must not assume ASCII.
+	pub fn binary(mut self, bytes: &[u8]) -> std::ops::ControlFlow<bool, Self> {
+		use std::ops::ControlFlow::{Break, Continue};
+		for part in bytes.split_inclusive(|b| *b == b'\n') {
+			for &b in part {
+				if let Some(i) = self.value {
+					if b.is_ascii_whitespace() {
+						if i != 0 || b == b'\n' {
+							return Break(i != b"ascii".len());
+						}
+					} else if b"ascii".get(i).is_some_and(|v| b.eq_ignore_ascii_case(v)) {
+						self.value = Some(i + 1);
+					} else {
+						return Break(true);
+					}
+				} else if self.word > self.key.len() {
+					break;
+				} else if b.is_ascii_whitespace() {
+					if self.word == self.key.len() {
+						self.value = Some(0);
+					} else if self.word != 0 {
+						self.word = self.key.len() + 1;
+					}
+				} else if self
+					.key
+					.get(self.word)
+					.is_some_and(|v| b.eq_ignore_ascii_case(v))
+				{
+					self.word += 1;
+				} else {
+					self.word = self.key.len() + 1;
+					break;
+				}
+			}
+			if part.ends_with(b"\n") {
+				self.word = 0;
+				self.value = None;
+			}
+		}
+		Continue(self)
+	}
+}
+
+/// Whether a model needs original bytes despite passing the NUL probe.
+/// A partial point-cloud header is not evidence of an ASCII payload.
+pub fn binary_model(path: &Path, bytes: &[u8]) -> std::ops::ControlFlow<bool, ModelHeader> {
+	use std::ops::ControlFlow::Break;
+
+	use stencil_mesh::Format;
+	let head = &bytes[..bytes.len().min(SNIFF_LEN)];
+	if head.starts_with(GZIP) || head.starts_with(ZIP) {
+		return Break(true);
+	}
+	let key = match Format::sniff(head) {
+		Some(Format::Ply) => b"format".as_slice(),
+		Some(Format::Pcd) => b"DATA".as_slice(),
+		None if FileType::from_path(path) == Some(FileType::Pcd) => b"DATA".as_slice(),
+		_ => return Break(false),
+	};
+	ModelHeader { key, word: 0, value: None }.binary(bytes)
+}
+
 /// The gzip signature.
 const GZIP: &[u8] = b"\x1f\x8b";
 /// The ZIP local file header signature (USDZ packages, Word documents).
@@ -397,6 +469,23 @@ mod tests {
 	use stencil_code::Mode;
 
 	use super::*;
+
+	#[test]
+	fn point_cloud_comments_and_encoding_can_cross_blocks() {
+		use std::ops::ControlFlow::{Break, Continue};
+		let path = Path::new("cloud.pcd");
+		for (value, binary) in [("ascii", false), ("binary", true), ("binary_compressed", true)] {
+			let bytes = format!("# .PCD v0.7\n# DATA binary\nFIELDS x y z\nDATA   {value}\r\n");
+			for split in 1..bytes.len() {
+				let (a, b) = bytes.as_bytes().split_at(split);
+				let result = match binary_model(path, a) {
+					Break(done) => Some(done),
+					Continue(header) => header.binary(b).break_value(),
+				};
+				assert_eq!(result, Some(binary), "split at {split} in {value}");
+			}
+		}
+	}
 
 	#[test]
 	fn pkl_source_and_python_pickles_share_an_extension() {

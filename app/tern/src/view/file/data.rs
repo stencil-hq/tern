@@ -125,6 +125,17 @@ pub(super) fn open_beside(app: &mut Tern, block: u64, path: &Path, key: &[String
 		return;
 	};
 	if !key.is_empty() {
+		// Hex has neither a data tree nor a text caret. A key link is a
+		// one-off reveal, not a change to the preferred view.
+		if app
+			.session
+			.pane(opened)
+			.and_then(Pane::file)
+			.is_some_and(|b| b.mode == Mode::Hex)
+		{
+			app.session.set_file_source(opened);
+			app.render();
+		}
 		app.files.reveals.retain(|r| r.block != opened);
 		app.files
 			.reveals

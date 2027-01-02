@@ -193,6 +193,9 @@ pub fn guard_close(app: &mut Tern, target: guard::Target) -> bool {
 /// table, in a SQLite block in its place. Unsaved text asks first (Save /
 /// Don't Save / Cancel), the table reading the file as saved.
 pub fn show_table(app: &mut Tern, id: u64) {
+	if !app.files.doc_of_block(id).is_some_and(record::offers_table) {
+		return;
+	}
 	let Some(name) = app
 		.session
 		.pane(id)
@@ -201,13 +204,16 @@ pub fn show_table(app: &mut Tern, id: u64) {
 	else {
 		return;
 	};
-	if !loses_text(app, id) {
-		swap_to_table(app, id);
+	let Some(choice) = request_table(app, id) else {
 		return;
-	}
-	// Text shows until the answer.
+	};
+	// Keep the visible view selected while waiting for a prompt or disk.
 	if let Some(handle) = file_handle(app, id) {
 		handle.with_view(&mut app.ui, |ui, view| view.reset_mode_control(ui));
+	}
+	if !loses_text(app, id) {
+		saved_table(app, id, choice, false);
+		return;
 	}
 	let message = MessageBox {
 		kind:     MessageKind::Warning,
@@ -228,12 +234,90 @@ pub fn show_table(app: &mut Tern, id: u64) {
 		cancel:   Some(2),
 		checkbox: None,
 	};
-	ask_message(app, Question::safe(message), Ask::Table(id));
+	ask_message(app, Question::safe(message), Ask::Table(id, choice));
+}
+
+/// Another mode click replaces the block's choice and cancels this switch,
+/// whether it is waiting for a save or for the saved file's header.
+pub(super) fn request_table(app: &mut Tern, id: u64) -> Option<crate::session::file::ModeChoice> {
+	let block = app.session.pane(id)?.file()?;
+	let choice = crate::session::file::ModeChoice::new(
+		&app.session.settings.files,
+		&block.file.path,
+		Mode::Table,
+	);
+	super::bind::choose_mode(app, id, false);
+	app.files.choices.get_mut(&id)?.table = Some(choice);
+	Some(choice)
+}
+
+/// The table reads disk. Edits kept by a second block or about to be
+/// discarded may be the only reason a JSON object looks like records.
+fn saved_table(app: &mut Tern, id: u64, choice: crate::session::file::ModeChoice, discard: bool) {
+	let Some(block) = app.session.pane(id).and_then(Pane::file) else {
+		return;
+	};
+	if (discard || block.dirty)
+		&& let Some(format) = stencil_filetype::FileType::from_path(&block.file.path)
+			.and_then(stencil_db::format::for_type)
+			.filter(|f| f.requires_content_check())
+	{
+		let (epoch, file) = (block.epoch, block.file.clone());
+		let revision = move |app: &Tern| {
+			let doc = app.files.doc_of_block(id)?;
+			Some((doc.id, doc.text.as_ref()?.borrow().version))
+		};
+		let Some(before) = revision(app) else {
+			return;
+		};
+		read_through(
+			app,
+			ReadOwner::Viewer(id),
+			&file,
+			Vec::new(),
+			stencil_filetype::HEAD_BYTES as u64,
+			move |app, read| {
+				// Read first: a concurrent revert can finish on either side of
+				// this reply. Never discard edits typed after the confirmation.
+				if !app
+					.session
+					.pane(id)
+					.and_then(Pane::file)
+					.is_some_and(|b| b.epoch == epoch)
+					|| app.files.choices.get(&id).and_then(|c| c.table) != Some(choice)
+					|| revision(app) != Some(before)
+					|| (!discard && loses_text(app, id))
+				{
+					return;
+				}
+				if discard {
+					app.files.client.revert(before.0);
+				}
+				if read.is_ok_and(|(head, _)| format.matches_content(&head)) {
+					swap_to_table(app, id, choice);
+				}
+			},
+		);
+	} else {
+		if discard && let Some(doc) = app.files.doc_of_block(id).map(|d| d.id) {
+			app.files.client.revert(doc);
+		}
+		swap_to_table(app, id, choice);
+	}
 }
 
 /// Puts file block `id`'s file's table in its place now.
-pub(super) fn swap_to_table(app: &mut Tern, id: u64) {
+pub(super) fn swap_to_table(app: &mut Tern, id: u64, choice: crate::session::file::ModeChoice) {
+	if app.files.choices.get(&id).and_then(|c| c.table) != Some(choice) {
+		return;
+	}
+	let Some(block) = app.session.pane(id).and_then(Pane::file) else {
+		return;
+	};
+	let (path, kind) = (block.file.path.clone(), block.kind);
 	if let Some(table) = app.session.swap_to_table(id) {
+		app.session.settle_file_mode(&path, kind, choice, true);
+		replace_page(app, id, table);
 		tracing::debug!(id, table, "file shown as a table");
 	}
 	app.render();
@@ -384,14 +468,14 @@ pub(super) fn answer(app: &mut Tern, ask: Ask, result: &DialogResult) {
 			app.session.close_pane(block);
 		},
 		// Save, then the table once it is written.
-		(Ask::Table(block), DialogResult::Message { button: 0, .. }) => {
-			save_then(app, block, Leave::Table);
-		},
-		(Ask::Table(block), DialogResult::Message { button: 1, .. }) => {
-			if let Some(doc) = app.files.doc_of_block(block).map(|d| d.id) {
-				app.files.client.revert(doc);
+		(Ask::Table(block, choice), DialogResult::Message { button, .. })
+			if app.files.choices.get(&block).and_then(|c| c.table) == Some(choice) =>
+		{
+			match button {
+				0 => save_then(app, block, Leave::Table(choice)),
+				1 => saved_table(app, block, choice, true),
+				_ => {},
 			}
-			swap_to_table(app, block);
 		},
 		(Ask::Overwrite(block, hash), DialogResult::Message { button: 0, .. }) => {
 			if let Some(doc) = app.files.doc_of_block(block).map(|d| d.id) {

@@ -869,7 +869,7 @@ mod tests {
 
 		let follow = |a: &Tern, b: &mut Tern| {
 			// Headless windows don't publish their own saves.
-			crate::settings::publish(&a.session.settings);
+			crate::settings::publish(&a.session);
 			assert!(b.session.follow_saved().is_some(), "the other window takes the save on");
 			b.render();
 			assert_eq!(hidden(b), Some(false));

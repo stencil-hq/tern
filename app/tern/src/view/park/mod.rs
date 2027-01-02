@@ -986,7 +986,7 @@ mod tests {
 		assert_eq!(size, 1.5);
 
 		// Ephemeral windows don't publish their settings to the save bus.
-		crate::settings::publish(&a.session.settings);
+		crate::settings::publish(&a.session);
 		assert!(b.session.follow_saved().is_some());
 		assert_eq!(placement(&b), before);
 

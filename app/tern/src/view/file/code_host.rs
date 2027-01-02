@@ -191,8 +191,14 @@ pub(in crate::view) fn open(app: &mut Tern, id: u64, target: &OpenTarget, mods: 
 						.and_then(Pane::file_mut),
 				) {
 					if block.kind == Kind::Markdown {
+						if block.mode == Mode::Hex {
+							block.mode = Mode::Source;
+						}
 						block.heading = Some(name);
 					} else {
+						if block.kind == Kind::Model {
+							block.mode = Mode::Model;
+						}
 						block.viewpoint = Some(name);
 					}
 					app.render();

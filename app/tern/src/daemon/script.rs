@@ -1927,7 +1927,6 @@ impl Script {
 		settings: &crate::settings::Settings,
 	) -> io::Result<Vec<u64>> {
 		use open::Place as P;
-		let rendered = settings.files.markdown_rendered;
 		let s = &self.structure;
 		let anchor = near
 			.filter(|&p| s.tab_of(p).is_some())
@@ -1936,7 +1935,7 @@ impl Script {
 		let mut last: Option<u64> = None;
 		for target in files {
 			let path = Path::new(&target.path);
-			match classify_target(path, target.goto().is_some(), &settings.sqlite) {
+			match classify_target(path, target.goto().is_some(), settings) {
 				TargetKind::Profile => {
 					let block = ProfileBlock::recorded(path.to_path_buf());
 					let (id, reused) = self.place_profile(block, place, anchor, last);
@@ -1987,7 +1986,9 @@ impl Script {
 			}
 			let saved = SavedFile {
 				path: target.path.clone(),
-				mode: opening_mode(kind, path, rendered, line).name().to_owned(),
+				mode: opening_mode(kind, path, &settings.files, line)
+					.name()
+					.to_owned(),
 				line: 0,
 				col: 0,
 				sel: None,

@@ -180,11 +180,7 @@ impl Reaction for FilePane {
 			markdown_editing: settings.files.markdown_editing || block.is_note(),
 			..editor_prefs(settings, files)
 		};
-		let table = if block.kind == Kind::Data {
-			stencil_db::format::JSONL.names(&block.file.path)
-		} else {
-			record::offers_table(doc)
-		};
+		let table = record::offers_table(doc);
 		let page = opening::has_page(doc);
 		let trail = if block.is_note() {
 			Vec::new()
@@ -444,11 +440,11 @@ pub(super) fn local_hub(ephemeral: bool) -> Option<Arc<crate::files::hub::Hub>> 
 pub(super) fn bind_blocks(app: &mut Tern) {
 	let Tern { session, files, stage, ui, .. } = app;
 	files.retain_blocks(|s| session.pane(s.id).and_then(Pane::file).is_some());
-	files.choices.retain(|id, (epoch, _)| {
+	files.choices.retain(|id, choice| {
 		session
 			.pane(*id)
 			.and_then(Pane::file)
-			.is_some_and(|b| b.epoch == *epoch)
+			.is_some_and(|b| b.epoch == choice.epoch)
 	});
 	files.retain_handles(|b| session.pane(b.block).is_some());
 	files.arrived.retain(|(b, ..)| session.pane(*b).is_some());
@@ -513,18 +509,6 @@ pub(super) fn bind_blocks(app: &mut Tern) {
 	files.close_unused();
 }
 
-/// How a file of `kind` shows: structured data as plain text when Settings ›
-/// Files & Editor › Open data files in structured views is off.
-pub const fn shown_kind(settings: &crate::settings::Settings, kind: Kind) -> Kind {
-	if !settings.files.structured
-		&& matches!(kind, Kind::Data | Kind::Manifest | Kind::Lockfile | Kind::Tasks | Kind::Rules)
-	{
-		Kind::Code
-	} else {
-		kind
-	}
-}
-
 /// Shows every bound block as its document's kind ([`Doc::kind`]): the one
 /// decision of what a file is, so every way of opening it (the palette, the
 /// Files pane, a split, a restore) lands in the same view. An explicit
@@ -536,27 +520,43 @@ pub(super) fn follow_kinds(app: &mut Tern) {
 		let Some(doc) = doc_index.get(&shown.doc).and_then(|&i| docs.get(i)) else {
 			continue;
 		};
-		let choice = choices
-			.get(&shown.id)
-			.filter(|(epoch, _)| *epoch == shown.epoch);
-		let kind = if choice.is_some_and(|(_, as_text)| *as_text) {
+		let mut choice = choices
+			.get_mut(&shown.id)
+			.filter(|c| c.epoch == shown.epoch);
+		if doc.load == Load::Ready
+			&& let Some(pending) = choice.as_mut().and_then(|c| c.pending.take())
+		{
+			session.settle_file_mode(&doc.file.path, doc.kind, pending, doc.text.is_some());
+		}
+		let kind = if choice.as_ref().is_some_and(|c| c.as_text) {
 			Kind::Code
 		} else {
-			shown_kind(&session.settings, doc.kind)
+			session.settings.files.shown_kind(doc.kind)
 		};
 		let Some(block) = session.pane(shown.id).and_then(Pane::file) else {
 			continue;
 		};
+		// Text and binary variants can share a file type (e.g. PLY).
+		// Wait for the bytes before deciding whether Source is available.
+		if doc.load == Load::Ready
+			&& doc.text.is_none()
+			&& matches!(kind, Kind::Model | Kind::Markup)
+			&& matches!(block.mode, Mode::Text | Mode::Source)
+		{
+			session.set_file_kind(shown.id, kind);
+			session.set_file_mode(shown.id, kind.default_mode(true));
+			continue;
+		}
 		if block.kind == kind {
 			continue;
 		}
-		let rendered = session.settings.files.markdown_rendered;
-		let opening = |k| crate::session::file::opening_mode(k, &block.file.path, rendered, None);
-		let default = (choice.is_none()
-			&& !block.saved_view
-			&& block.goto.is_none()
-			&& block.mode == opening(block.kind))
-		.then(|| opening(kind));
+		let opening =
+			|k| crate::session::file::opening_mode(k, &block.file.path, &session.settings.files, None);
+		// The provisional mode came from the filename, not necessarily the
+		// settings we have now. Only preserve deliberate or restored views.
+		let default =
+			(kind != Kind::Hex && choice.is_none() && !block.saved_view && block.goto.is_none())
+				.then(|| opening(kind));
 		session.set_file_kind(shown.id, kind);
 		if let Some(mode) = default {
 			session.set_file_mode(shown.id, mode);
@@ -564,9 +564,64 @@ pub(super) fn follow_kinds(app: &mut Tern) {
 	}
 }
 
+pub(super) struct Choice {
+	epoch:            u64,
+	as_text:          bool,
+	pending:          Option<crate::session::file::ModeChoice>,
+	pub(super) table: Option<crate::session::file::ModeChoice>,
+}
+
 /// Mark a user selection (including Text Anyway) before content settlement.
 pub(super) fn choose_mode(app: &mut Tern, id: u64, as_text: bool) {
 	if let Some(b) = app.session.pane(id).and_then(Pane::file) {
-		app.files.choices.insert(id, (b.epoch, as_text));
+		app.files
+			.choices
+			.insert(id, Choice { epoch: b.epoch, as_text, pending: None, table: None });
+	}
+}
+
+/// The table's path is not proof of its type: wait for the file hub just
+/// as for a mode choice during an ordinary open.
+pub(in crate::view) fn remember_table_source(
+	app: &mut Tern,
+	id: u64,
+	choice: crate::session::file::ModeChoice,
+) {
+	choose_mode(app, id, false);
+	settle_mode(app, id, choice);
+}
+
+/// The route only decides the kind of block. The hub establishes the
+/// document's type later, including when a block bypassed routing entirely.
+pub(super) fn remember_mode(app: &mut Tern, id: u64, mode: Mode) {
+	let Some(block) = app
+		.session
+		.pane(id)
+		.and_then(Pane::file)
+		.filter(|b| !b.is_note() && b.mode == mode)
+	else {
+		return;
+	};
+	if let Some(route) = app.files.routes.get_mut(&id) {
+		route.choose(mode);
+	}
+	let choice =
+		crate::session::file::ModeChoice::new(&app.session.settings.files, &block.file.path, mode);
+	settle_mode(app, id, choice);
+}
+
+pub(super) fn settle_mode(app: &mut Tern, id: u64, choice: crate::session::file::ModeChoice) {
+	let Some(block) = app.session.pane(id).and_then(Pane::file) else {
+		return;
+	};
+	if let Some(doc) = app
+		.files
+		.doc_of_block(id)
+		.filter(|doc| doc.file == block.file && doc.load == Load::Ready)
+	{
+		app.session
+			.settle_file_mode(&doc.file.path, doc.kind, choice, doc.text.is_some());
+	} else if let Some(current) = app.files.choices.get_mut(&id) {
+		current.pending = Some(choice);
 	}
 }

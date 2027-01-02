@@ -151,7 +151,7 @@ fn wait_settled(app: &Tern) -> bool {
 			stencil_files::model::Load::Unloaded | stencil_files::model::Load::Loading
 		)
 	});
-	let preview_ready = view.preview.target.is_none() || view.preview.loaded;
+	let preview_ready = view.preview.target.is_none() || view.preview.succeeded.is_some();
 	dir_ready
 		&& (listed || view.backend.error.is_some())
 		&& preview_ready

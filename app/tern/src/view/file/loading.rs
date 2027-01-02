@@ -82,7 +82,7 @@ pub(super) fn inspect_document(app: &mut Tern, id: u64, size: u64, large: bool, 
 				d.load =
 					Load::Failed(Failure { kind: FailureKind::TooLarge(size), detail: String::new() });
 			} else {
-				read_whole(app, id, &file, head, size);
+				read_whole(app, id, &file, head, size, changed && !large);
 			}
 			return;
 		}
@@ -113,16 +113,26 @@ pub(super) fn inspect_document(app: &mut Tern, id: u64, size: u64, large: bool, 
 			d.head = Some(head.into());
 			open_pages(app, id, file.path);
 		} else {
-			read_whole(app, id, &file, head, size);
+			read_whole(app, id, &file, head, size, changed && !large);
 		}
 	});
 }
 
-fn read_whole(app: &mut Tern, id: u64, file: &FileRef, head: Vec<u8>, size: u64) {
+fn read_whole(app: &mut Tern, id: u64, file: &FileRef, head: Vec<u8>, size: u64, changed: bool) {
 	let ready = move |app: &mut Tern, read: Result<(Vec<u8>, u64), wire::Error>| {
 		if let Some(d) = app.files.doc_mut(id) {
 			match read {
 				Ok((bytes, size)) => {
+					// A watched cloud's ASCII declaration can be beyond the first
+					// block.
+					if changed
+						&& d.kind == Kind::Model
+						&& bytes.len() > stencil_editor::SNIFF_LEN
+						&& !crate::files::requires_bytes(&d.file.path, &bytes)
+					{
+						app.files.reopen(id);
+						return;
+					}
 					d.bytes = Some(bytes.into());
 					d.size = size;
 					d.load = Load::Ready;

@@ -170,8 +170,10 @@ pub(crate) fn target_for_head(
 	ty: Option<FileType>,
 	head: Option<&[u8]>,
 	has_line: bool,
-	sqlite: &crate::settings::sqlite::SqliteSettings,
+	mode: Option<stencil_code::Mode>,
+	settings: &crate::settings::Settings,
 ) -> TargetKind {
+	use stencil_code::Mode;
 	use stencil_db::format;
 
 	let named = FileType::from_path(path);
@@ -186,12 +188,25 @@ pub(crate) fn target_for_head(
 		if has_line || head.is_none() {
 			return TargetKind::File;
 		}
-		return if primary != FileType::Jsonl {
-			TargetKind::TextTable
-		} else if sqlite.configured_name(path) {
-			TargetKind::Sqlite
-		} else {
-			TargetKind::File
+		// The JSON readers need the original bytes as UTF-8. The prefix
+		// can stop halfway through a code point, but cannot contain a bad one.
+		if matches!(primary, FileType::Jsonl | FileType::Json | FileType::Har)
+			&& head.is_some_and(|h| {
+				stencil_filetype::sniff_binary(h)
+					|| std::str::from_utf8(h).is_err_and(|err| err.error_len().is_some())
+			}) {
+			return TargetKind::File;
+		}
+		// Table uses a different block. Only an existing text table can
+		// opt in or out; binary headers and source links take precedence.
+		return match mode {
+			Some(Mode::Text | Mode::Source | Mode::Outline | Mode::Hex) => TargetKind::File,
+			Some(Mode::Table) if matches!(primary, FileType::Jsonl | FileType::Json) => {
+				TargetKind::Sqlite
+			},
+			_ if primary != FileType::Jsonl => TargetKind::TextTable,
+			_ if settings.sqlite.configured_name(path) => TargetKind::Sqlite,
+			_ => TargetKind::File,
 		};
 	}
 	if ty.is_some_and(FileType::is_profile) {
@@ -207,7 +222,7 @@ pub(crate) fn target_for_head(
 	if ty == Some(FileType::Sqbpro) {
 		return TargetKind::Project;
 	}
-	if ty == named && sqlite.configured_name(path) {
+	if ty == named && settings.sqlite.configured_name(path) {
 		return TargetKind::Sqlite;
 	}
 	TargetKind::File
@@ -218,7 +233,7 @@ pub(crate) fn target_for_head(
 pub fn classify_target(
 	path: &Path,
 	has_line: bool,
-	sqlite: &crate::settings::sqlite::SqliteSettings,
+	settings: &crate::settings::Settings,
 ) -> TargetKind {
 	use std::io::{ErrorKind, Read as _};
 
@@ -240,7 +255,7 @@ pub fn classify_target(
 		_ => return TargetKind::File,
 	};
 	let ty = FileType::detect(path, None, head.unwrap_or_default());
-	target_for_head(path, ty, head, has_line, sqlite)
+	target_for_head(path, ty, head, has_line, settings.files.file_mode(path), settings)
 }
 
 /// The path `rest` below a root, `None` for the root itself.
@@ -348,24 +363,51 @@ mod tests {
 #[cfg(all(test, native))]
 mod target_tests {
 	use super::*;
-	use crate::settings::sqlite::SqliteSettings;
+	use crate::settings::Settings;
+
+	#[test]
+	fn the_last_table_or_text_choice_only_applies_to_compatible_contents() {
+		let mut settings = Settings::default();
+		let dir = tempfile::tempdir().unwrap();
+		let csv = dir.path().join("report.csv");
+		let events = dir.path().join("events.ndjson");
+		std::fs::write(&csv, "id,name\n1,Ada\n").unwrap();
+		std::fs::write(&events, "{\"id\":1}\n").unwrap();
+		settings
+			.files
+			.view_modes
+			.insert("csv".into(), "text".into());
+		settings
+			.files
+			.view_modes
+			.insert("jsonl".into(), "table".into());
+		assert_eq!(classify_target(&csv, false, &settings), TargetKind::File);
+		assert_eq!(classify_target(&events, false, &settings), TargetKind::Sqlite);
+		assert_eq!(classify_target(&events, true, &settings), TargetKind::File);
+		for bytes in [b"\xff\xfe{\0}\0".as_slice(), b"\xfe\xff\0{\0}", b"{\"name\":\"caf\xe9\"}\n"] {
+			std::fs::write(&events, bytes).unwrap();
+			assert_eq!(classify_target(&events, false, &settings), TargetKind::File);
+		}
+		std::fs::write(&csv, b"SQLite format 3\0and the rest").unwrap();
+		assert_eq!(classify_target(&csv, false, &settings), TargetKind::Sqlite);
+	}
 
 	#[test]
 	fn profiles_and_notebooks_are_recognized_by_extension_case_insensitively() {
 		assert_eq!(
-			classify_target(Path::new("x.cpuprofile"), false, &SqliteSettings::default()),
+			classify_target(Path::new("x.cpuprofile"), false, &Settings::default()),
 			TargetKind::Profile
 		);
 		assert_eq!(
-			classify_target(Path::new("x.CPUPROFILE"), false, &SqliteSettings::default()),
+			classify_target(Path::new("x.CPUPROFILE"), false, &Settings::default()),
 			TargetKind::Profile
 		);
 		assert_eq!(
-			classify_target(Path::new("x.ipynb"), false, &SqliteSettings::default()),
+			classify_target(Path::new("x.ipynb"), false, &Settings::default()),
 			TargetKind::Notebook
 		);
 		assert_eq!(
-			classify_target(Path::new("x.IPYNB"), false, &SqliteSettings::default()),
+			classify_target(Path::new("x.IPYNB"), false, &Settings::default()),
 			TargetKind::Notebook
 		);
 	}
@@ -373,15 +415,15 @@ mod target_tests {
 	#[test]
 	fn sqlite_files_open_as_sqlite() {
 		assert_eq!(
-			classify_target(Path::new("x.sqlite"), false, &SqliteSettings::default()),
+			classify_target(Path::new("x.sqlite"), false, &Settings::default()),
 			TargetKind::Sqlite
 		);
 		assert_eq!(
-			classify_target(Path::new("x.db"), false, &SqliteSettings::default()),
+			classify_target(Path::new("x.db"), false, &Settings::default()),
 			TargetKind::Sqlite
 		);
 		assert_eq!(
-			classify_target(Path::new("x.sqbpro"), false, &SqliteSettings::default()),
+			classify_target(Path::new("x.sqbpro"), false, &Settings::default()),
 			TargetKind::Project
 		);
 	}
@@ -391,35 +433,29 @@ mod target_tests {
 		let dir = tempfile::tempdir().expect("temp dir");
 		let path = dir.path().join("data.csv");
 		std::fs::write(&path, "a,b\n1,2\n").expect("writes csv");
-		assert_eq!(classify_target(&path, false, &SqliteSettings::default()), TargetKind::TextTable);
-		assert_eq!(classify_target(&path, true, &SqliteSettings::default()), TargetKind::File);
+		assert_eq!(classify_target(&path, false, &Settings::default()), TargetKind::TextTable);
+		assert_eq!(classify_target(&path, true, &Settings::default()), TargetKind::File);
 		let missing = dir.path().join("missing.csv");
-		assert_eq!(classify_target(&missing, false, &SqliteSettings::default()), TargetKind::File);
+		assert_eq!(classify_target(&missing, false, &Settings::default()), TargetKind::File);
 	}
 
 	#[test]
 	fn plain_and_source_files_open_as_file() {
+		assert_eq!(classify_target(Path::new("x.rs"), false, &Settings::default()), TargetKind::File);
+		assert_eq!(classify_target(Path::new("x.md"), false, &Settings::default()), TargetKind::File);
 		assert_eq!(
-			classify_target(Path::new("x.rs"), false, &SqliteSettings::default()),
+			classify_target(Path::new("package.json"), false, &Settings::default()),
 			TargetKind::File
 		);
 		assert_eq!(
-			classify_target(Path::new("x.md"), false, &SqliteSettings::default()),
-			TargetKind::File
-		);
-		assert_eq!(
-			classify_target(Path::new("package.json"), false, &SqliteSettings::default()),
-			TargetKind::File
-		);
-		assert_eq!(
-			classify_target(Path::new("archive.gz"), false, &SqliteSettings::default()),
+			classify_target(Path::new("archive.gz"), false, &Settings::default()),
 			TargetKind::File
 		);
 	}
 
 	#[test]
 	fn all_profile_extensions_and_compound_suffixes_route_to_profile() {
-		let settings = SqliteSettings::default();
+		let settings = Settings::default();
 		for name in [
 			"cpu.pprof",
 			"cpu.PPROF",
@@ -440,7 +476,7 @@ mod target_tests {
 
 	#[test]
 	fn content_sniffed_json_profiles_route_to_profile_while_ordinary_json_stays_file() {
-		let settings = SqliteSettings::default();
+		let settings = Settings::default();
 		let dir = tempfile::tempdir().expect("temp dir");
 
 		let plain = dir.path().join("package.json");

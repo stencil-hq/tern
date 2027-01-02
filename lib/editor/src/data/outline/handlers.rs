@@ -1286,7 +1286,7 @@ fn close_find_in(doc: &mut Document, o: &mut OutlineView) {
 /// The broken-source ribbon's Go to line: Source, at the error.
 fn go_error(doc: &mut Document, root: El) {
 	if outline(doc, root, |_, o| o.error.is_some()) == Some(true) {
-		doc.emit(root, EditorAction::Mode(Mode::Source));
+		doc.emit(root, EditorAction::RevealMode(Mode::Source));
 	}
 }
 

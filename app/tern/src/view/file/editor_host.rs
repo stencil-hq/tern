@@ -238,6 +238,11 @@ pub(in crate::view) fn dispatch(app: &mut Tern, id: u64, action: EditorAction) {
 	match action {
 		EditorAction::Save(req) => save(app, id, req),
 		EditorAction::Mode(m) => mode(app, id, m),
+		EditorAction::RevealMode(m) => {
+			bind::choose_mode(app, id, false);
+			app.session.set_file_mode(id, m);
+			app.render();
+		},
 		EditorAction::File(what) => self::action(app, id, what),
 		EditorAction::Edited(tx) => super::code_host::edited(app, id, &tx),
 		EditorAction::SelectionChanged => super::code_host::selection_changed(app, id),
@@ -348,11 +353,11 @@ pub(in crate::view) fn save(app: &mut Tern, id: u64, req: SaveRequest) {
 pub(in crate::view) fn mode(app: &mut Tern, id: u64, mode: Mode) {
 	if mode == Mode::Table {
 		if crate::view::phone::on(app)
-			&& !app
+			&& app
 				.session
 				.pane(id)
 				.and_then(Pane::file)
-				.is_some_and(|b| stencil_db::format::JSONL.names(&b.file.path))
+				.is_some_and(|b| stencil_db::format::CSV.names(&b.file.path))
 		{
 			record::table_mode(app, id);
 		} else {
@@ -366,6 +371,7 @@ pub(in crate::view) fn mode(app: &mut Tern, id: u64, mode: Mode) {
 	}
 	bind::choose_mode(app, id, false);
 	app.session.set_file_mode(id, mode);
+	bind::remember_mode(app, id, mode);
 	app.render();
 }
 

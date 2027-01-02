@@ -114,33 +114,34 @@ impl RetainedComponent for PreviewShell {
 pub struct EmbeddedPreview {
 	/// Container `.ex-pv-host` reparented into whichever slot currently hosts
 	/// the live preview.
-	pub host:   NodeId,
+	pub host:      NodeId,
 	/// The mounted `FileHandle` (created lazily on first file preview).
-	pub view:   Option<FileHandle>,
+	pub view:      Option<FileHandle>,
 	/// Read-only document for text-based previews, shared with [`FileHandle`].
-	pub doc:    Rc<RefCell<Option<Document>>>,
+	pub doc:       Rc<RefCell<Option<Document>>>,
 	/// Window waker handed to background decode/parse workers.
-	waker:      stencil_thread::Wake,
+	waker:         stencil_thread::Wake,
 	/// The file currently shown (`None` when showing a folder or empty state).
-	pub target: Option<FileRef>,
+	pub target:    Option<FileRef>,
 	/// A streamed remote audio/video file for the native player.
-	copy:       Option<file::LocalCopy>,
+	copy:          Option<file::LocalCopy>,
 	/// An explicit choice takes precedence over a newly detected default.
-	mode:       Option<Mode>,
+	mode:          Option<Mode>,
+	choice:        Option<crate::session::file::ModeChoice>,
 	/// Detected `stencil_code::Kind`.
-	pub kind:   Kind,
+	pub kind:      Kind,
 	/// The file's size in bytes, once read (its card's).
-	size:       Option<u64>,
+	size:          Option<u64>,
 	/// When it last changed, for a kind shown as its card.
-	changed:    Option<String>,
+	changed:       Option<String>,
 	/// Sequence number guarding async fetches.
-	seq:        u64,
-	/// Whether loading has finished.
-	pub loaded: bool,
+	seq:           u64,
+	/// None during the read, then whether it succeeded.
+	pub succeeded: Option<bool>,
 	/// Off-thread decode job.
-	ready:      Option<work::Handle<Ready>>,
+	ready:         Option<work::Handle<Ready>>,
 	/// Off-thread Markdown parse job.
-	reading:    Option<Reading>,
+	reading:       Option<Reading>,
 }
 
 impl EmbeddedPreview {
@@ -166,7 +167,8 @@ impl EmbeddedPreview {
 					return;
 				}
 				match action {
-					EditorAction::Mode(mode) => set_mode(app, pane_id, mode),
+					EditorAction::Mode(mode) => set_mode(app, pane_id, mode, true),
+					EditorAction::RevealMode(mode) => set_mode(app, pane_id, mode, false),
 					other => file::editor_host::dispatch(app, pane_id, other),
 				}
 			});
@@ -189,11 +191,12 @@ impl EmbeddedPreview {
 			target: None,
 			copy: None,
 			mode: None,
+			choice: None,
 			kind: Kind::Code,
 			size: None,
 			changed: None,
 			seq: 0,
-			loaded: true,
+			succeeded: None,
 			ready: None,
 			reading: None,
 		}
@@ -215,7 +218,7 @@ impl EmbeddedPreview {
 		self.ready = None;
 		self.reading = None;
 		*self.doc.borrow_mut() = None;
-		self.loaded = true;
+		self.succeeded = None;
 		if let Some(handle) = self.view {
 			handle.with_view(ui, |ui, fv| fv.reset(ui));
 		}
@@ -242,9 +245,25 @@ pub fn show_file(app: &mut Tern, pane_id: u64, target: &FileRef) {
 		return;
 	}
 
-	let kind = file::shown_kind(&app.session.settings, Kind::guess(&target.path));
+	let kind = app
+		.session
+		.settings
+		.files
+		.shown_kind(Kind::guess(&target.path));
+	let mode =
+		crate::session::file::preview_mode(kind, &target.path, &app.session.settings.files, None);
+	load(app, pane_id, target, kind, mode, None);
+}
+
+fn load(
+	app: &mut Tern,
+	pane_id: u64,
+	target: &FileRef,
+	kind: Kind,
+	mode: Mode,
+	choice: Option<crate::session::file::ModeChoice>,
+) {
 	let rendered = app.session.settings.files.markdown_rendered;
-	let mode = kind.default_mode(rendered);
 	let headless = app.session.ephemeral();
 
 	let seq = {
@@ -257,13 +276,14 @@ pub fn show_file(app: &mut Tern, pane_id: u64, target: &FileRef) {
 		pv.target = Some(target.clone());
 		pv.copy = None;
 		pv.mode = None;
+		pv.choice = choice;
 		pv.kind = kind;
 		pv.size = None;
 		pv.changed = None;
 		*pv.doc.borrow_mut() = None;
 		pv.ready = None;
 		pv.reading = None;
-		pv.loaded = false;
+		pv.succeeded = None;
 		if let Some(handle) = pv.view {
 			handle.with_view(ui, |ui, fv| {
 				fv.restart(ui, kind, mode, rendered);
@@ -293,6 +313,7 @@ pub fn show_file(app: &mut Tern, pane_id: u64, target: &FileRef) {
 		app,
 		pane_id,
 		target,
+		Some((kind, mode)),
 		move |app, kind, _| {
 			if !app
 				.stage
@@ -319,7 +340,7 @@ pub fn show_file(app: &mut Tern, pane_id: u64, target: &FileRef) {
 
 /// Switches preview mode (e.g. Rendered ↔ Source ↔ Hex) for Explorer block
 /// `pane_id`.
-pub fn set_mode(app: &mut Tern, pane_id: u64, mode: Mode) {
+pub fn set_mode(app: &mut Tern, pane_id: u64, mode: Mode, remember: bool) {
 	let Tern { ui, stage, .. } = app;
 	let Some(view) = stage.registered_mut::<crate::view::explorer::ExplorerView>(pane_id) else {
 		return;
@@ -329,6 +350,26 @@ pub fn set_mode(app: &mut Tern, pane_id: u64, mode: Mode) {
 		&& let Some(handle) = pv.view
 	{
 		pv.mode = Some(mode);
+		if remember
+			&& let Some(file) = &pv.target
+			&& !file.is_note()
+		{
+			pv.choice = app
+				.session
+				.preview_choice(file, pv.kind, mode, pv.succeeded);
+			if pv.kind == Kind::Model
+				&& pv
+					.doc
+					.borrow()
+					.as_ref()
+					.is_none_or(|d| d.meta.size > file::TEXT_BYTES)
+			{
+				let file = file.clone();
+				let choice = pv.choice;
+				load(app, pane_id, &file, Kind::Model, mode, choice);
+				return;
+			}
+		}
 		let doc = pv.doc.borrow();
 		handle.with_view(ui, |ui, fv| fv.set_mode(ui, doc.as_ref(), mode));
 	}
@@ -361,13 +402,13 @@ pub fn tick(app: &mut Tern, pane_id: u64, window: bool) -> bool {
 					size = human_size(size).as_str()
 				)
 			});
-			set_status(app, pane_id, Load::Ready, note);
+			preview_status(app, pane_id, Load::Ready, note, Some(false));
 			let Tern { ui, stage, .. } = app;
 			if let Some(handle) = stage
 				.registered::<crate::view::explorer::ExplorerView>(pane_id)
 				.and_then(|v| v.preview.view)
 			{
-				handle.with_view(ui, |ui, fv| fv.show_bytes(ui, &bytes));
+				handle.with_view(ui, |ui, fv| file::preview_bytes(ui, fv, &bytes));
 			}
 		},
 		None => {},
@@ -495,7 +536,7 @@ fn on_fetched(
 }
 
 fn set_kind(app: &mut Tern, pane_id: u64, kind: Kind) {
-	let kind = file::shown_kind(&app.session.settings, kind);
+	let kind = app.session.settings.files.shown_kind(kind);
 	let rendered = app.session.settings.files.markdown_rendered;
 	let Tern { ui, stage, .. } = app;
 	let Some(view) = stage.registered_mut::<crate::view::explorer::ExplorerView>(pane_id) else {
@@ -508,6 +549,14 @@ fn set_kind(app: &mut Tern, pane_id: u64, kind: Kind) {
 			let mode = pv
 				.mode
 				.filter(|m| kind.modes(rendered).contains(m))
+				.or_else(|| {
+					Some(crate::session::file::preview_mode(
+						kind,
+						&pv.target.as_ref()?.path,
+						&app.session.settings.files,
+						None,
+					))
+				})
 				.unwrap_or_else(|| kind.default_mode(rendered));
 			handle.with_view(ui, |ui, fv| fv.set_kind(ui, kind, mode));
 		}
@@ -517,17 +566,15 @@ fn set_kind(app: &mut Tern, pane_id: u64, kind: Kind) {
 fn show_text(app: &mut Tern, pane_id: u64, text: Rope, meta: FileMeta, size: u64, cut: bool) {
 	let kind = meta.kind;
 	set_kind(app, pane_id, kind);
-	let rendered = app
+	let Some(handle) = app
 		.stage
 		.registered::<crate::view::explorer::ExplorerView>(pane_id)
-		.is_some_and(|v| {
-			kind == Kind::Markdown
-				&& v
-					.preview
-					.view
-					.and_then(|h| h.view(&app.ui))
-					.is_some_and(|fv| fv.mode() == Mode::Rendered)
-		});
+		.and_then(|v| v.preview.view)
+	else {
+		return;
+	};
+	let mode = handle.view(&app.ui).map(|v| v.mode());
+	let rendered = kind == Kind::Markdown && mode == Some(Mode::Rendered);
 	if !rendered {
 		present_text(app, pane_id, text, meta, size, cut, None);
 		return;
@@ -570,7 +617,7 @@ fn present_text(
 			size = human_size(size).as_str()
 		)
 	});
-	set_status(app, pane_id, Load::Ready, note);
+	preview_status(app, pane_id, Load::Ready, note, Some(true));
 	let files_settings = app.session.settings.files.clone();
 	{
 		let Tern { ui, stage, .. } = app;
@@ -593,14 +640,31 @@ fn present_text(
 }
 
 fn set_status(app: &mut Tern, pane_id: u64, load: Load, note: Option<String>) {
+	preview_status(app, pane_id, load, note, None);
+}
+
+fn preview_status(
+	app: &mut Tern,
+	pane_id: u64,
+	load: Load,
+	note: Option<String>,
+	has_text: Option<bool>,
+) {
 	let now = app.ui.now;
 	let Tern { ui, stage, .. } = app;
 	let Some(view) = stage.registered_mut::<crate::view::explorer::ExplorerView>(pane_id) else {
 		return;
 	};
 	let pv = &mut view.preview;
-	pv.loaded = !matches!(load, Load::Opening | Load::Loading { .. });
+	pv.succeeded =
+		(!matches!(load, Load::Opening | Load::Loading { .. })).then_some(has_text.is_some());
 	if let (Some(handle), Some(target)) = (pv.view, &pv.target) {
+		if let Some(has_text) = has_text
+			&& let Some(choice) = pv.choice.take()
+		{
+			app.session
+				.settle_file_mode(&target.path, pv.kind, choice, has_text);
+		}
 		let status = Status {
 			path: target.path.to_string_lossy().into_owned(),
 			load,

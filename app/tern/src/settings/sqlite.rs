@@ -559,14 +559,14 @@ mod tests {
 	#[test]
 	fn files_open_as_databases_by_project_extension_name_or_header() {
 		use crate::session::place::{TargetKind, classify_target};
-		let opens = |s: &SqliteSettings, path: &std::path::Path| {
+		let opens = |s: &crate::settings::Settings, path: &std::path::Path| {
 			matches!(
 				classify_target(path, false, s),
 				TargetKind::Sqlite | TargetKind::TextTable | TargetKind::Project
 			)
 		};
 		let dir = tempfile::tempdir().expect("tempdir");
-		let s = SqliteSettings::default();
+		let s = crate::settings::Settings::default();
 		let sniffed = dir.path().join("data.bin");
 		std::fs::write(&sniffed, b"SQLite format 3\0and the rest").expect("write");
 		let parquet = dir.path().join("part-0.bin");
@@ -606,7 +606,7 @@ mod tests {
 			);
 		}
 		let mut configured = s.clone();
-		configured.file_types[0]
+		configured.sqlite.file_types[0]
 			.patterns
 			.push(String::from("*.ndjson"));
 		let path = dir.path().join("events.NDJSON");

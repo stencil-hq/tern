@@ -272,7 +272,7 @@ fn inspector_toggle_and_width_are_local_to_each_window() {
 	inspector_dock::set_width(&mut a, width);
 
 	// Headless sessions don't publish their saves.
-	settings::publish(&a.session.settings);
+	settings::publish(&a.session);
 	assert!(b.session.follow_saved().is_some(), "the other window takes the save on");
 	assert_eq!(inspector(&a), (true, width));
 	assert_eq!(inspector(&b), initial);

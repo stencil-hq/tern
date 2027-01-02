@@ -531,7 +531,7 @@ fn dispatch_editor(app: &mut Tern, action: EditorAction) {
 		EditorAction::Save(_) => {
 			close(app);
 		},
-		EditorAction::Mode(m) => mode(app, m),
+		EditorAction::Mode(m) | EditorAction::RevealMode(m) => mode(app, m),
 		EditorAction::File(what) => self::action(app, what),
 		EditorAction::Edited(_) => edited(app),
 		EditorAction::SelectionChanged | EditorAction::SelectionSynced => facts(app),

@@ -297,18 +297,15 @@ pub fn column_menu(app: &mut Tern, id: u64, name: &str) -> bool {
 
 /// ⋯ in the header: the table's other actions.
 fn more(app: &mut Tern, id: u64, anchor: NodeId) {
-	let Some(tab) = app
-		.stage
-		.registered::<crate::view::sqlite::SqliteView>(id)
-		.and_then(|v| v.browse.tab())
-	else {
+	let Some(view) = app.stage.registered::<SqliteView>(id) else {
 		return;
 	};
+	let Some(tab) = view.browse.tab() else { return };
 	let table = tab.table.clone();
 	let is_view = tab.meta.is_view;
 	drop(tab);
 	let (t1, t2) = (table.clone(), table);
-	let items = vec![
+	let mut items = vec![
 		MenuItem::new(tr!("sqlite.phone_table.columns_2"))
 			.lead(Icon::Columns)
 			.on_click(move |doc: &mut Document| {
@@ -341,6 +338,20 @@ fn more(app: &mut Tern, id: u64, anchor: NodeId) {
 				crate::view::defer(doc, move |app| phone_query::open_schema(app, id, Some(t2)));
 			}),
 	];
+	if app
+		.session
+		.pane(id)
+		.and_then(|p| p.sqlite())
+		.is_some_and(|block| super::super::offers_text(view, block))
+	{
+		items.push(
+			MenuItem::new(tr!("files_carly.file_sheets.view_as_text"))
+				.lead(Icon::Code)
+				.on_click(move |doc: &mut Document| {
+					crate::view::defer(doc, move |app| super::super::show_text(app, id));
+				}),
+		);
+	}
 	menus::toggle_below(app, anchor, items);
 }
 
