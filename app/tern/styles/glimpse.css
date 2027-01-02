@@ -125,9 +125,33 @@
 				cursor: grabbing;
 			}
 		}
+		/* Let the labels share the space left by the controls. Even a long
+		   path shouldn't shrink the buttons; only the pane itself can. */
+		&:not(.tn-draft) > .tn-head {
+			.tn-head-label {
+				display: flex;
+				align-items: center;
+				gap: var(--hp-gap, 8px);
+				flex: 1;
+				min-width: 0;
+				overflow: hidden;
+				.tn-title {
+					flex-shrink: 0;
+					max-width: 100%;
+				}
+			}
+			:is(.tn-sp, .tn-size, .tn-cwd:empty, .tn-git:empty) {
+				display: none;
+			}
+			> :is(.tn-gl-grip, .tn-hb) {
+				flex: 0 1 24px;
+				min-width: 0;
+			}
+		}
 		.tn-gl-grip {
-			display: inline-flex;
-			margin-left: -4px;
+			display: grid;
+			height: 24px;
+			place-items: center;
 			color: var(--t3);
 			.tn-head:hover & {
 				color: var(--t1);
@@ -138,11 +162,28 @@
 			}
 		}
 		/* the icon button's own grid: a flex box would set the icon at its start */
-		.tn-gl {
+		.tn-gl,
+		.tn-pipb,
+		.tn-close {
 			display: grid;
 		}
 		&:not(.terminal-glimpse) .tn-gl-foot {
 			display: flex;
+		}
+	}
+
+	/* In a narrow pane give each control its whole pitch as a hit area. */
+	@container pane (width < 420px) {
+		:scope .tn-pane.glimpse:not(.tn-draft) > .tn-head {
+			padding: 0 6px;
+			gap: 0;
+			--hp-gap: 0px;
+			:is(.tn-glyph, .tn-st, .tn-cwd, .tn-git) {
+				display: none;
+			}
+			> :is(.tn-gl-grip, .tn-hb) {
+				flex-basis: var(--hp-d);
+			}
 		}
 	}
 

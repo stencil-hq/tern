@@ -38,14 +38,7 @@ pub fn mount(app: &mut Tern) {
 /// hovering and pinching it act on it while it floats (and do nothing
 /// while it is a split pane), plus its resize grips.
 pub fn attach(ui: &mut Document, root: NodeId, id: u64) {
-	crate::view::card::pane(ui, root, crate::view::card::PaneActions {
-		beside: |app| crate::view::glimpse::keep(app, crate::view::file::Where::Beside),
-		tab:    |app| crate::view::glimpse::keep(app, crate::view::file::Where::Tab),
-		later:  |app| {
-			crate::view::summon::escape(app);
-		},
-		visit:  crate::view::summon::visit,
-	});
+	crate::view::card::pane(ui, root);
 	wire(ui, root, id);
 }
 

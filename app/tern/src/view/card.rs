@@ -4,7 +4,6 @@
 use stencil_i18n::tr;
 use stencil_kit::{AttachedPopover, Kbd, Popover, PopoverDismiss};
 use stencil_ui::{Document, Event, EventKind, NodeId, PointerButton, ui};
-use tern_icons::Icon;
 
 use super::{Tern, defer, defer_tracked};
 
@@ -42,81 +41,10 @@ pub fn mount(
 	Card { root, body }
 }
 
-/// Actions provided by a retained pane's host when it becomes a glimpse
-/// (`beside`, `tab`) or is summoned (`later`, `visit`).
-pub struct PaneActions {
-	pub beside: fn(&mut Tern),
-	pub tab:    fn(&mut Tern),
-	pub later:  fn(&mut Tern),
-	pub visit:  fn(&mut Tern),
-}
-
-#[derive(Clone, Copy)]
-enum PaneAction {
-	Beside,
-	Tab,
-	Visit,
-	Later,
-}
-
-/// Installs floating chrome in an existing pane, preserving its body and header
-/// slots.
-pub fn pane(ui: &mut Document, root: NodeId, actions: PaneActions) {
+/// Installs the floating footers. The pane's header patch owns its actions
+/// so a title change keeps them in the same visual and keyboard order.
+pub fn pane(ui: &mut Document, root: NodeId) {
 	ui.add_class(root, "tn-float-card");
-	let Some(header) = ui
-		.children(root)
-		.iter()
-		.copied()
-		.find(|&n| ui.has_class(n, "tn-head"))
-	else {
-		return;
-	};
-	let first = ui
-		.children(header)
-		.iter()
-		.copied()
-		.find(|&n| ui.has_class(n, "tn-glyph"));
-	let close = ui
-		.children(header)
-		.iter()
-		.copied()
-		.find(|&n| ui.has_class(n, "tn-close"));
-	let grip = ui!(retain ui, header =>
-		<span class="tn-gl-grip" aria-hidden="true"
-			title={tr!("stage.card.drag_onto_a_block_a_tab_or")}><i:grip/></span>
-	);
-	ui.insert_before(header, grip, first);
-	ui.on_action::<PaneAction>(header, move |doc, action| {
-		let run = match action {
-			PaneAction::Beside => actions.beside,
-			PaneAction::Tab => actions.tab,
-			PaneAction::Visit => actions.visit,
-			PaneAction::Later => actions.later,
-		};
-		defer(doc, run);
-		true
-	});
-	// Each action has its own retained site in the pane's existing header.
-	macro_rules! button {
-		($class:literal, $title:expr, $icon:expr, $action:expr) => {{
-			let title = $title;
-			let button = ui!(retain ui, header =>
-				<button class={$class} title={title.as_ref()} aria-label={title.as_ref()}
-					on:pointerdown={|_, ev| ev.stop()}
-					on:click={$action}><i:{$icon}/></button>
-			);
-			ui.insert_before(header, button, close);
-		}};
-	}
-	button!("icon-btn tn-hb tn-gl", tr!("stage.card.keep_beside"), Icon::Split, PaneAction::Beside);
-	button!(
-		"icon-btn tn-hb tn-gl",
-		tr!("stage.card.keep_in_a_new_tab"),
-		Icon::TabsH,
-		PaneAction::Tab
-	);
-	button!("icon-btn tn-hb tn-sm", tr!("stage.card.go_to_its_tab"), Icon::Open, PaneAction::Visit);
-	button!("icon-btn tn-hb tn-sm", tr!("stage.card.answer_later"), Icon::Bell, PaneAction::Later);
 	ui!(retain ui, root =>
 		<footer class="tn-gl-foot">{tr!("stage.card.click_outside_or_press")}<Kbd key="esc"/>{tr!("stage.card.to_close_drag_the_header_to_keep")}</footer>
 	);

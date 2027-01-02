@@ -992,6 +992,10 @@ impl BodyView {
 #[derive(Clone, Copy)]
 enum HeaderAction {
 	Run(Command),
+	KeepBeside,
+	KeepInTab,
+	Visit,
+	Later,
 	Close,
 }
 
@@ -1739,6 +1743,12 @@ fn mount_pane(app: &mut Tern, id: u64) {
 			HeaderAction::Run(command) => {
 				app.session.focus(id);
 				command.run(app);
+			},
+			HeaderAction::KeepBeside => super::glimpse::keep(app, super::file::Where::Beside),
+			HeaderAction::KeepInTab => super::glimpse::keep(app, super::file::Where::Tab),
+			HeaderAction::Visit => super::summon::visit(app),
+			HeaderAction::Later => {
+				super::summon::escape(app);
 			},
 			HeaderAction::Close => {
 				super::guard::close(app, super::guard::Target::Pane(id));
@@ -4631,19 +4641,21 @@ fn patch_header(ui: &mut Document, bar: NodeId, id: u64, head: &Head<'_>) -> Nod
 					HStatus::None => {},
 				}
 			</span>
-			<span class="tn-title" class:preview={preview}>
-				{head.title.as_str()}
-				if let Some(f) = dot {
-					<span class="tn-dirty" class:saving={f.saving} role="img"
-						aria-label={if f.saving { tr!("stage.stage.saving") } else { tr!("stage.stage.edited") }}
-						title={if f.saving { tr!("stage.stage.saving_progress") } else { tr!(
-							"stage.stage.unsaved_changes",
-							shortcut = super::keymap::shown_label(&super::keymap::Action::Run(Command::Save))
-						).into() }}/>
-				}
+			<span class="tn-head-label">
+				<span class="tn-title" class:preview={preview}>
+					{head.title.as_str()}
+					if let Some(f) = dot {
+						<span class="tn-dirty" class:saving={f.saving} role="img"
+							aria-label={if f.saving { tr!("stage.stage.saving") } else { tr!("stage.stage.edited") }}
+							title={if f.saving { tr!("stage.stage.saving_progress") } else { tr!(
+								"stage.stage.unsaved_changes",
+								shortcut = super::keymap::shown_label(&super::keymap::Action::Run(Command::Save))
+							).into() }}/>
+					}
+				</span>
+				<span ref={&mut cwd} class="tn-cwd" title={head.path}/>
+				<span ref={&mut git} class="tn-git" class:sep={!said}/>
 			</span>
-			<span ref={&mut cwd} class="tn-cwd" title={head.path}/>
-			<span ref={&mut git} class="tn-git" class:sep={!said}/>
 			<span class="tn-sp"/>
 			<span class="tn-size">{size}</span>
 			<button class="icon-btn tn-hb tn-split" memo={(locale, bindings.clone())}
@@ -4654,6 +4666,8 @@ fn patch_header(ui: &mut Document, bar: NodeId, id: u64, head: &Head<'_>) -> Nod
 				title={Command::SplitDown.title()} aria-label={tr!("stage.stage.split_down")}
 				on:pointerdown={|_, ev| ev.stop()}
 				on:click={HeaderAction::Run(Command::SplitDown)}><i:split-down/></button>
+			<span class="tn-gl-grip" aria-hidden="true" memo={locale}
+				title={tr!("stage.card.drag_onto_a_block_a_tab_or")}><i:grip/></span>
 			<button class="icon-btn tn-hb tn-pipb" memo={(locale, bindings.clone(), floating)}
 				title={if floating {
 					tr!("stage.stage.return_to_split", pip = Command::Pip.shortcut().as_str())
@@ -4677,6 +4691,22 @@ fn patch_header(ui: &mut Document, bar: NodeId, id: u64, head: &Head<'_>) -> Nod
 				on:click={HeaderAction::Run(Command::Zoom)}>
 				<i:{if restore { Icon::Shrink } else { Icon::Expand }}/>
 			</button>
+			<button class="icon-btn tn-hb tn-gl" memo={locale}
+				title={tr!("stage.card.keep_beside")} aria-label={tr!("stage.card.keep_beside")}
+				on:pointerdown={|_, ev| ev.stop()}
+				on:click={HeaderAction::KeepBeside}><i:split/></button>
+			<button class="icon-btn tn-hb tn-gl" memo={locale}
+				title={tr!("stage.card.keep_in_a_new_tab")} aria-label={tr!("stage.card.keep_in_a_new_tab")}
+				on:pointerdown={|_, ev| ev.stop()}
+				on:click={HeaderAction::KeepInTab}><i:{Icon::TabsH}/></button>
+			<button class="icon-btn tn-hb tn-sm" memo={locale}
+				title={tr!("stage.card.go_to_its_tab")} aria-label={tr!("stage.card.go_to_its_tab")}
+				on:pointerdown={|_, ev| ev.stop()}
+				on:click={HeaderAction::Visit}><i:open/></button>
+			<button class="icon-btn tn-hb tn-sm" memo={locale}
+				title={tr!("stage.card.answer_later")} aria-label={tr!("stage.card.answer_later")}
+				on:pointerdown={|_, ev| ev.stop()}
+				on:click={HeaderAction::Later}><i:bell/></button>
 			<button class="icon-btn tn-hb tn-close" memo={(locale, bindings)}
 				title={Command::ClosePane.title()} aria-label={tr!("stage.stage.close_block")}
 				on:pointerdown={|_, ev| ev.stop()}

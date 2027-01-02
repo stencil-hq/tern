@@ -164,6 +164,9 @@
 	.tn-pane.on .tn-head {
 		color: var(--t2);
 	}
+	.tn-head-label {
+		display: contents;
+	}
 	.tn-title {
 		font-weight: 500;
 		color: var(--t2);

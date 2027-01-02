@@ -344,6 +344,49 @@ mod tests {
 		panedrag,
 	};
 
+	#[test]
+	fn replacing_a_glimpsed_file_keeps_close_last_and_controls_evenly_spaced() {
+		let dir = tempfile::tempdir().expect("tmp");
+		let files = ["one.txt", "a second file with a long title.txt"].map(|name| {
+			let path = dir.path().join(name);
+			std::fs::write(&path, "text\n").expect("write");
+			FileRef::local(dunce::canonicalize(path).expect("the file"))
+		});
+		for width in [1280.0, 360.0] {
+			let session =
+				crate::session::Session::new(Default::default(), dir.path().to_owned(), true);
+			let mut app = Tern::new(session);
+			app.session.set_wake(stencil_thread::Wake::Noop);
+			app.ui.set_viewport(width, 800.0, 1.0);
+			for (file, now) in files.iter().zip([1000.0, 2000.0]) {
+				let pane =
+					file::open(&mut app, Open::new(file.clone(), Where::Glimpse)).expect("a glimpse");
+				app.render();
+				app.ui.update(now);
+				let root = app.stage.pane_root(pane).expect("the glimpse's view");
+				assert_eq!(app.ui.rect(root).raw().w < 420.0, width == 360.0);
+				let mut controls: Vec<_> = app
+					.ui
+					.query_all(".tn-pane.glimpse > .tn-head > :is(.tn-gl-grip, .tn-hb)")
+					.expect("glimpse controls")
+					.into_iter()
+					.filter_map(|n| {
+						let r = app.ui.rect(n).raw();
+						(r.w > 0.0).then(|| (r.center().x, n))
+					})
+					.collect();
+				controls.sort_by(|a, b| a.0.total_cmp(&b.0));
+				assert_eq!(controls.len(), 5, "grip, float, keep beside, keep in tab and close");
+				assert!(app.ui.has_class(controls.last().unwrap().1, "tn-close"));
+				let pitch = controls[1].0 - controls[0].0;
+				assert!(pitch > 0.0);
+				for pair in controls.windows(2) {
+					assert!((pair[1].0 - pair[0].0 - pitch).abs() < 1.0, "{controls:?}");
+				}
+			}
+		}
+	}
+
 	/// A render while the glimpse is dragged (any change in the session:
 	/// output, a title) leaves it leaning after the pointer, not easing home
 	/// to lean out again on the next move.

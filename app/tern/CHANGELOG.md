@@ -13,6 +13,10 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Fixed
+
+- File preview buttons were unevenly spaced, and Close could appear between other buttons instead of at the far right
+
 ## 1.1.0
 
 ### Added
