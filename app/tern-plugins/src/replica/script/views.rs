@@ -928,7 +928,8 @@ return {
 	}
 
 	fn rows(a: &Instance) -> usize {
-		a.state
+		a.local
+			.state
 			.borrow()
 			.tree
 			.nodes
@@ -938,7 +939,7 @@ return {
 	}
 
 	fn node(a: &Instance, key: &str) -> NodeId {
-		a.state.borrow().tree.node(key).unwrap()
+		a.local.state.borrow().tree.node(key).unwrap()
 	}
 
 	fn pointer(doc: &mut Document, down: Option<bool>, x: f32, y: f32) {
@@ -967,7 +968,7 @@ return {
 		assert_eq!(doc.text_content(name), "row 50002");
 		assert!(rows(&a) < 200, "the window moved instead of growing: {}", rows(&a));
 		assert!(data.pulled.get() < 400, "{} records pulled", data.pulled.get());
-		assert!(a.state.borrow().tree.node("list#3").is_none(), "rows far above were retired");
+		assert!(a.local.state.borrow().tree.node("list#3").is_none(), "rows far above were retired");
 	}
 
 	#[test]
