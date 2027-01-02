@@ -868,6 +868,11 @@ impl App {
 		}
 		// Any adopted session makes a chat set aside for a load obsolete.
 		self.session.kept = None;
+		let home = self.home.as_deref().filter(|_| replayed && self.agy());
+		self.session.pictures = home.and_then(|home| {
+			let reads = self.transcript.mentioned_pictures();
+			crate::agy::find_pictures(home, &id.0, reads, self.wake())
+		});
 		if !replayed && self.session.id.as_ref().is_some_and(|old| *old != id) {
 			self.session.observer = None;
 			self.screen.child = None;

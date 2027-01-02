@@ -29,6 +29,9 @@ pub use steps::Step;
 /// wrote stands at its end.
 pub const REWOUND_PROMPT: usize = 128 * 1024;
 
+/// How many bytes of pictures a reopened chat shows again, the latest first.
+const REOPENED_PICTURES: u64 = 16 << 20;
+
 const POLL: Duration = Duration::from_millis(500);
 const DISCOVERY: u8 = 30;
 const SETTLE: u8 = 10;
@@ -285,6 +288,100 @@ impl Store {
 pub fn caller(call: &str) -> Option<&str> {
 	let (child, _) = call.split_once(':')?;
 	uuid(child).then_some(child)
+}
+
+/// Finds, on a thread of its own, agy's copies of the pictures that the
+/// `reads` a load of `session` replayed looked at ([`replayed_pictures`]).
+pub fn find_pictures(
+	home: &Path,
+	session: &str,
+	reads: Vec<(String, String)>,
+	wake: Wake,
+) -> Option<Receiver<Vec<(String, PathBuf)>>> {
+	if reads.is_empty() || !uuid(session) {
+		return None;
+	}
+	let (home, session) = (home.to_owned(), session.to_owned());
+	let (tx, found) = flume::bounded(1);
+	Builder::new("acp-agy-pics", Qos::Utility)
+		.spawn(move || {
+			let root = directory(home, &[".gemini", "antigravity-cli"]);
+			match root.and_then(|root| replayed_pictures(&root, &session, reads)) {
+				Ok(pictures) => {
+					let _ = tx.send(pictures);
+					wake.wake();
+				},
+				Err(error) => tracing::debug!(%error, "no log of the chat's pictures"),
+			}
+		})
+		.ok()?;
+	Some(found)
+}
+
+/// The copy each of `reads` (a call and the path it read, oldest first) looked
+/// at, by call: the latest that fit in [`REOPENED_PICTURES`].
+///
+/// agy's log doesn't name the calls, and a replay leaves out some of a long
+/// chat's. So the reads of one path only get their pictures if the log has as
+/// many, all with a result, or the same picture each time: none is better than
+/// a wrong one.
+fn replayed_pictures(
+	root: &Path,
+	session: &str,
+	reads: Vec<(String, String)>,
+) -> io::Result<Vec<(String, PathBuf)>> {
+	let mut logged: HashMap<String, Vec<Option<PathBuf>>> = HashMap::default();
+	// The paths of reads by the step index of their result, until it comes.
+	let mut owed: HashMap<u64, String> = HashMap::default();
+	let mut offset = 0;
+	loop {
+		let mut steps = Vec::new();
+		let more = match tail(root, session, &mut offset, &mut steps) {
+			// A last line cut off, or being written just now: the read it is part
+			// of either has no result here or is one more than was replayed.
+			Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => break,
+			more => more?,
+		};
+		for step in steps {
+			owed.extend(step.reads().map(|(result, path)| (result, path.to_owned())));
+			if let Step::Generic { step_index, .. } = &step {
+				let path = owed.remove(step_index);
+				if let Some(copies) = step.looked_at() {
+					// The log lacks the call, which can be of any path.
+					let Some(path) = path else {
+						return Ok(Vec::new());
+					};
+					let copy = copies.first().and_then(|copy| picture(root, session, copy));
+					logged.entry(path).or_default().push(copy);
+				}
+			}
+		}
+		if !more {
+			break;
+		}
+	}
+	for path in owed.values() {
+		logged.remove(path);
+	}
+	logged.retain(|path, copies| {
+		let replayed = reads.iter().filter(|(_, read)| read == path).count();
+		if copies.iter().all(|copy| *copy == copies[0]) {
+			copies.truncate(replayed);
+		}
+		copies.len() == replayed
+	});
+	let mut room = REOPENED_PICTURES;
+	let mut found: Vec<_> = reads
+		.into_iter()
+		.rev()
+		.filter_map(|(call, path)| {
+			let copy = logged.get_mut(&path)?.pop()??;
+			room = room.checked_sub(copy.metadata().ok()?.len())?;
+			Some((call, copy))
+		})
+		.collect();
+	found.reverse();
+	Ok(found)
 }
 
 fn uuid(id: &str) -> bool {
@@ -729,6 +826,135 @@ mod tests {
 			let want: Vec<PathBuf> = file.iter().map(|file| brain.join(file)).collect();
 			assert_eq!(pictures, &want, "{media}");
 		}
+	}
+
+	/// Logs a chat whose replies each look at the pictures (path, copy, bytes)
+	/// of one of `replies`, and writes those copies: agy names none of 0 bytes,
+	/// and a read without a copy has no result yet. The log's path.
+	fn looked(root: &Path, replies: &[&[(&str, &str, u64)]]) -> PathBuf {
+		use std::io::Write as _;
+
+		use serde_json::json;
+
+		let chat = root.join("brain").join(CHILD);
+		let copies = chat.join(".tempmediaStorage");
+		fs::create_dir_all(&copies).unwrap();
+		fs::create_dir_all(chat.join(".system_generated/logs")).unwrap();
+		let mut log = Vec::new();
+		for reads in replies {
+			let first = log.len() + 1;
+			let calls = reads.iter().map(
+				|(path, ..)| json!({"name": "read_file", "args": {"Path": json!(path).to_string()}}),
+			);
+			log.push(json!({"step_index": log.len(), "type": "PLANNER_RESPONSE", "status": "DONE",
+				"created_at": "2026-01-02T03:04:05Z", "tool_calls": calls.collect::<Vec<_>>()}));
+			for (i, (_, copy, size)) in reads.iter().enumerate() {
+				if copy.is_empty() {
+					continue;
+				}
+				let mut result = json!({"step_index": first + i, "type": "GENERIC", "status": "DONE",
+					"content": "Created At: 2026-01-02T03:04:05Z\nCompleted At: 2026-01-02T03:04:05Z\n\
+						Showing binary file of type image/png (MediaResolution=high)"});
+				if *size > 0 {
+					let uri = copies.join(copy);
+					File::create(&uri).unwrap().set_len(*size).unwrap();
+					result["media"] = json!([{"mime_type": "image/png", "uri": uri}]);
+				}
+				log.push(result);
+			}
+		}
+		let path = chat.join(".system_generated/logs/transcript_full.jsonl");
+		let mut file = File::create(&path).unwrap();
+		for record in log {
+			writeln!(file, "{record}").unwrap();
+		}
+		path
+	}
+
+	/// The names of the copies that the replayed `reads` (call, path) get.
+	fn reopened(root: &Path, reads: &[(&str, &str)]) -> Vec<(String, String)> {
+		let reads = reads
+			.iter()
+			.map(|(call, path)| ((*call).to_owned(), (*path).to_owned()));
+		replayed_pictures(root, CHILD, reads.collect())
+			.unwrap()
+			.into_iter()
+			.map(|(call, copy)| (call, copy.file_name().unwrap().display().to_string()))
+			.collect()
+	}
+
+	#[test]
+	fn a_replayed_read_gets_the_picture_it_looked_at_or_none() {
+		let tmp = tempfile::tempdir().unwrap();
+		let root = tmp.path();
+		let before: [&[_]; 3] = [
+			&[("/draft.png", "first", 1), ("/logo.png", "logo", 1)],
+			&[("/draft.png", "second", 1)],
+			&[("/logo.png", "logo", 1), ("/lost.png", "lost", 1)],
+		];
+		let log = looked(root, &before);
+		fs::remove_file(
+			root
+				.join("brain")
+				.join(CHILD)
+				.join(".tempmediaStorage/lost"),
+		)
+		.unwrap();
+		let got = |call: &str, copy: &str| (call.to_owned(), copy.to_owned());
+		// Read again after it changed, each read has its own picture.
+		assert_eq!(
+			reopened(root, &[
+				("a", "/draft.png"),
+				("b", "/logo.png"),
+				("c", "/draft.png"),
+				("d", "/logo.png"),
+				("e", "/lost.png"),
+				("f", "/elsewhere.png"),
+			]),
+			[got("a", "first"), got("b", "logo"), got("c", "second"), got("d", "logo")]
+		);
+		// With one read left out, only the picture that never changed is sure.
+		assert_eq!(reopened(root, &[("c", "/draft.png"), ("d", "/logo.png")]), [got("d", "logo")]);
+		// The log lacks the reply that read the draft again.
+		let lines = fs::read_to_string(&log).unwrap();
+		let lines: Vec<_> = lines
+			.lines()
+			.filter(|line| !line.contains("\"step_index\":3,"))
+			.collect();
+		fs::write(&log, lines.join("\n") + "\n").unwrap();
+		assert!(reopened(root, &[("c", "/draft.png"), ("d", "/logo.png")]).is_empty());
+		// As many reads as the log has pictures of the draft, but another has
+		// none in it: not yet, or agy names none.
+		for last in ["", "unnamed"] {
+			looked(root, &[before[0], before[1], &[("/draft.png", last, 0)]]);
+			assert_eq!(
+				reopened(root, &[("c", "/draft.png"), ("e", "/draft.png"), ("b", "/logo.png")]),
+				[got("b", "logo")]
+			);
+		}
+		// A last line that isn't finished changes nothing.
+		let log = looked(root, &before[..1]);
+		let mut log = File::options().append(true).open(log).unwrap();
+		std::io::Write::write_all(&mut log, b"{\"type\":\"PLANNER_RESP").unwrap();
+		assert_eq!(reopened(root, &[("a", "/draft.png")]), [got("a", "first")]);
+	}
+
+	#[test]
+	fn a_reopened_chat_gets_its_latest_pictures_up_to_a_limit() {
+		let tmp = tempfile::tempdir().unwrap();
+		let half = REOPENED_PICTURES / 2;
+		let reads = [
+			("/1.png", "1", 1),
+			("/2.png", "2", half),
+			("/3.png", "3", half),
+			("/huge.png", "huge", REOPENED_PICTURES + 1),
+		];
+		looked(tmp.path(), &[&reads]);
+		let calls: Vec<_> = reopened(tmp.path(), &reads.map(|(path, call, _)| (call, path)))
+			.into_iter()
+			.map(|(call, _)| call)
+			.collect();
+		assert_eq!(calls, ["2", "3"], "neither the oldest nor one that never fits");
 	}
 
 	#[cfg(unix)]

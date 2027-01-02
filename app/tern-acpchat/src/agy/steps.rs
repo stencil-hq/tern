@@ -12,7 +12,7 @@ use stencil_acp::acp;
 
 use crate::{
 	model::{Block, Entry, Tone, Tool, ToolStatus, Turn, TurnStatus},
-	transcript::Transcript,
+	transcript::{LOOKED_AT_IMAGE, Transcript},
 };
 
 /// A child log record; system and hidden metadata never reach the view.
@@ -58,6 +58,31 @@ pub enum Step {
 }
 
 impl Step {
+	/// The files this reply reads: the step index of each result, which follow
+	/// the reply in call order, and the path.
+	pub(super) fn reads(&self) -> impl Iterator<Item = (u64, &str)> {
+		let (first, calls) = match self {
+			Self::PlannerResponse { step_index, tool_calls, .. } => {
+				(step_index.saturating_add(1), tool_calls.as_slice())
+			},
+			_ => (0, [].as_slice()),
+		};
+		(first..)
+			.zip(calls)
+			.filter(|(_, call)| call.name == "read_file")
+			.filter_map(|(result, call)| Some((result, call.args.get("Path")?.as_str()?)))
+	}
+
+	/// agy's copies of the picture this result showed the model; `None` if it
+	/// isn't one of a picture read.
+	pub(super) fn looked_at(&self) -> Option<&[PathBuf]> {
+		let Self::Generic { pictures, content: Some(content), .. } = self else {
+			return None;
+		};
+		let (.., text) = timed(content);
+		text.starts_with(LOOKED_AT_IMAGE).then_some(pictures)
+	}
+
 	/// The delivery time (truncated to seconds in the log) and exact payload of
 	/// a later message from the parent. The first message is the assignment.
 	pub(super) fn parent_message(&self, parent: &str) -> Option<(u64, &str)> {

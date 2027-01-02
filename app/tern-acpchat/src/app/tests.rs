@@ -917,6 +917,54 @@ fn a_subagents_pictures_upload_once_it_opens_the_latest_first() {
 	assert_eq!(shown(&chat), [2, 3, 4, 6]);
 }
 
+#[test]
+fn a_reopened_antigravity_chat_shows_the_pictures_it_looked_at() {
+	const ID: &str = "00000000-0000-0000-0000-000000000001";
+	let home = tempfile::tempdir().expect("home");
+	let folder = home.path().join(".gemini/antigravity-cli/brain").join(ID);
+	let copy = folder.join("media.png");
+	let logs = folder.join(".system_generated/logs");
+	std::fs::create_dir_all(&logs).expect("agy's folders");
+	let mut png = Vec::new();
+	stencil_image::encode_png(1, 1, &[Default::default()], &mut png).expect("a PNG");
+	std::fs::write(&copy, png).expect("agy's copy");
+	let reply = json!({"type": "PLANNER_RESPONSE", "status": "DONE", "step_index": 1,
+		"created_at": "2026-12-23T17:10:15-07:00",
+		"tool_calls": [{"name": "read_file", "args": {"Path": "\"/shot.png\""}}]});
+	let result = json!({"type": "GENERIC", "status": "DONE", "step_index": 2,
+		"content": "Showing binary file of type image/png (MediaResolution=high)",
+		"media": [{"mime_type": "image/png", "uri": copy}]});
+	std::fs::write(logs.join("transcript_full.jsonl"), format!("{reply}\n{result}\n"))
+		.expect("agy's log");
+
+	let mut chat =
+		Chat::with(json!({"protocolVersion": 1, "agentCapabilities": {"loadSession": true}}));
+	chat.app.home = Some(home.path().to_owned());
+	chat.app.session.id = None;
+	chat.app.launch.start = crate::Start::Resume(ID.to_owned());
+	chat.app.open_start();
+	chat.update_in(
+		ID,
+		json!({"sessionUpdate": "tool_call", "toolCallId": "look", "name": "read_file",
+		"kind": "read", "status": "completed", "title": "File shot.png",
+		"rawInput": {"Path": "/shot.png"}, "content": [{"type": "content", "content": {
+			"type": "text", "text": "Showing binary file of type image/png (MediaResolution=high)"}}]}),
+	);
+	chat.reply(|p| matches!(p, Pending::Load(_)), Ok(json!({})));
+	let shown = |chat: &Chat| {
+		let read = chat.app.transcript.tool("look").expect("the read");
+		read.image(0).is_some()
+	};
+	chat.app.render(&mut chat.ui);
+	assert!(!shown(&chat));
+	let deadline = Instant::now() + Duration::from_secs(30);
+	while !shown(&chat) {
+		assert!(Instant::now() < deadline, "the picture never came");
+		chat.app.drain_pictures();
+		chat.app.render(&mut chat.ui);
+	}
+}
+
 /// The reply that opens a TSP session.
 const HELLO: &[u8] = b"\x1b_tsp;r;{\"r\":\"hello\",\"v\":1,\"credits\":2}\x1b\\";
 

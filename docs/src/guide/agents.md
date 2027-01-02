@@ -114,7 +114,8 @@ read-only. Click **Task** to find the launch in the main chat, or **Back**
 or Esc to return to your draft without stopping the parent. Finished cards
 fold into dots. Claude Code and Codex stream the work over ACP; for
 Antigravity, Tern reads the child transcripts, and the pictures the children
-looked at, saved on the machine running the chat.
+looked at, saved on the machine running the chat. A reopened Antigravity chat
+shows the latest pictures it looked at itself from there too.
 
 In **Antigravity** chats, type `/btw` and a question to ask it on the side,
 even while a turn runs. A copy of the session answers in a note where you

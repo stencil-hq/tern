@@ -150,6 +150,7 @@ fn chat(launch: Launch) -> Exit {
 		app.drain_install();
 		app.drain_news();
 		app.poll(&mut ui);
+		app.drain_pictures();
 		if let Some(method) = app.sign_in.login.take() {
 			let Some(next) = app.sign_in_here(ui, method) else {
 				app.stop_agent();
@@ -381,6 +382,8 @@ struct SessionState {
 	id:       Option<acp::SessionId>,
 	/// Local Antigravity work belongs to one parent, even during session/load.
 	observer: Option<(acp::SessionId, crate::agy::Observer)>,
+	/// agy's copies of the pictures the open chat's replay only mentions.
+	pictures: Option<Receiver<Vec<(String, PathBuf)>>>,
 	/// The times and tokens of the Antigravity session a load replayed, on
 	/// their way from agy's own store.
 	past:     Option<(acp::SessionId, flume::Receiver<Vec<crate::agy::history::Record>>)>,
@@ -564,6 +567,7 @@ impl App {
 			session: SessionState {
 				id:       None,
 				observer: None,
+				pictures: None,
 				past:     None,
 				opening:  None,
 				moving:   None,

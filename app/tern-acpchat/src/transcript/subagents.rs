@@ -702,9 +702,9 @@ impl Transcript {
 		Some(&mut self.agents.iter_mut().find(|a| a.call == call)?.log)
 	}
 
-	/// Uploads some of the pictures the subagent launched by `call` looked at,
-	/// the latest first, for its transcript on screen; whether more are left.
-	pub(crate) fn show_pictures(
+	/// [`Self::show_pictures`] for the subagent launched by `call`, whose
+	/// transcript is on screen.
+	pub(crate) fn show_child_pictures(
 		&mut self,
 		call: &str,
 		blob: &mut dyn FnMut(Vec<u8>, &str) -> Option<String>,
@@ -712,11 +712,41 @@ impl Transcript {
 		let Some(Log::Local(log)) = self.observed_mut(call) else {
 			return false;
 		};
-		let log = &mut log.transcript;
+		log.transcript.show_pictures(blob)
+	}
+
+	/// The reads of pictures that a replay from Antigravity only mentions,
+	/// oldest first: each call and the path it read.
+	pub(crate) fn mentioned_pictures(&self) -> Vec<(String, String)> {
+		let blocks = self.items.iter().flat_map(|item| match &item.entry {
+			Entry::Turn(turn) => turn.blocks.as_slice(),
+			_ => &[],
+		});
+		blocks
+			.filter_map(|block| match block {
+				Block::Tool(tool) if mentions_picture(tool) => {
+					let path = tool.raw_input.as_ref()?.get("Path")?.as_str()?;
+					Some((tool.id.clone(), path.to_owned()))
+				},
+				_ => None,
+			})
+			.collect()
+	}
+
+	/// Uploads some of [`Self::pictures`], the latest first; whether more are
+	/// left.
+	pub(crate) fn show_pictures(
+		&mut self,
+		blob: &mut dyn FnMut(Vec<u8>, &str) -> Option<String>,
+	) -> bool {
 		let mut read = 0;
 		while read < PICTURES_AT_ONCE
-			&& let Some((tool, path)) = log.pictures.pop()
+			&& let Some((tool, path)) = self.pictures.pop()
 		{
+			// A new chat or a rewind dropped its call.
+			if self.tool(&tool).is_none() {
+				continue;
+			}
 			let Some((bytes, mime)) = local_image(&path) else {
 				continue;
 			};
@@ -726,10 +756,10 @@ impl Transcript {
 				&& let Some(id) = blob(bytes, mime)
 			{
 				// In place of the text saying that agy looked at it.
-				log.with_tool(&tool, |tool| tool.images.insert(0, (0, id)));
+				self.with_tool(&tool, |tool| tool.images.insert(0, (0, id)));
 			}
 		}
-		!log.pictures.is_empty()
+		!self.pictures.is_empty()
 	}
 
 	/// Stop observing when switching to a different session without a replay.

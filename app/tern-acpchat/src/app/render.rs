@@ -43,14 +43,29 @@ impl App {
 			.and_then(|(_, s)| current(s))
 	}
 
-	/// Uploads what the open subagent looked at. The loop comes back for the
-	/// rest, taking keys and the agent's events in between.
-	fn show_pictures(&mut self, ui: &mut Ui) {
-		if let Some((call, _)) = &self.screen.child
-			&& self
-				.transcript
-				.show_pictures(call, &mut |bytes, mime| ui.blob(bytes, mime))
+	/// Takes the pictures found for the reopened chat.
+	pub(super) fn drain_pictures(&mut self) {
+		// While another chat opens, this one is set aside.
+		if self.session.opening.is_none()
+			&& let Some(found) = &self.session.pictures
+			&& let Ok(found) = found.try_recv()
 		{
+			self.session.pictures = None;
+			self.transcript.pictures = found;
+			self.screen.dirty = true;
+		}
+	}
+
+	/// Uploads what the subagent on screen looked at, else the reopened chat.
+	/// The loop comes back for the rest, taking keys and the agent's events in
+	/// between.
+	fn show_pictures(&mut self, ui: &mut Ui) {
+		let mut blob = |bytes, mime: &str| ui.blob(bytes, mime);
+		let more = match &self.screen.child {
+			Some((call, _)) => self.transcript.show_child_pictures(call, &mut blob),
+			None => self.transcript.show_pictures(&mut blob),
+		};
+		if more {
 			self.screen.dirty = true;
 		}
 	}

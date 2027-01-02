@@ -13,6 +13,12 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Fixed
+
+#### omp & agent chats
+
+- Pictures an Antigravity chat had looked at were gone once it was reopened or woke from sleep
+
 ## 1.1.0
 
 ### Added

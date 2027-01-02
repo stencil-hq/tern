@@ -556,8 +556,9 @@ pub struct Transcript {
 	codex_archive: bool,
 	/// Session-level state the updates carry.
 	pub session:   Session,
-	/// The pictures this Antigravity subagent's calls looked at, by call, until
-	/// its transcript opens ([`Transcript::show_pictures`]).
+	/// The pictures Antigravity's calls looked at, by call, until they show
+	/// ([`Transcript::show_pictures`]): a subagent's, and those of a reopened
+	/// chat.
 	pub pictures:  Vec<(String, PathBuf)>,
 }
 
@@ -2133,7 +2134,7 @@ const LINKED_IMAGE_MAX: u64 = 20 << 20;
 
 /// How Antigravity's `read_file` answers for an image: the model sees it, the
 /// client only gets `Showing binary file of type image/png (…)`.
-const LOOKED_AT_IMAGE: &str = "Showing binary file of type image/";
+pub const LOOKED_AT_IMAGE: &str = "Showing binary file of type image/";
 
 /// The largest SVG Tern draws (`docs/src/elements/data.md`).
 const DRAWN_SVG_MAX: usize = 256 << 10;
@@ -2180,6 +2181,17 @@ fn upload(
 			Some((i, id))
 		})
 		.collect()
+}
+
+/// Whether Antigravity's result for `tool` only says that it looked at a
+/// picture.
+fn mentions_picture(tool: &Tool) -> bool {
+	let Some(acp::ToolCallContent::Content(content)) = tool.content.first() else {
+		return false;
+	};
+	tool.image(0).is_none()
+		&& matches!(&content.content, acp::ContentBlock::Text(text)
+			if text.text.starts_with(LOOKED_AT_IMAGE))
 }
 
 /// The image file a live `read` call read, by its first location, else its
