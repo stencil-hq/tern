@@ -66,73 +66,103 @@ const fn speaker(part: Option<Chat>) -> Option<&'static str> {
 	}
 }
 
-fn messages(doc: &Document, node: &Node, out: &mut Vec<Json>, skip: &mut usize) {
-	if let Some(role) = speaker(part::chat(node)) {
-		if *skip > 0 {
-			*skip -= 1;
+#[derive(Clone, Copy)]
+enum TranscriptScope {
+	/// Between messages: look for prompts, replies and tools.
+	Conversation,
+	/// Inside a message: its descendants are content, except for tools.
+	Message,
+}
+
+/// A backward transcript walk, stopping once the requested tail is complete.
+struct Transcript<'a> {
+	doc:      &'a Document,
+	last:     usize,
+	messages: Vec<Json>,
+	/// Tools since the next message, in reverse order. Their owner is the
+	/// preceding message in document order, which we have not reached yet.
+	tools:    Vec<&'a Node>,
+}
+
+impl<'a> Transcript<'a> {
+	fn visit(&mut self, node: &'a Node, scope: TranscriptScope) {
+		let tool = node.kind() == Kind::Tool;
+		let role = if tool || matches!(scope, TranscriptScope::Conversation) {
+			speaker(part::chat(node))
 		} else {
-			out.push(json!({ "role": role,
-				"text": content(doc, node), "tools": [] }));
+			None
+		};
+		if tool && role.is_none() {
+			self.tools.push(node);
+			return;
 		}
-		fn tools(doc: &Document, node: &Node, out: &mut Vec<Json>, skip: &mut usize) {
-			if node.kind() == Kind::Tool {
-				messages(doc, node, out, skip);
-			} else {
-				for child in doc.children(node) {
-					tools(doc, child, out, skip);
+
+		let scope = if role.is_some() {
+			TranscriptScope::Message
+		} else {
+			scope
+		};
+		if matches!(scope, TranscriptScope::Conversation) || node.subtree_tools() != 0 {
+			for child in self.doc.children(node).rev() {
+				self.visit(child, scope);
+				if self.messages.len() == self.last {
+					return;
 				}
 			}
 		}
-		for child in doc.children(node) {
-			tools(doc, child, out, skip);
+
+		// In the forward transcript, the message precedes its tools, even
+		// when those tools are children rather than later siblings.
+		if let Some(role) = role {
+			let tools = if role == "assistant" {
+				self
+					.tools
+					.drain(..)
+					.rev()
+					.map(|node| tool_content(self.doc, node))
+					.collect()
+			} else {
+				self.tools.clear();
+				Vec::new()
+			};
+			self.messages.push(Json::Object(
+				[
+					("role".into(), role.into()),
+					("text".into(), content(self.doc, node).into()),
+					("tools".into(), Json::Array(tools)),
+				]
+				.into_iter()
+				.collect(),
+			));
 		}
-		return;
-	}
-	if node.kind() == Kind::Tool {
-		if let Some(message) = out
-			.last_mut()
-			.filter(|message| message["role"] == "assistant")
-		{
-			let mut tool = Json::Object(node.props().clone());
-			let mut body = String::new();
-			for child in doc.children(node) {
-				text(doc, child, &mut body);
-			}
-			tool["text"] = body.trim_end().into();
-			message["tools"]
-				.as_array_mut()
-				.expect("message tools array")
-				.push(tool);
-		}
-		return;
-	}
-	for child in doc.children(node) {
-		messages(doc, child, out, skip);
 	}
 }
 
+fn tool_content(doc: &Document, node: &Node) -> Json {
+	let mut body = String::new();
+	for child in doc.children(node) {
+		text(doc, child, &mut body);
+	}
+	body.truncate(body.trim_end().len());
+	let mut props = node.props().clone();
+	props.insert("text".into(), body.into());
+	Json::Object(props)
+}
+
 fn transcript(pane: &Pane, last: usize) -> Vec<Json> {
-	let Some(surface) = chat(pane) else {
+	if last == 0 {
+		return Vec::new();
+	}
+	let Some(doc) = chat(pane).map(|surface| surface.doc()) else {
 		return Vec::new();
 	};
-	let doc = surface.doc();
-	let mut out = Vec::new();
-	fn count(doc: &Document, node: &Node) -> usize {
-		if speaker(part::chat(node)).is_some() {
-			1
-		} else if node.kind() == Kind::Tool {
-			0
-		} else {
-			doc.children(node).map(|child| count(doc, child)).sum()
-		}
-	}
-	if last != 0
-		&& let Some(main) = doc.get("main")
-	{
-		let mut skip = count(doc, main).saturating_sub(last);
-		messages(doc, main, &mut out, &mut skip);
-	}
-	out
+	let Some(main) = doc.get("main") else {
+		return Vec::new();
+	};
+	let mut read = Transcript { doc, last, messages: Vec::new(), tools: Vec::new() };
+	read.visit(main, TranscriptScope::Conversation);
+	read.messages.reverse();
+	read.messages
 }
 
 fn last_reply(pane: &Pane) -> Option<&Node> {
@@ -385,7 +415,8 @@ impl UserData for AgentsCx<'_> {
 				.flatten();
 			let app = borrow(&cx.app)?;
 			let id = resolve(&app, spec)?;
-			wire::from_json(lua, &json!(recent(app.session.pane(id).expect("resolved agent"), last)))
+			let messages = recent(app.session.pane(id).expect("resolved agent"), last);
+			wire::from_json(lua, &Json::Array(messages))
 		});
 		methods.add_method("ask", |_, cx, (spec, text): (Value, String)| {
 			let mut app = borrow(&cx.app)?;
@@ -708,6 +739,82 @@ pub(crate) mod tests {
 		assert_eq!(transcript(pane, 1).len(), 1);
 		assert!(transcript(pane, 0).is_empty());
 		assert!(!messages[0]["text"].as_str().expect("user").contains("Copy"));
+	}
+
+	#[test]
+	fn agents_transcript_reads_a_short_tail_of_long_history() {
+		use stencil_term::{Config, Screen};
+
+		let mut app = Tern::new(Session::new(Settings::default(), PathBuf::from("/tmp"), true));
+		let id = app
+			.session
+			.new_agent(PathBuf::from("/tmp"), "agent".into(), None);
+		let mut screen = Screen::with_config(80, 24, Config { surfaces: true, ..Config::default() });
+		let open = json!({"id": "s:1", "mode": "inline", "chat": true});
+		screen.feed(format!("\x1b_tsp;o;{open}\x1b\\").as_bytes());
+		let mut frame = |seq, ops| {
+			let frame = json!({"sf": "s:1", "s": seq, "ops": ops});
+			screen.feed(format!("\x1b_tsp;f;{frame}\x1b\\").as_bytes());
+		};
+		frame(1, json!([["add", "main", "s:1", null, {"id": "main", "k": "col"}]]));
+		for seq in 2..82 {
+			let turns: Vec<_> = (0..256)
+				.map(|i| {
+					json!({"id": format!("{seq}:{i}"), "k": "text",
+					"p": {"chatPart": "reply", "text": "old reply"}})
+				})
+				.collect();
+			let group = format!("page:{seq}");
+			frame(seq, json!([["add", group, "main", null, {"id": group, "k": "col", "c": turns}]]));
+		}
+		frame(
+			82,
+			json!([["add", "tail", "main", null, {"id": "tail", "k": "col", "c": [
+				{"id": "old-tool", "k": "tool", "p": {"name": "excluded"}},
+				{"id": "prompt", "k": "text", "p": {"chatPart": "prompt", "text": "Question"}},
+				{"id": "ignored-tool", "k": "tool", "p": {"name": "prompt tool"}},
+				{"id": "reply", "k": "col", "p": {"chatPart": "reply"}, "c": [
+					{"id": "answer", "k": "md", "p": {"text": "Answer"}},
+					{"id": "nested", "k": "row", "c": [
+						{"id": "inside", "k": "tool", "p": {"name": "inside"}, "c": [
+							{"id": "output", "k": "text", "p": {"text": "Tool output"}},
+						]},
+					]},
+				]},
+				{"id": "after", "k": "tool", "p": {"name": "after"}},
+			]}]]),
+		);
+		attach(&mut app.session, id, screen);
+
+		let lua = mlua::Lua::new();
+		lua.globals().set("agent", lua_id(id)).unwrap();
+		let started = Instant::now();
+		agent_lua(
+			&lua,
+			&mut app,
+			&Caller::Plugin("test".into()),
+			r#"
+			for i = 1, 150 do
+				local m = cx.agents:transcript(agent, {last = 2})
+				assert(#m == 2 and m[1].role == "user" and m[1].text == "Question" and #m[1].tools == 0)
+				assert(m[2].role == "assistant" and m[2].text == "Answer" and #m[2].tools == 2)
+				assert(m[2].tools[1].name == "inside" and m[2].tools[1].text == "Tool output")
+				assert(m[2].tools[2].name == "after")
+			end
+		"#,
+		);
+		let elapsed = started.elapsed();
+		assert!(elapsed < Duration::from_millis(300), "reading recent messages took {elapsed:?}");
+		agent_lua(
+			&lua,
+			&mut app,
+			&Caller::Plugin("test".into()),
+			r#"
+			local m = cx.agents:transcript(agent, {last = 3})
+			assert(#m == 3 and m[1].text == "old reply" and #m[1].tools == 1)
+			assert(m[1].tools[1].name == "excluded")
+		"#,
+		);
 	}
 
 	#[test]

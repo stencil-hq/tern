@@ -921,8 +921,8 @@ impl Document {
 		self.nodes.get(id).or_else(|| self.cards.get(id))
 	}
 
-	/// The children of `node`, in order.
-	pub fn children<'a>(&'a self, node: &'a Node) -> impl Iterator<Item = &'a Node> + 'a {
+	/// The children of `node`, in order, or in reverse with `.rev()`.
+	pub fn children<'a>(&'a self, node: &'a Node) -> impl DoubleEndedIterator<Item = &'a Node> + 'a {
 		let index = if node.shadow {
 			&self.cards
 		} else {
