@@ -1680,3 +1680,23 @@ fn preempted_turn_ends_without_abort_error_and_cancels_open_tools() {
 	let nodes = render(&t);
 	assert!(with_role(&nodes[1], "omp.assistant.abort").is_empty());
 }
+
+#[test]
+fn a_reply_draws_a_chart_under_its_table_and_copies_without_it() {
+	let table = "| Model | Cost |\n|---|---|\n| a | $3 |\n| b | $5 |\n| c | $9 |";
+	let mut t = Transcript::new();
+	t.submit("compare", 0, 1_000);
+	apply(&mut t, said(table), 1_100);
+	let drawn = |t: &Transcript| {
+		render(t)
+			.iter()
+			.flat_map(|n| with_role(n, "omp.assistant"))
+			.flat_map(Node::child_nodes)
+			.filter_map(|n| n.props().get("text")?.as_str())
+			.any(|text| text.contains("```svg"))
+	};
+	assert!(!drawn(&t), "the table may still grow");
+	t.end_turn(End::Response(json!({"stopReason": "end_turn"})), 1_200);
+	assert!(drawn(&t));
+	assert_eq!(t.last_assistant_text().as_deref(), Some(table));
+}

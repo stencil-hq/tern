@@ -24,6 +24,7 @@
 
 mod btw;
 pub mod dock;
+mod graph;
 mod news;
 pub mod tools;
 pub mod transcript;

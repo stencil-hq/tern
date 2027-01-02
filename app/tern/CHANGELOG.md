@@ -52,6 +52,7 @@ versions (`src/changelog.rs`).
 - **OpenCode**: type `opencode` in a Tern shell or pick it in the palette to chat in Tern; moving a chat to another folder starts a new session. Rename a custom agent with the id `opencode` before updating
 - **Pi**: type `pi` in a Tern shell or pick it in the palette to chat with it in Tern; before updating, rename a custom agent with the id `pi` in Settings › Agents › Custom agents
 - **`/btw` in Antigravity chats**: ask a side question and read the answer in a note, without touching the running turn or the chat
+- **Charts under tables in other agents' chats**: a table of numbers in a reply gets bars, lines along dates and steps, or each row's change from before to after, as in omp's chats; no model takes part
 - **Wake on focus**: optionally wake a hibernated pane once you've stayed on it for a second (Settings › Agents › Wake on focus)
 - **Numbered lists continue themselves**: ⇧↩ (Shift+Enter) after `1.` in the composer starts `2.`, and on an empty item ends the list
 - **Reply with Selection** can be run from the command palette and bound to a key in Settings › Keyboard

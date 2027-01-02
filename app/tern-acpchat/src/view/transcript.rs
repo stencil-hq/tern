@@ -1,7 +1,8 @@
 //! Transcript entries as blocks of the `main` region, in the roles Tern's
 //! chat styles are written against and laid out as omp lays out its turns:
 //! `omp.user` cards; a turn's `omp.assistant` replies holding its
-//! `omp.thinking` sections and streamed `md`, with its `tool` nodes, plan
+//! `omp.thinking` sections and streamed `md` (a chart under each table of
+//! numbers, [`with_charts`]), with its `tool` nodes, plan
 //! documents (`plan_update`), agent notices (`omp.notice.agent`) and
 //! compactions (`omp.compaction`) as blocks of their own between them (Tern's
 //! work fold folds the calls and thought-only replies among `main`'s blocks);
@@ -12,7 +13,9 @@
 use jiff::{Timestamp, tz::TimeZone};
 use tern_sdk::ui::{self, Actions, Node, Span};
 
-use super::{Action, Context, attachment, compact, duration, grouped, money, tools};
+use super::{
+	Action, Context, attachment, compact, duration, graph::with_charts, grouped, money, tools,
+};
 use crate::{
 	model::{
 		Block, CardAction, Compaction, CompactionStatus, Entry, Notice, SetupState, Tone, Tool, Turn,
@@ -294,9 +297,10 @@ fn turn(
 		let block_key = format!("b{at}");
 		match &turn.blocks[at] {
 			Block::Text(text, _) => {
-				let mut md = ui::md(text.as_str()).key(block_key);
 				// Only the turn's last block is still being written.
-				if live && i == turn.blocks.len() {
+				let live = live && i == turn.blocks.len();
+				let mut md = ui::md(with_charts(text, live)).key(block_key);
+				if live {
 					md = md.stream(true);
 				}
 				out.part(at, md.into());
