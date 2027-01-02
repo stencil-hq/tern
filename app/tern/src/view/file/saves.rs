@@ -34,6 +34,7 @@ pub(super) fn edited_for_auto_save(app: &mut Tern, doc: u64, dirty: bool) {
 	// Undone back to the saved text: nothing of this window's to write.
 	d.edited = dirty;
 	if !dirty {
+		d.rewritten = false;
 		d.auto_at = None;
 		return;
 	}

@@ -409,7 +409,7 @@ pub(in crate::view) fn vim_ex(app: &mut Tern, id: u64, cmd: stencil_vim::ExComma
 				.filter(|d| unsaved_in(d, &app.files.client).is_some())
 				.map(|d| d.id)
 			{
-				app.files.client.discard(doc);
+				app.files.client.discard(doc, false);
 			}
 			close_now(app, id);
 		},

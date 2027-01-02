@@ -460,7 +460,10 @@ pub enum Request {
 	/// journal is dropped as any other by the last window closing it.
 	Discard {
 		/// The file.
-		handle: u64,
+		handle:  u64,
+		/// Text left by windows that went without closing the file goes too, a
+		/// while after the last window closes it.
+		expires: bool,
 	},
 	/// Read `handle`'s file again in another encoding (a label
 	/// `encoding_rs` knows), dropping unsaved changes.
@@ -706,7 +709,9 @@ pub enum Reply {
 		version: u64,
 		/// Whose change it is.
 		origin:  u64,
-		/// The origin's sequence number (0 from the disk).
+		/// The origin's sequence number. From [`DISK`] or [`REPLACE`], the
+		/// replica of the window that asked for the change (a project replace, a
+		/// language server's edit); 0 when none that has the file did.
 		seq:     u64,
 		/// The change, in the previous version's byte offsets.
 		changes: ChangeSet,
@@ -935,7 +940,9 @@ impl From<&Request> for pb::Request {
 				create_dirs: *create_dirs,
 			}),
 			Request::Revert { handle } => Kind::Revert(w::Revert { handle: *handle }),
-			Request::Discard { handle } => Kind::Discard(w::Discard { handle: *handle }),
+			Request::Discard { handle, expires } => {
+				Kind::Discard(w::Discard { handle: *handle, expires: *expires })
+			},
 			Request::Reopen { handle, encoding } => {
 				Kind::Reopen(w::Reopen { handle: *handle, encoding: encoding.clone() })
 			},
@@ -1059,7 +1066,7 @@ impl TryFrom<pb::Request> for Request {
 				create_dirs: m.create_dirs,
 			},
 			Kind::Revert(m) => Self::Revert { handle: m.handle },
-			Kind::Discard(m) => Self::Discard { handle: m.handle },
+			Kind::Discard(m) => Self::Discard { handle: m.handle, expires: m.expires },
 			Kind::Reopen(m) => Self::Reopen { handle: m.handle, encoding: m.encoding },
 			Kind::Close(m) => Self::Close { handle: m.handle, replica: m.replica, unseen: m.unseen },
 			Kind::Stat(m) => Self::Stat { id: m.id, path: m.path },
@@ -1918,7 +1925,7 @@ mod tests {
 				create_dirs: false,
 			},
 			Request::Revert { handle: 15 },
-			Request::Discard { handle: 33 },
+			Request::Discard { handle: 33, expires: true },
 			Request::Reopen { handle: 16, encoding: String::from("windows-1252") },
 			Request::Close { handle: 17, replica: 35, unseen: true },
 			Request::Stat { id: 18, path: String::from("/d") },

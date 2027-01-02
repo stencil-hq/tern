@@ -82,8 +82,9 @@ fn apply_batch(app: &mut Tern, events: Vec<FileEvent>, now: f64) -> bool {
 			mark_dirty(app, doc, observed_dirty);
 			render = true;
 		}
-		if !observed_dirty && let Some(d) = app.files.doc_mut(doc) {
+		if !observed_dirty && let Some(d) = app.files.doc_mut(doc).filter(|d| d.mine.is_none()) {
 			d.edited = false;
+			d.rewritten = false;
 			d.auto_at = None;
 		}
 	}
@@ -130,14 +131,19 @@ pub(super) const fn held_doc(event: &FileEvent) -> Option<u64> {
 pub(super) fn apply(app: &mut Tern, event: FileEvent, now: f64) -> bool {
 	let waker = app.files.waker.clone();
 	match event {
-		FileEvent::Meta { doc, meta, size, first, .. } => {
+		FileEvent::Meta { doc, meta, size, first, clean, .. } => {
 			let Some(d) = app.files.doc_mut(doc) else {
 				return false;
 			};
 			// The disk holds the text now: no conflict is left to resolve.
-			let clean = meta.clean && !first;
-			if clean && d.bar == Bar::Conflict {
+			if meta.clean && !first && d.bar == Bar::Conflict {
 				d.bar = Bar::None;
+			}
+			// As with `Changed`, unless this window's text is still to be put
+			// back.
+			if clean && d.mine.is_none() {
+				d.edited = false;
+				d.rewritten = false;
 			}
 			d.size = size;
 			d.new_file = meta.disk.is_none() && first;
@@ -283,7 +289,8 @@ pub(super) fn apply(app: &mut Tern, event: FileEvent, now: f64) -> bool {
 					app.files.client.keep(doc, text);
 				}
 			}
-			apply(app, FileEvent::Meta { doc, meta, version, size, first: false }, now)
+			let clean = !dirty;
+			apply(app, FileEvent::Meta { doc, meta, version, size, first: false, clean }, now)
 		},
 		FileEvent::Bytes { ticket, offset, bytes, size, last } => {
 			if let Some(at) = app.files.fetches.iter().position(|f| f.ticket == ticket) {
@@ -425,7 +432,7 @@ pub(super) fn apply(app: &mut Tern, event: FileEvent, now: f64) -> bool {
 			}
 			crate::view::termlinks::answer(app, ticket, stat.ok().map(|s| s.kind))
 		},
-		FileEvent::Edited { doc, changes, origin, ack } => {
+		FileEvent::Edited { doc, changes, origin, asked, ack } => {
 			let Some(d) = app.files.doc_mut(doc) else {
 				return false;
 			};
@@ -453,6 +460,7 @@ pub(super) fn apply(app: &mut Tern, event: FileEvent, now: f64) -> bool {
 					text.apply_remote(&changes);
 				}
 			}
+			d.rewritten |= asked;
 			if origin == Origin::Disk {
 				d.updated = Some(now);
 				d.disk_seq += 1;
@@ -501,6 +509,7 @@ pub(super) fn apply(app: &mut Tern, event: FileEvent, now: f64) -> bool {
 			d.auto = false;
 			// Typed while it saved: that text is still this window's to write.
 			d.edited &= !clean;
+			d.rewritten &= !clean;
 			let later = d.edited && d.auto_at.is_none();
 			let leaving = if pending {
 				Vec::new()
@@ -646,6 +655,9 @@ pub(super) fn apply(app: &mut Tern, event: FileEvent, now: f64) -> bool {
 			};
 			d.disk = disk;
 			d.mtime = disk.map(|d| d.mtime);
+			// What this window changed went with it, even if another typed since.
+			d.edited &= !clean;
+			d.rewritten &= !clean;
 			d.bar = match kind {
 				wire::DiskChange::Deleted => Bar::Deleted { dirty: !clean },
 				wire::DiskChange::Modified if !clean => Bar::Conflict,

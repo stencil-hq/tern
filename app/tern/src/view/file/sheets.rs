@@ -455,7 +455,7 @@ pub fn ask_leave(app: &mut Tern, id: u64) {
 				crate::view::defer(doc, move |app| {
 					phone_sheet::close(app);
 					touch::haptic(app, Haptic::Medium);
-					super::action(app, id, FileAction::Revert);
+					super::close::discard(app, id);
 					app.session.close_pane(id);
 					app.render();
 				});

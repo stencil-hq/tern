@@ -2512,7 +2512,7 @@ fn project_replace_updates_open_buffer_via_ot_and_writes_unopened_atomically() {
 	let mut saw_ot_edit = false;
 	for e in &events {
 		match e {
-			FileEvent::Edited { doc: d, changes, origin: Origin::Replace, ack: false }
+			FileEvent::Edited { doc: d, changes, origin: Origin::Replace, ack: false, .. }
 				if *d == doc =>
 			{
 				changes.apply(&mut rope);

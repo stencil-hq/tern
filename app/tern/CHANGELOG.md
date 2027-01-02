@@ -13,6 +13,10 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Fixed
+
+- Don't Save, and Discard on a phone, could delete unsaved changes typed in another window that still had the file open
+
 ## 1.1.0
 
 ### Added

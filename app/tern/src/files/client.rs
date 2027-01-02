@@ -68,7 +68,7 @@ use super::wire::{
 use crate::{
 	daemon::{
 		client::Client,
-		wire::{MOVED_LEVEL, RECOVER_LEVEL},
+		wire::{ASKER_LEVEL, MOVED_LEVEL, RECOVER_LEVEL},
 	},
 	session::{file::FileRef, hosts::HostId},
 };
@@ -130,6 +130,8 @@ pub enum FileEvent {
 		size:    u64,
 		/// The answer to the open: the text follows as `Chunk`s.
 		first:   bool,
+		/// The replica matches the disk (`meta` tells only of the hub's text).
+		clean:   bool,
 	},
 	/// `doc`'s file is at another path now, its text and unsaved changes with
 	/// it: renamed, or saved elsewhere, by any window.
@@ -231,6 +233,9 @@ pub enum FileEvent {
 		changes: ChangeSet,
 		/// Whose it is.
 		origin:  Origin,
+		/// This window asked its hub for it (a project replace, a language
+		/// server's edit), or may have: an older hub does not say who did.
+		asked:   bool,
 		/// It acknowledges the window's own change.
 		ack:     bool,
 	},
@@ -473,6 +478,15 @@ impl Link {
 		}
 	}
 
+	/// Whether its hub says which window asked for a change it made itself.
+	fn names_askers(&self) -> bool {
+		match self {
+			Self::Daemon { client, .. } => client.level() >= ASKER_LEVEL,
+			#[cfg(native)]
+			Self::Hub { .. } => true,
+		}
+	}
+
 	/// Whether requests go through now.
 	const fn up(&self) -> bool {
 		match self {
@@ -582,7 +596,10 @@ enum Held {
 	/// Revert.
 	Revert,
 	/// Let go of restored text.
-	Discard,
+	Discard {
+		/// Text left by windows that went expires too.
+		expires: bool,
+	},
 	/// Reopen in an encoding.
 	Reopen(String),
 	/// Let go of the buffer (after the window's last changes reached it).
@@ -1600,9 +1617,11 @@ impl Files {
 
 	/// The user does not save `doc`'s unsaved changes: those restored after a
 	/// restart go too once the last window closes it. Until then every window
-	/// keeps its text, unlike [`Self::revert`].
-	pub fn discard(&mut self, doc: u64) {
-		self.hold(doc, Held::Discard);
+	/// keeps its text, unlike [`Self::revert`]. Text left by windows that went
+	/// without closing the file stays, unless it `expires`: then it goes a while
+	/// after the last window closes the file.
+	pub fn discard(&mut self, doc: u64, expires: bool) {
+		self.hold(doc, Held::Discard { expires });
 	}
 
 	/// Reads `doc`'s file again in `encoding` (an `encoding_rs` label),
@@ -1639,9 +1658,13 @@ impl Files {
 			&& d
 				.held
 				.iter()
-				.any(|h| matches!(h, Held::Revert | Held::Discard));
+				.any(|h| matches!(h, Held::Revert | Held::Discard { .. }));
 		if discards {
-			d.held = vec![Held::Discard];
+			let expires = d
+				.held
+				.iter()
+				.any(|h| matches!(h, Held::Discard { expires: true }));
+			d.held = vec![Held::Discard { expires }];
 			d.settling = false;
 		}
 		let waits = discards || d.handle.is_some() && (gives || !d.sync.is_synced());
@@ -1798,7 +1821,7 @@ impl Files {
 					Request::Save { handle, version: d.sync.version(), to, over, create_dirs }
 				},
 				Held::Revert => Request::Revert { handle },
-				Held::Discard => Request::Discard { handle },
+				Held::Discard { expires } => Request::Discard { handle, expires },
 				Held::Reopen(encoding) => Request::Reopen { handle, encoding },
 				Held::Close => Request::Close { handle, replica: d.replica, unseen },
 			});
@@ -1972,9 +1995,10 @@ impl Files {
 				if d.loaded {
 					d.latest = Some((meta.clone(), version, size));
 				}
+				let clean = !d.dirty();
 				self
 					.events
-					.push(FileEvent::Meta { doc, meta, version, size, first: false });
+					.push(FileEvent::Meta { doc, meta, version, size, first: false, clean });
 			},
 			Reply::Meta { id, handle, replica, meta, version, size } => {
 				let resumed = match self.tickets.get(&id) {
@@ -2025,7 +2049,8 @@ impl Files {
 				d.refused = false;
 				self.by_handle.insert((host, handle), doc);
 				self.events.push(if resumed.is_none() {
-					FileEvent::Meta { doc, meta, version, size, first: true }
+					let clean = !d.dirty();
+					FileEvent::Meta { doc, meta, version, size, first: true, clean }
 				} else {
 					d.hold_back();
 					FileEvent::Reopened { doc, meta, version, size, dirty }
@@ -2147,14 +2172,17 @@ impl Files {
 				let Some(doc) = self.doc_of(host, handle) else {
 					return;
 				};
+				let names_askers = self.links.get(&host).is_some_and(Link::names_askers);
 				let d = self.docs.get_mut(&doc).expect("handles name documents");
-				if origin == d.replica && origin != DISK && origin != REPLACE {
+				let by_hub = origin == DISK || origin == REPLACE;
+				if origin == d.replica && !by_hub {
 					if d.sync.inflight_seq() == Some(seq) {
 						d.sync.ack(version);
 						self.events.push(FileEvent::Edited {
 							doc,
 							changes: ChangeSet::default(),
 							origin: Origin::Local,
+							asked: false,
 							ack: true,
 						});
 						self.pump(doc);
@@ -2171,6 +2199,7 @@ impl Files {
 					return;
 				};
 				d.at_checkpoint = false;
+				let asked = by_hub && (!names_askers || seq == d.replica);
 				let origin = if origin == DISK {
 					Origin::Disk
 				} else if origin == REPLACE {
@@ -2180,7 +2209,7 @@ impl Files {
 				};
 				self
 					.events
-					.push(FileEvent::Edited { doc, changes, origin, ack: false });
+					.push(FileEvent::Edited { doc, changes, origin, asked, ack: false });
 			},
 			Reply::Saved { handle, version, disk } => {
 				let Some(doc) = self.doc_of(host, handle) else {
@@ -2490,9 +2519,9 @@ impl Doc {
 			// of what the hub restored if the user did.
 			self.held.retain_mut(|h| {
 				if matches!(h, Held::Revert) {
-					*h = Held::Discard;
+					*h = Held::Discard { expires: false };
 				}
-				matches!(h, Held::Discard | Held::Close)
+				matches!(h, Held::Discard { .. } | Held::Close)
 			});
 		} else if self.is_note() {
 			// Asked of the text before; a note saves itself.
@@ -2792,5 +2821,53 @@ mod tests {
 			assert_eq!(unsaved, Some(false), "{path}");
 			assert!(files.docs[&doc].lost.is_empty(), "{path}");
 		}
+	}
+
+	/// An older hub does not say who asked for a project replace: this window
+	/// may have.
+	#[test]
+	fn a_replace_an_older_daemon_reports_may_be_this_windows() {
+		use crate::daemon::wire as daemon;
+
+		let asked = [daemon::ASKER_LEVEL - 1, daemon::ASKER_LEVEL].map(|level| {
+			let client = Client::replaying(level);
+			let mut files = Files::new();
+			files.connect(LOCAL, &client);
+			let doc = files.open(&FileRef::local("/d/a.txt"), true);
+			let meta = Meta {
+				path:      String::from("/d/a.txt"),
+				text:      stencil_textbuf::encoding::Meta::default(),
+				lossy:     false,
+				read_only: false,
+				clean:     true,
+				restored:  false,
+				disk:      None,
+			};
+			for reply in [
+				Reply::Meta { id: doc, handle: 7, replica: 9, meta, version: 0, size: 5 },
+				Reply::Chunk {
+					handle:  7,
+					offset:  0,
+					text:    Rope::from("saved"),
+					done:    5,
+					last:    true,
+					replica: 9,
+				},
+				Reply::Edited {
+					handle:  7,
+					version: 1,
+					origin:  REPLACE,
+					seq:     0,
+					changes: ChangeSet::replace(5, 0..5, "swapped"),
+				},
+			] {
+				client.replay(daemon::Reply::File(reply));
+			}
+			files.poll().find_map(|e| match e {
+				FileEvent::Edited { origin: Origin::Replace, asked, .. } => Some(asked),
+				_ => None,
+			})
+		});
+		assert_eq!(asked, [Some(true), Some(false)]);
 	}
 }

@@ -99,8 +99,10 @@
 //! restored buffer (clean again if the disk already holds its text; in
 //! conflict if the disk changed since the journal's base). Buffers nobody
 //! shows linger: a clean one for [`LINGER`] (a window reconnecting picks it
-//! up), a dirty one until it is closed. Restored text nobody changed or let go
-//! of ([`Request::Discard`]) stays when it is closed too: no user was asked.
+//! up), as does unsaved text the last window showing it let expire
+//! ([`Request::Discard`]), any other dirty one until it is closed. Restored
+//! text nobody changed or let go of ([`Request::Discard`]) stays when it is
+//! closed too: no user was asked.
 //!
 //! # Notes
 //!
@@ -171,7 +173,8 @@ use super::{
 };
 use crate::{daemon::outbox::Outbox, pb};
 
-/// How long a clean buffer nobody shows is kept for a window reconnecting.
+/// How long a clean buffer, or one whose unsaved text its user let go of, is
+/// kept for a window reconnecting while nobody shows it.
 pub const LINGER: Duration = Duration::from_secs(120);
 
 /// The largest file opened as text (larger ones are read by range).
@@ -962,7 +965,7 @@ impl Hub {
 	}
 
 	/// Connection `conn` is gone: the buffers it showed stay for it to
-	/// resume (a clean one for [`LINGER`]).
+	/// resume (a clean one, or one let go of, for [`LINGER`]).
 	pub fn leave(&self, conn: u64) {
 		let _ = self.tx.send(Msg::Leave(conn));
 	}
@@ -1388,7 +1391,7 @@ struct Logged {
 	version: u64,
 	/// Its origin.
 	origin:  u64,
-	/// The origin's sequence number.
+	/// As [`Reply::Edited`]'s.
 	seq:     u64,
 	/// The change.
 	changes: ChangeSet,
@@ -1519,6 +1522,9 @@ struct Entry {
 	/// A window changed that text, or its user let go of it
 	/// ([`Request::Discard`]): it closes as any other.
 	answered:    bool,
+	/// The version whose unsaved text the user of the only window showing it
+	/// let go of ([`State::expire`]), if no window went showing it since.
+	let_go:      Option<u64>,
 	/// This user may not write the file.
 	read_only:   bool,
 	/// The disk change last reported and not resolved.
@@ -1602,6 +1608,7 @@ impl Entry {
 			saved_text: None,
 			restored: false,
 			answered: false,
+			let_go: None,
 			read_only: false,
 			seen: None,
 			replicas: Vec::new(),
@@ -1777,17 +1784,33 @@ impl Entry {
 		self.replicas.iter_mut().find(|r| r.conn == Some(conn))
 	}
 
+	/// The replica of connection `conn`, which asked the hub to change the
+	/// text, one still on its way included; 0 when it has none.
+	fn asker(&self, conn: u64) -> u64 {
+		self
+			.replicas
+			.iter()
+			.rfind(|r| r.conn == Some(conn) || r.opening == Some(conn))
+			.map_or(0, |r| r.id)
+	}
+
 	/// Whether a window shows it.
 	fn shown(&self) -> bool {
 		self.replicas.iter().any(|r| r.conn.is_some())
 	}
 
+	/// Its user let go of the unsaved text it holds. Notes, and text whose file
+	/// changed or went on the disk, stay all the same.
+	fn is_let_go(&self) -> bool {
+		self.let_go == Some(self.version()) && self.note.is_none() && self.seen.is_none()
+	}
+
 	/// When it expires: [`LINGER`] after the last window left it, unless it
-	/// has unsaved text or is on its way to a window.
+	/// has unsaved text nobody let go of or is on its way to a window.
 	fn expires_at(&self) -> Option<Instant> {
 		self
 			.idle_since
-			.filter(|_| self.is_clean() && self.attaching == 0)
+			.filter(|_| (self.is_clean() || self.is_let_go()) && self.attaching == 0)
 			.map(|at| at + LINGER)
 	}
 
@@ -2299,6 +2322,10 @@ impl State {
 		let now = Instant::now();
 		for entry in self.files.values_mut() {
 			for replica in &mut entry.replicas {
+				if replica.conn.or(replica.opening) == Some(conn) {
+					// It showed the text as it went, and may come back for it.
+					entry.let_go = None;
+				}
 				if replica.conn == Some(conn) {
 					replica.conn = None;
 				}
@@ -2476,6 +2503,7 @@ impl State {
 				let Some(entry) = self.files.get_mut(&handle) else {
 					return;
 				};
+				entry.let_go = None;
 				let save = SaveRequest { conn, to, over, create_dirs };
 				// After a rename under way the file is elsewhere.
 				if entry.saving || entry.loading.is_some() || !self.renames.is_empty() {
@@ -2490,9 +2518,12 @@ impl State {
 					self.check(handle, CheckKind::Revert(None));
 				}
 			},
-			Request::Discard { handle } => {
+			Request::Discard { handle, expires } => {
 				if self.may_edit(conn, handle) {
 					self.answer(handle);
+					if expires {
+						self.expire(conn, handle);
+					}
 				}
 			},
 			Request::Reopen { handle, encoding } => {
@@ -2673,12 +2704,13 @@ impl State {
 										continue;
 									};
 									let version = entry.server.commit(changes.clone());
-									entry.apply(&self.lsp, version, REPLACE, 0, changes.clone());
+									let seq = entry.asker(conn);
+									entry.apply(&self.lsp, version, REPLACE, seq, changes.clone());
 									self.broadcast_edit(handle, &Reply::Edited {
 										handle,
 										version,
 										origin: REPLACE,
-										seq: 0,
+										seq,
 										changes,
 									});
 									files_changed += 1;
@@ -2958,12 +2990,13 @@ impl State {
 				let changes = stencil_lsp::position::text_edits_to_changeset(&entry.rope, &edits);
 				if !changes.is_empty() {
 					let version = entry.server.commit(changes.clone());
-					entry.apply(&self.lsp, version, DISK, 0, changes.clone());
+					let seq = entry.asker(conn);
+					entry.apply(&self.lsp, version, DISK, seq, changes.clone());
 					self.broadcast_edit(handle, &Reply::Edited {
 						handle,
 						version,
 						origin: DISK,
-						seq: 0,
+						seq,
 						changes,
 					});
 				}
@@ -4451,6 +4484,19 @@ impl State {
 		}
 	}
 
+	/// `handle`'s unsaved text, which the user of `conn` does not save, expires:
+	/// windows that went may never close it. Not when another one shows it now
+	/// or a save of it is not done.
+	fn expire(&mut self, conn: u64, handle: u64) {
+		let Some(entry) = self.files.get_mut(&handle) else {
+			return;
+		};
+		let elsewhere = |r: &Replica| r.conn.or(r.opening).is_some_and(|c| c != conn);
+		if !entry.replicas.iter().any(elsewhere) && !entry.saving && entry.save_next.is_empty() {
+			entry.let_go = Some(entry.version());
+		}
+	}
+
 	/// Connection `conn` closed its copy `replica` of `handle`: the last
 	/// window closing it drops the buffer, unless it holds unsaved text nobody
 	/// was asked about: `unseen` there, or restored.
@@ -5215,7 +5261,7 @@ pub(super) fn read_text(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
 	use std::{
 		collections::VecDeque,
 		path::{Path, PathBuf},
@@ -5227,8 +5273,8 @@ mod tests {
 
 	use super::{
 		Access, ChangeSet, Check, CheckKind, Disk, Entry, Error, Going, Hub, Landed, Msg, Notes,
-		Pool, Rename, Replica, Reply, Request, Rope, SaveFailure, SaveRequest, Sink, State, TextMeta,
-		creatable, resolve, search_root,
+		Outside, Pool, Rename, Replica, Reply, Request, Rope, SaveFailure, SaveRequest, Sink, State,
+		TextMeta, creatable, resolve, search_root,
 	};
 	use crate::{
 		files::client::{FileEvent, Files},
@@ -5785,6 +5831,142 @@ mod tests {
 		assert_eq!(kept, [true; 3]);
 	}
 
+	/// Window 1 types and leaves, and window 2 closes the file, its user not
+	/// saving that text: two minutes later it is gone, unless a window shows it
+	/// or left showing it since, or it changed, is being saved or is in
+	/// conflict.
+	#[test]
+	fn text_let_go_of_goes_once_no_window_comes_back_for_it() {
+		type Step = fn(&mut State, &flume::Receiver<Msg>);
+		const LEAVES: Step = |state, _| state.handle(Msg::Leave(1));
+		const LETS_GO: Step =
+			|state, _| state.request(2, Request::Discard { handle: SHOWN, expires: true });
+		const COMES_BACK: Step = |state, _| {
+			state.handle(Msg::Join(1, Access::Edit, Sink::Values(Arc::new(|_| {}))));
+			let replica = state.files[&SHOWN].replicas[0].id;
+			let path = String::from("/gone/shown.txt");
+			state.request(1, Request::Resume { id: 9, path, handle: SHOWN, replica, version: 1 });
+			assert_eq!(state.files[&SHOWN].replicas[0].conn, Some(1), "it resumed");
+		};
+		const SAVES: Step = |state, _| {
+			let (to, over) = (None, None);
+			let save = Request::Save { handle: SHOWN, version: 1, to, over, create_dirs: false };
+			state.request(2, save);
+			assert!(state.files[&SHOWN].saving, "a save runs");
+		};
+		const SAVE_FAILS: Step = |state, told| {
+			let msg = told.recv_timeout(Duration::from_secs(10)).expect("a save");
+			assert!(matches!(&msg, Msg::Saved { result: Err(_), .. }), "its folder is gone");
+			state.handle(msg);
+		};
+		const OPENS: Step = |state, told| {
+			opens(state, 2, Path::new("/gone/shown.txt"));
+			arrives(state, told);
+		};
+		const CLOSES: Step = |state, _| {
+			let last = state.files[&SHOWN].replicas.last();
+			let replica = last.expect("a copy").id;
+			state.request(2, Request::Close { handle: SHOWN, replica, unseen: false });
+		};
+		let cases: [(&str, bool, &[Step]); 16] = [
+			("let go of", false, &[LEAVES, LETS_GO, CLOSES]),
+			("opened and closed again", false, &[LEAVES, LETS_GO, CLOSES, OPENS, CLOSES]),
+			("not let go of", true, &[LEAVES, CLOSES]),
+			("window 1 stays", true, &[LETS_GO, CLOSES]),
+			("window 1 leaves later", true, &[LETS_GO, CLOSES, LEAVES]),
+			("window 1 is back", true, &[LEAVES, LETS_GO, CLOSES, COMES_BACK]),
+			("window 1 is back and leaves", true, &[LEAVES, LETS_GO, CLOSES, COMES_BACK, LEAVES]),
+			("still shown", true, &[LEAVES, LETS_GO]),
+			("window 2 leaves with it", true, &[LEAVES, LETS_GO, |state, _| {
+				state.handle(Msg::Leave(2));
+			}]),
+			("opened again and left", true, &[LEAVES, LETS_GO, CLOSES, OPENS, |state, _| {
+				state.handle(Msg::Leave(2));
+			}]),
+			("opened again", true, &[LEAVES, LETS_GO, CLOSES, OPENS]),
+			("changed since", true, &[
+				LEAVES,
+				LETS_GO,
+				|state, _| {
+					let changes = ChangeSet::insert(1, 0, "y");
+					state.request(2, Request::Edit { handle: SHOWN, base: 1, seq: 1, changes });
+				},
+				CLOSES,
+			]),
+			("saved before", true, &[LEAVES, SAVES, LETS_GO, CLOSES, SAVE_FAILS]),
+			("saved after", true, &[LEAVES, LETS_GO, SAVES, CLOSES, SAVE_FAILS]),
+			("in conflict", true, &[
+				LEAVES,
+				|state, _| {
+					let entry = state.files.get_mut(&SHOWN).expect("held");
+					entry.seen = Some(Outside::Modified(at(2)));
+				},
+				LETS_GO,
+				CLOSES,
+			]),
+			("a note", true, &[
+				LEAVES,
+				|state, _| {
+					let entry = state.files.get_mut(&SHOWN).expect("held");
+					entry.note = Some(String::from("one"));
+					entry.save_at = None;
+				},
+				LETS_GO,
+				CLOSES,
+			]),
+		];
+		let mut wrong = Vec::new();
+		for (case, stays, steps) in cases {
+			let (mut state, told, path) = unshown();
+			for conn in [1, 2] {
+				opens(&mut state, conn, &path);
+				arrives(&mut state, &told);
+			}
+			let changes = ChangeSet::insert(0, 0, "x");
+			state.request(1, Request::Edit { handle: SHOWN, base: 0, seq: 1, changes });
+			for step in steps {
+				step(&mut state, &told);
+			}
+			lingers(&mut state);
+			if state.files.contains_key(&SHOWN) != stays {
+				wrong.push(case);
+			}
+		}
+		assert!(wrong.is_empty(), "kept or dropped wrongly: {wrong:?}");
+	}
+
+	/// Text let go of leaves no journal once its time is up: the hub starts
+	/// again without it.
+	#[test]
+	fn text_let_go_of_stays_gone_as_the_hub_restarts() {
+		let journals = tempfile::tempdir().expect("temp dir");
+		let kept = [false, true].map(|expires| {
+			let (mut state, told, path) = unshown();
+			state.journals = Some(journals.path().to_owned());
+			let replica = [1, 2].map(|conn| {
+				let replica = opens(&mut state, conn, &path);
+				arrives(&mut state, &told);
+				replica
+			})[1];
+			let changes = ChangeSet::insert(0, 0, "x");
+			state.request(1, Request::Edit { handle: SHOWN, base: 0, seq: 1, changes });
+			state.write_journal(SHOWN);
+			let written = told
+				.recv_timeout(Duration::from_secs(10))
+				.expect("a journal");
+			assert!(matches!(written, Msg::Journaled { version: Some(1), .. }));
+			state.handle(written);
+			state.handle(Msg::Leave(1));
+			state.request(2, Request::Discard { handle: SHOWN, expires: true });
+			state.request(2, Request::Close { handle: SHOWN, replica, unseen: false });
+			if expires {
+				lingers(&mut state);
+			}
+			super::journal::load(journals.path()).len()
+		});
+		assert_eq!(kept, [1, 0]);
+	}
+
 	/// The text on its way to a copy closed since is not sent again, though it
 	/// is too old to catch up: a later copy would take it for its own.
 	#[test]
@@ -5820,23 +6002,23 @@ mod tests {
 	}
 
 	/// A hub stepped by hand, for the order of what it hears.
-	struct Stepped {
+	pub struct Stepped {
 		/// What windows link to.
-		hub:   Arc<Hub>,
+		pub hub: Arc<Hub>,
 		/// Its state.
-		state: State,
+		state:   State,
 		/// What it has yet to hear.
-		rx:    flume::Receiver<Msg>,
+		rx:      flume::Receiver<Msg>,
 		/// Its windows name the copy they close; older ones do not.
-		named: bool,
+		named:   bool,
 		/// The end of a text does not reach the windows that join.
-		cut:   bool,
+		cut:     bool,
 		/// Two texts reach the windows that join piece by piece in turn.
-		mixed: bool,
+		mixed:   bool,
 	}
 
 	impl Stepped {
-		fn new(named: bool) -> Self {
+		pub fn new(named: bool) -> Self {
 			let (tx, rx) = flume::unbounded();
 			let hub = Hub { tx: tx.clone(), thread: None, next_conn: AtomicU64::new(1) };
 			let state = State::new(tx, Pool::start(1).unwrap(), None, None, Notes::new(None));
@@ -5900,6 +6082,21 @@ mod tests {
 				msg => msg,
 			};
 			self.state.handle(msg);
+		}
+
+		/// Handles what came.
+		pub fn step(&mut self) {
+			while let Ok(msg) = self.rx.try_recv() {
+				self.handle(msg);
+			}
+		}
+
+		/// Two minutes pass; whether it still holds `file`.
+		pub fn outlasts(&mut self, file: &FileRef) -> bool {
+			self.step();
+			lingers(&mut self.state);
+			let path = dunce::canonicalize(&file.path).expect("canonical");
+			self.state.paths.contains_key(&path)
 		}
 
 		/// Handles what comes until `count` messages `held` picks came: those.

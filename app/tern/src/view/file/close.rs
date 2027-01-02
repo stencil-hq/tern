@@ -251,6 +251,25 @@ pub(super) fn save_block(app: &mut Tern, block: u64) -> Option<u64> {
 	Some(doc)
 }
 
+/// Don't Save, as block `block` closes: text this window changed, typed or not
+/// ([`Doc::rewritten`]), goes from every window. Any other goes only with the
+/// last window that has the file, or a while after it when others went without
+/// closing it ([`crate::files::client::Files::discard`]).
+pub(super) fn discard(app: &mut Tern, block: u64) {
+	let Some((doc, changed_here)) = app
+		.files
+		.doc_of_block(block)
+		.map(|d| (d.id, d.edited || d.rewritten))
+	else {
+		return;
+	};
+	if changed_here {
+		app.files.client.revert(doc);
+	} else {
+		app.files.client.discard(doc, true);
+	}
+}
+
 /// Writes block `block`'s text; once written, the block leaves as `leave`
 /// says.
 pub(super) fn save_then(app: &mut Tern, block: u64, leave: Leave) {
@@ -281,9 +300,7 @@ pub(super) fn answer_close(app: &mut Tern, blocks: &[u64], target: guard::Target
 		},
 		1 => {
 			for &id in blocks {
-				if let Some(doc) = app.files.doc_of_block(id).map(|d| d.id) {
-					app.files.client.revert(doc);
-				}
+				discard(app, id);
 			}
 			app.files.settling.discarded.extend_from_slice(blocks);
 			go_on(app, target);
@@ -377,10 +394,7 @@ pub(super) fn answer(app: &mut Tern, ask: Ask, result: &DialogResult) {
 			save_then(app, block, Leave::Close);
 		},
 		(Ask::Close(block), DialogResult::Message { button: 1, .. }) => {
-			// Don't Save: the unsaved text goes with the block.
-			if let Some(doc) = app.files.doc_of_block(block).map(|d| d.id) {
-				app.files.client.revert(doc);
-			}
+			discard(app, block);
 			app.session.close_pane(block);
 		},
 		// Save, then the table once it is written.
@@ -388,9 +402,7 @@ pub(super) fn answer(app: &mut Tern, ask: Ask, result: &DialogResult) {
 			save_then(app, block, Leave::Table);
 		},
 		(Ask::Table(block), DialogResult::Message { button: 1, .. }) => {
-			if let Some(doc) = app.files.doc_of_block(block).map(|d| d.id) {
-				app.files.client.revert(doc);
-			}
+			discard(app, block);
 			swap_to_table(app, block);
 		},
 		(Ask::Overwrite(block, hash), DialogResult::Message { button: 0, .. }) => {
@@ -411,4 +423,138 @@ pub(super) fn answer(app: &mut Tern, ask: Ask, result: &DialogResult) {
 		_ => {},
 	}
 	app.render();
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+	use std::cell::RefCell;
+
+	use super::{
+		super::tests::{file_in, hub, play, press, window_on},
+		*,
+	};
+	use crate::{
+		files::hub::tests::Stepped,
+		session::{
+			hosts::LOCAL,
+			sqlite::{Start, Target},
+		},
+		view::sqlite::{self, execute::Script},
+	};
+
+	const DONT_SAVE: usize = 1;
+
+	/// A window whose files go to `hub`.
+	fn window_at(hub: &Stepped, dir: &Path) -> Tern {
+		// Its own block opens before the test steps the hub.
+		let (mut app, _) = window_on(&self::hub(), dir);
+		app.files.client.in_process(LOCAL, &hub.hub);
+		app
+	}
+
+	/// Steps `hub` and polls `app` until `done`.
+	fn step(hub: &mut Stepped, app: &mut Tern, what: &str, done: impl Fn(&Tern) -> bool) {
+		let hub = RefCell::new(hub);
+		play(app, what, |app| {
+			hub.borrow_mut().step();
+			done(app)
+		});
+	}
+
+	/// Whether block `id` shows `want`, all of it known to the hub.
+	fn shows(app: &Tern, id: u64, want: &str) -> bool {
+		app.files
+			.doc_of_block(id)
+			.is_some_and(|d| d.load == Load::Ready && app.files.client.lsp_synced(d.id))
+			&& text(app, id).as_deref() == Some(want)
+	}
+
+	/// A window that lost its link has the text typed there still, though the
+	/// hub dropped it after Don't Save here: it puts it back once linked again,
+	/// and still asks about it.
+	#[test]
+	fn dont_save_leaves_text_to_a_window_back_after_the_hub_dropped_it() {
+		let dir = tempfile::tempdir().expect("tmp");
+		let mut hub = Stepped::new(true);
+		let mut away = window_at(&hub, dir.path());
+		let mut app = window_at(&hub, dir.path());
+		let file = file_in(dir.path(), "typed.txt", "saved\n");
+		let [there, here] = [&mut away, &mut app].map(|app| {
+			let id = open(app, Open::new(file.clone(), Where::Tab)).expect("a file block");
+			step(&mut hub, app, "the text", |app| shows(app, id, "saved\n"));
+			id
+		});
+		insert_snippet(&mut away, there, "typed ");
+		step(&mut hub, &mut away, "the hub's answer", |app| shows(app, there, "typed saved\n"));
+		step(&mut hub, &mut app, "the text typed there", |app| shows(app, here, "typed saved\n"));
+		away.files.client.disconnect(LOCAL);
+
+		assert_eq!(guard::close(&mut app, guard::Target::Pane(here)), guard::Closing::Asking);
+		press(&mut app, DONT_SAVE);
+		step(&mut hub, &mut app, "the close", |app| app.files.doc_of(&file).is_none());
+		assert!(!hub.outlasts(&file), "the hub keeps text nobody may come back for");
+
+		away.files.client.in_process(LOCAL, &hub.hub);
+		step(&mut hub, &mut away, "the text put back", |app| {
+			shows(app, there, "typed saved\n")
+				&& app
+					.files
+					.doc_of_block(there)
+					.is_some_and(|d| d.mine.is_none())
+		});
+		assert!(hub.outlasts(&file), "the window shows it");
+		let again = open(&mut app, Open::new(file.clone(), Where::Tab)).expect("a file block");
+		step(&mut hub, &mut app, "the text again", |app| shows(app, again, "typed saved\n"));
+		assert_eq!(guard::close(&mut away, guard::Target::Pane(there)), guard::Closing::Asking);
+		assert_eq!(std::fs::read_to_string(&file.path).expect("the file"), "saved\n");
+	}
+
+	/// A window typed in a file and quit. Its text stays for it, however long,
+	/// after an SQL tab showing it went on in another file (Save As) and after
+	/// `:q!`: only Don't Save in a file block lets it expire.
+	#[test]
+	fn text_a_window_left_outlasts_save_as_and_a_forced_vim_quit() {
+		type Leave = fn(&mut Stepped, &mut Tern, &FileRef, &Path);
+		let ways: [(&str, Leave); 2] = [
+			("Save As", |hub, app, file, dir| {
+				let path = dir.join("data.db");
+				std::fs::write(&path, "").expect("an empty database");
+				let target = Target::File { path, read_only: false };
+				let id = app.session.new_sqlite(target, Start::Open, Where::Beside);
+				let says = |app: &Tern, what: &str| sqlite::state(app).to_string().contains(what);
+				step(hub, app, "the database", |app| says(app, r#""phase":"open""#));
+				let sql = Script::Open(file.path.to_string_lossy().into_owned());
+				assert!(sql.run(app, id).is_ok());
+				step(hub, app, "the text left", |app| says(app, "typed saved"));
+				let to = dir.join("b.sql").to_string_lossy().into_owned();
+				assert!(Script::Save(to).run(app, id).is_ok());
+				step(hub, app, "the new file", |app| says(app, r#""title":"b.sql""#));
+			}),
+			(":q!", |hub, app, file, _| {
+				let id = open(app, Open::new(file.clone(), Where::Tab)).expect("a file block");
+				step(hub, app, "the text left", |app| shows(app, id, "typed saved\n"));
+				code_host::vim_ex(app, id, stencil_vim::ExCommand::Quit { force: true });
+			}),
+		];
+		let mut lost = Vec::new();
+		for (way, leave) in ways {
+			let dir = tempfile::tempdir().expect("tmp");
+			let mut hub = Stepped::new(true);
+			let file = file_in(dir.path(), "a.sql", "saved\n");
+			let mut gone = window_at(&hub, dir.path());
+			let id = open(&mut gone, Open::new(file.clone(), Where::Tab)).expect("a file block");
+			step(&mut hub, &mut gone, "the text", |app| shows(app, id, "saved\n"));
+			insert_snippet(&mut gone, id, "typed ");
+			step(&mut hub, &mut gone, "the hub's answer", |app| shows(app, id, "typed saved\n"));
+			drop(gone);
+
+			let mut app = window_at(&hub, dir.path());
+			leave(&mut hub, &mut app, &file, dir.path());
+			step(&mut hub, &mut app, "the close", |app| app.files.doc_of(&file).is_none());
+			if !hub.outlasts(&file) {
+				lost.push(way);
+			}
+		}
+		assert!(lost.is_empty(), "the text left is gone after: {lost:?}");
+	}
 }

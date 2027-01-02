@@ -1551,7 +1551,7 @@ fn a_disconnected_thumbnail_wakes_files_and_completes_without_a_pane() {
 }
 
 /// A file `name` holding `text` in `dir`, by its canonical path.
-fn file_in(dir: &Path, name: &str, text: &str) -> FileRef {
+pub(super) fn file_in(dir: &Path, name: &str, text: &str) -> FileRef {
 	let path = dir.join(name);
 	std::fs::write(&path, text).expect("fixture");
 	FileRef::local(path.canonicalize().expect("canonical"))
@@ -1559,7 +1559,7 @@ fn file_in(dir: &Path, name: &str, text: &str) -> FileRef {
 
 /// A window whose files on this machine go to `hub` in process, and a
 /// file block in it (on `block.md`) for documents to belong to.
-fn window_on(hub: &Arc<crate::files::hub::Hub>, dir: &Path) -> (Tern, u64) {
+pub(super) fn window_on(hub: &Arc<crate::files::hub::Hub>, dir: &Path) -> (Tern, u64) {
 	let settings = Settings { shell: String::from("/bin/sh"), ..Settings::default() };
 	let mut app = Tern::new(Session::new(settings, dir.to_path_buf(), true));
 	app.ui.set_viewport(1280.0, 800.0, 1.0);
@@ -1715,7 +1715,7 @@ fn set_code_head(app: &mut Tern, id: u64, at: usize) {
 }
 
 /// A hub without journals.
-fn hub() -> Arc<crate::files::hub::Hub> {
+pub(super) fn hub() -> Arc<crate::files::hub::Hub> {
 	Arc::new(crate::files::hub::Hub::start(None).expect("hub"))
 }
 
@@ -5532,7 +5532,7 @@ fn a_file_block_keeps_no_text_another_window_discards() {
 }
 
 /// Polls the window, its blocks' files too, until `done`.
-fn play(app: &mut Tern, what: &str, done: impl Fn(&Tern) -> bool) {
+pub(super) fn play(app: &mut Tern, what: &str, done: impl Fn(&Tern) -> bool) {
 	let deadline = Instant::now() + Duration::from_secs(20);
 	while !done(app) {
 		assert!(Instant::now() < deadline, "gave up waiting for {what}");
@@ -5544,7 +5544,7 @@ fn play(app: &mut Tern, what: &str, done: impl Fn(&Tern) -> bool) {
 
 /// Answers the one question that is open.
 #[track_caller]
-fn press(app: &mut Tern, button: usize) {
+pub(super) fn press(app: &mut Tern, button: usize) {
 	let [question] = app.system.dialogs().collect::<Vec<_>>()[..] else {
 		panic!("one question is open");
 	};
@@ -5714,4 +5714,278 @@ fn a_notebook_lets_go_only_of_restored_text_it_showed() {
 	press(&mut app, DONT_SAVE);
 	play(&mut app, "the close", |app| app.session.pane(id).is_none());
 	assert_eq!(left_by(&app, &hub, &file), unsaved);
+}
+
+/// Shows `file` in a block of `app` and waits for its text.
+fn shown(app: &mut Tern, file: &FileRef, how: Where) -> u64 {
+	let id = open(app, Open::new(file.clone(), how)).expect("a file block");
+	until_text(app, id, "saved\n");
+	id
+}
+
+/// Don't Save as a block, a tab or a phone page closes leaves text only another
+/// window typed to that window, which still asks about it.
+#[test]
+fn dont_save_leaves_text_typed_in_another_window() {
+	const DONT_SAVE: usize = 1;
+	let dir = tempfile::tempdir().expect("tmp");
+	let hub = hub();
+	let (mut typing, _) = window_on(&hub, dir.path());
+	for way in ["block", "tab", "phone"] {
+		let (mut app, under) = window_on(&hub, dir.path());
+		if way == "phone" {
+			app.ui.set_viewport(390.0, 844.0, 1.0);
+			crate::view::phone::Script::Phone(None)
+				.run(&mut app)
+				.expect("the phone");
+		}
+		let file = file_in(dir.path(), &format!("{way}.txt"), "saved\n");
+		let typed_in = shown(&mut typing, &file, Where::Tab);
+		let how = if way == "phone" {
+			Where::Over(under)
+		} else {
+			Where::Tab
+		};
+		let here = shown(&mut app, &file, how);
+		// The phone shell turned auto-save on.
+		for app in [&mut typing, &mut app] {
+			app.session.settings.confirm_close = crate::settings::ConfirmClose::Never;
+			app.session.settings.files.auto_save = AutoSave::Off;
+		}
+		insert_snippet(&mut typing, typed_in, "typed ");
+		until_text(&mut app, here, "typed saved\n");
+
+		if way == "phone" {
+			phone_pop(&mut app, here, 1);
+			app.render();
+			let [discard] = app
+				.ui
+				.query_all("[data-key='leave-discard']")
+				.expect("a selector")[..]
+			else {
+				panic!("one Discard");
+			};
+			assert!(app.ui.click(discard));
+			let now = app.ui.now;
+			stencil_window::update(&mut app, now);
+		} else {
+			let target = if way == "tab" {
+				guard::Target::Tab(app.session.tab().expect("its tab").id)
+			} else {
+				guard::Target::Pane(here)
+			};
+			assert_eq!(guard::close(&mut app, target), guard::Closing::Asking, "{way}");
+			press(&mut app, DONT_SAVE);
+		}
+		until(&mut app, "the close", |app| app.session.pane(here).is_none());
+
+		// Another file's text comes after all the hub did for this one.
+		let next = file_in(dir.path(), "next.txt", "saved\n");
+		shown(&mut app, &next, Where::Default);
+		let next = shown(&mut typing, &next, Where::Tab);
+		close_pane(&mut typing, next);
+		assert_eq!(text(&typing, typed_in).as_deref(), Some("typed saved\n"), "{way}");
+		assert_eq!(
+			guard::close(&mut typing, guard::Target::Pane(typed_in)),
+			guard::Closing::Asking,
+			"{way}"
+		);
+		press(&mut typing, DONT_SAVE);
+	}
+}
+
+/// Another window took this one's text back and typed its own, all heard at
+/// once: Don't Save here leaves that text to it.
+#[test]
+fn dont_save_leaves_text_typed_after_this_windows_was_taken_back() {
+	const DONT_SAVE: usize = 1;
+	let dir = tempfile::tempdir().expect("tmp");
+	let hub = hub();
+	let (mut other, block) = window_on(&hub, dir.path());
+	let (mut app, _) = window_on(&hub, dir.path());
+	for way in ["reverted", "retyped"] {
+		let file = file_in(dir.path(), &format!("{way}.txt"), "saved\n");
+		let there = shown(&mut other, &file, Where::Tab);
+		let here = shown(&mut app, &file, Where::Tab);
+		insert_snippet(&mut app, here, "typed ");
+		until_text(&mut other, there, "typed saved\n");
+
+		// `app` hears none of this until the hub is done with it.
+		if way == "reverted" {
+			action(&mut other, there, FileAction::Revert);
+		} else {
+			let h = open_document(&mut other, block, &file, false);
+			until(&mut other, "the load", |app| loaded(app, h));
+			replace_document(&mut other, h, "saved\n");
+			close_document(&mut other, h);
+		}
+		until_text(&mut other, there, "saved\n");
+		insert_snippet(&mut other, there, "kept");
+		let kept = text(&other, there).expect("its text");
+		assert_ne!(kept, "saved\n", "{way}");
+		until(&mut other, "the hub's answer", |app| {
+			app.files
+				.doc_of_block(there)
+				.is_some_and(|d| app.files.client.lsp_synced(d.id))
+		});
+		// Another file's text comes after all the hub did for this one.
+		let next = file_in(dir.path(), "next.txt", "saved\n");
+		let shown_next = shown(&mut other, &next, Where::Tab);
+		close_pane(&mut other, shown_next);
+
+		until_text(&mut app, here, &kept);
+		assert_eq!(
+			guard::close(&mut app, guard::Target::Pane(here)),
+			guard::Closing::Asking,
+			"{way}"
+		);
+		press(&mut app, DONT_SAVE);
+		until(&mut app, "the close", |app| app.session.pane(here).is_none());
+		shown(&mut app, &next, Where::Default);
+		let shown_next = shown(&mut other, &next, Where::Tab);
+		close_pane(&mut other, shown_next);
+		assert_eq!(text(&other, there), Some(kept), "{way}");
+	}
+}
+
+/// Don't Save takes back a project replace or a rename this window asked for,
+/// in every window; one another window asked for stays there.
+#[test]
+fn dont_save_drops_only_replacements_asked_for_here() {
+	const DONT_SAVE: usize = 1;
+	let dir = tempfile::tempdir().expect("tmp");
+	let hub = hub();
+	let (mut other, _) = window_on(&hub, dir.path());
+	let (mut app, _) = window_on(&hub, dir.path());
+	for (rename, asked_here) in [(false, true), (true, true), (false, false), (true, false)] {
+		let name = format!("{rename}-{asked_here}.txt");
+		let file = file_in(dir.path(), &name, "saved\n");
+		let there = shown(&mut other, &file, Where::Tab);
+		let here = shown(&mut app, &file, Where::Tab);
+		let asking = if asked_here { &mut app } else { &mut other };
+		if rename {
+			let uri = stencil_lsp::uri::path_to_uri(&file.path);
+			let edit = serde_json::json!({ "changes": { uri: [{
+				"range": {
+					"start": { "line": 0, "character": 0 },
+					"end": { "line": 0, "character": 5 }
+				},
+				"newText": "swapped"
+			}] } });
+			asking
+				.files
+				.client
+				.lsp_host_request(LOCAL, "applyWorkspaceEdit", edit.to_string());
+		} else {
+			let targets = vec![crate::files::wire::ReplaceTarget {
+				path:   name.clone(),
+				filter: stencil_files::search::ReplaceFilter::All,
+			}];
+			let options = stencil_files::search::SearchOptions::default();
+			asking
+				.files
+				.client
+				.replace(LOCAL, dir.path(), "saved", "swapped", options, targets);
+		}
+		until_text(&mut other, there, "swapped\n");
+		until_text(&mut app, here, "swapped\n");
+
+		assert_eq!(
+			guard::close(&mut app, guard::Target::Pane(here)),
+			guard::Closing::Asking,
+			"{name}"
+		);
+		press(&mut app, DONT_SAVE);
+		until(&mut app, "the close", |app| app.session.pane(here).is_none());
+		if asked_here {
+			until_text(&mut other, there, "saved\n");
+			continue;
+		}
+		// Another file's text comes after all the hub did for this one.
+		let next = file_in(dir.path(), "next.txt", "saved\n");
+		shown(&mut app, &next, Where::Default);
+		let next = shown(&mut other, &next, Where::Tab);
+		close_pane(&mut other, next);
+		assert_eq!(text(&other, there).as_deref(), Some("swapped\n"), "{name}");
+	}
+}
+
+/// Text a block of this window gave the file without a save (an SQL tab, a
+/// board) is this window's: Don't Save drops it from every window.
+#[test]
+fn dont_save_drops_text_another_block_here_gave() {
+	const DONT_SAVE: usize = 1;
+	let dir = tempfile::tempdir().expect("tmp");
+	let hub = hub();
+	let (mut other, _) = window_on(&hub, dir.path());
+	let (mut app, block) = window_on(&hub, dir.path());
+	let file = file_in(dir.path(), "given.txt", "saved\n");
+	let there = shown(&mut other, &file, Where::Tab);
+	let here = shown(&mut app, &file, Where::Tab);
+	let h = open_document(&mut app, block, &file, false);
+	until(&mut app, "the load", |app| loaded(app, h));
+	replace_document(&mut app, h, "given\n");
+	close_document(&mut app, h);
+	until_text(&mut other, there, "given\n");
+	until(&mut app, "the hub's answer", |app| {
+		app.files
+			.doc_of_block(here)
+			.is_some_and(|d| app.files.client.lsp_synced(d.id))
+	});
+
+	assert_eq!(guard::close(&mut app, guard::Target::Pane(here)), guard::Closing::Asking);
+	press(&mut app, DONT_SAVE);
+	until(&mut app, "the close", |app| app.session.pane(here).is_none());
+	until_text(&mut other, there, "saved\n");
+}
+
+/// Text typed here that went back into the file after its hub restarted is
+/// still this window's: Don't Save drops it from every window.
+#[test]
+fn dont_save_drops_text_typed_here_before_the_hub_restarted() {
+	const DONT_SAVE: usize = 1;
+	let dir = tempfile::tempdir().expect("tmp");
+	let old = hub();
+	let (mut app, _) = window_on(&old, dir.path());
+	let file = file_in(dir.path(), "typed.txt", "saved\n");
+	let here = shown(&mut app, &file, Where::Tab);
+	insert_snippet(&mut app, here, "typed ");
+	app.files.client.disconnect(LOCAL);
+	drop(old);
+
+	let hub = hub();
+	app.files.client.in_process(LOCAL, &hub);
+	until(&mut app, "the text put back", |app| {
+		app.files.doc_of_block(here).is_some_and(|d| {
+			d.load == Load::Ready && d.mine.is_none() && app.files.client.lsp_synced(d.id)
+		})
+	});
+	let (mut other, _) = window_on(&hub, dir.path());
+	let there = open(&mut other, Open::new(file, Where::Tab)).expect("a file block");
+	until_text(&mut other, there, "typed saved\n");
+
+	assert_eq!(guard::close(&mut app, guard::Target::Pane(here)), guard::Closing::Asking);
+	press(&mut app, DONT_SAVE);
+	until(&mut app, "the close", |app| app.session.pane(here).is_none());
+	until_text(&mut other, there, "saved\n");
+}
+
+/// Don't Save drops text typed here for good, though the hub still waits for
+/// another window that lost its link.
+#[test]
+fn dont_save_drops_text_typed_here_while_another_window_is_away() {
+	const DONT_SAVE: usize = 1;
+	let dir = tempfile::tempdir().expect("tmp");
+	let hub = hub();
+	let (mut away, _) = window_on(&hub, dir.path());
+	let (mut app, _) = window_on(&hub, dir.path());
+	let file = file_in(dir.path(), "typed.txt", "saved\n");
+	shown(&mut away, &file, Where::Tab);
+	let here = shown(&mut app, &file, Where::Tab);
+	away.files.client.disconnect(LOCAL);
+	insert_snippet(&mut app, here, "typed ");
+	assert_eq!(guard::close(&mut app, guard::Target::Pane(here)), guard::Closing::Asking);
+	press(&mut app, DONT_SAVE);
+	until(&mut app, "the close", |app| app.session.pane(here).is_none());
+	shown(&mut app, &file, Where::Tab);
 }

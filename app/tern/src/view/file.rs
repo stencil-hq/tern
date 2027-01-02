@@ -1001,6 +1001,10 @@ struct Doc {
 	/// This window changed the text since it was last saved: what
 	/// auto-save may write (another window's edits are its own to save).
 	edited:      bool,
+	/// This window changed the text since it was last saved other than by
+	/// typing (a project replace, a rename, a handle's change): its own to take
+	/// back, but not what auto-save writes.
+	rewritten:   bool,
 	/// When the auto-save delay runs out ([`AutoSave::AfterDelay`]).
 	auto_at:     Option<f64>,
 	/// The save in flight is an auto-save: a disk change it runs into
@@ -1096,6 +1100,7 @@ impl Doc {
 			git_known: false,
 			staging: 0,
 			edited: false,
+			rewritten: false,
 			auto_at: None,
 			auto: false,
 			disk_seq: 0,
