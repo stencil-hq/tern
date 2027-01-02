@@ -157,6 +157,13 @@ pub struct Launch {
 	pub block:   Option<PluginBlock>,
 }
 
+/// Where a program starts. Only a new tab can reuse an unmeasured grid.
+enum PaneStart {
+	NewTab,
+	InTab(Option<TabLimits>),
+	Restart(Option<TabLimits>),
+}
+
 /// Everything Tern shows.
 pub struct Session {
 	/// Named sessions, in the order the switcher lists them (never empty).
@@ -1690,8 +1697,11 @@ impl Session {
 		pane.plugin = plugin;
 		self.push_pane(pane);
 		if self.wakes.ready {
-			let limits = into.and_then(|at| self.tab_limits(at));
-			self.start_in(id, limits, false);
+			let start = match into {
+				Some(at) => PaneStart::InTab(self.tab_limits(at)),
+				None => PaneStart::NewTab,
+			};
+			self.start_in(id, start);
 		}
 		id
 	}
@@ -1751,16 +1761,16 @@ impl Session {
 	/// resource ceilings of the tab holding it.
 	fn start(&mut self, id: u64) {
 		let limits = self.tab_of(id).and_then(|at| self.tab_limits(at));
-		self.start_in(id, limits, false);
+		self.start_in(id, PaneStart::InTab(limits));
 	}
 
 	/// Starts pane `id`'s program in its directory: in its host's daemon
 	/// when attached, else here (a remote host's pane waits for its host;
-	/// a browser tab runs nothing of its own); in the sandbox `limits`
-	/// names, when it names one. A daemon that would start it unconfined
+	/// a browser tab runs nothing of its own), under the tab's resource
+	/// limits when set. A daemon that would start it unconfined
 	/// (one before [`crate::daemon::wire::LIMITS_LEVEL`]) starts nothing:
 	/// the pane says why.
-	fn start_in(&mut self, id: u64, limits: Option<TabLimits>, replace: bool) {
+	fn start_in(&mut self, id: u64, start: PaneStart) {
 		if !self.wakes.ready {
 			return;
 		}
@@ -1797,9 +1807,7 @@ impl Session {
 			&& self.pane(id).is_some()
 			&& let Some(loading) = self.starting_local_plugins()
 		{
-			loading
-				.starts
-				.insert(id, plugin::LocalStart { limits, replace });
+			loading.starts.insert(id, start);
 			return;
 		}
 		let daemon = self
@@ -1825,7 +1833,12 @@ impl Session {
 		} else {
 			None
 		};
-		let (cols, rows) = self.start_size(id);
+		let (cols, rows) = self.start_size(id, matches!(start, PaneStart::NewTab));
+		let (limits, replace) = match start {
+			PaneStart::NewTab => (None, false),
+			PaneStart::InTab(limits) => (limits, false),
+			PaneStart::Restart(limits) => (limits, true),
+		};
 		let Some(pane) = self.panes.iter_mut().find(|p| p.id == id) else {
 			return;
 		};
@@ -1950,7 +1963,7 @@ impl Session {
 			} else {
 				home_dir()
 			};
-			self.spawn_here(id, &program, &args, &cwd, limits);
+			self.spawn_here(id, &program, &args, &cwd, limits, (cols, rows));
 		}
 	}
 
@@ -1979,19 +1992,20 @@ impl Session {
 			.map(|(_, bar)| Arc::clone(bar))
 	}
 
-	/// The size pane `id`'s program starts at until its view tells it the
-	/// pane's own: half the focused pane's each way (no more than a split of
-	/// it or a tab gets), else 80×24. Never wider than the pane: a shell that
-	/// draws its first prompt before it hears of the pane pads zsh's
-	/// `PROMPT_SP` mark to the width it knows, and a wider one wraps it onto
-	/// a line of its own.
-	fn start_size(&self, id: u64) -> (u16, u16) {
+	/// Start at half the focused grid in each direction, or 80×24 without
+	/// one. A new tab reuses an unmeasured estimate so a batch of tabs
+	/// cannot shrink to 1×1. Splits must still halve it to avoid wrapping
+	/// zsh's padded `PROMPT_SP` mark before the first layout.
+	fn start_size(&self, id: u64, new_tab: bool) -> (u16, u16) {
 		self
 			.focused()
 			.filter(|p| p.id != id)
 			.and_then(|p| p.term.as_ref())
 			.map_or((80, 24), |term| {
 				let screen = term.screen();
+				if new_tab && screen.cell_size() == stencil_term::CellSize::default() {
+					return (screen.cols(), screen.rows());
+				}
 				((screen.cols() / 2).max(1), (screen.rows() / 2).max(1))
 			})
 	}
@@ -2007,10 +2021,10 @@ impl Session {
 		args: &[String],
 		cwd: &Path,
 		limits: Option<TabLimits>,
+		(cols, rows): (u16, u16),
 	) {
 		let _span = tracing::debug_span!("pane_spawn", id, program, path = %cwd.display()).entered();
 		let wake = self.wakes.wake.clone();
-		let (cols, rows) = self.start_size(id);
 		#[cfg(desktop)]
 		if let Some(plugin) = self.pane(id).and_then(|p| p.plugin.clone()) {
 			self.start_block_here(id, &plugin, cwd);
@@ -2219,7 +2233,7 @@ impl Session {
 		tracing::debug!(id, host, path = %pane.dir.path.display(), program, "pane created");
 		self.push_pane(Pane { direct: Some((program, args)), ..pane });
 		if self.wakes.ready {
-			self.start_in(id, None, false);
+			self.start_in(id, PaneStart::NewTab);
 		}
 		self.open_split(None, id, None);
 		id
@@ -3043,7 +3057,7 @@ impl Session {
 		}
 		// Only the daemon knows whether an in-flight wake has committed.
 		let limits = self.tab_of(id).and_then(|at| self.tab_limits(at));
-		self.start_in(id, limits, true);
+		self.start_in(id, PaneStart::Restart(limits));
 		self.touch();
 	}
 

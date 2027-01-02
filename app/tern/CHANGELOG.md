@@ -13,6 +13,10 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Fixed
+
+- Opening several tabs at once could leave a short command's output in scrollback with a blank screen when you switched to its tab
+
 ## 1.1.0
 
 ### Added

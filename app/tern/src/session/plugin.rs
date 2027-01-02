@@ -50,7 +50,7 @@ use super::{
 	hosts::{self, HostId},
 };
 #[cfg(desktop)]
-use super::{TabLimits, hosts::LOCAL, profile};
+use super::{PaneStart, hosts::LOCAL, profile};
 
 /// A plugin block type the current host offers to create
 /// ([`Session::block_offers`]).
@@ -134,19 +134,10 @@ pub(super) struct LocalLoad {
 	/// The new runtime, once its host workers have loaded.
 	ready:             flume::Receiver<Local>,
 	/// Starts waiting for the runtime, in request order and coalesced by pane.
-	pub(super) starts: IndexMap<u64, LocalStart>,
+	pub(super) starts: IndexMap<u64, PaneStart>,
 	/// Released after `ready`: results abandoned by the window drop on the
 	/// loader.
 	_claim:            flume::Sender<()>,
-}
-
-/// A pane start deferred until its local plugin filters and lenses are ready.
-#[cfg(desktop)]
-pub(super) struct LocalStart {
-	/// The sandbox to start under.
-	pub(super) limits:  Option<TabLimits>,
-	/// Whether this starts over a previous program.
-	pub(super) replace: bool,
 }
 
 impl Session {
@@ -977,7 +968,7 @@ impl Session {
 				&& !self.screen_due(id)
 				&& !self.redialling(id)
 			{
-				self.start_in(id, start.limits, start.replace);
+				self.start_in(id, start);
 			}
 		}
 		true
