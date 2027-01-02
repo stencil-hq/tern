@@ -43,8 +43,8 @@ use stencil_code::{
 	Document, FileMeta, Kind, LineRange, MenuContext, Mode, OpenTarget, document::Spot,
 };
 use stencil_editor::{
-	Bar, Crumb, Failure, FailureKind, FileAction, FileHandle, FileView, Load, SaveFailed,
-	SaveRequest, Status,
+	Bar, Crumb, EditorSource, Failure, FailureKind, FileAction, FileHandle, FileView, Load,
+	SaveFailed, SaveRequest, Status,
 };
 use stencil_hash::HashMap;
 use stencil_kit::MenuItem;
@@ -281,6 +281,7 @@ pub(super) use preview::{PreviewData, Previewed, TEXT_BYTES, preview_file, previ
 pub use quick::quick_look;
 use saves::*;
 pub use saves::{auto_save_pending, save, saving, window_blurred};
+pub(in crate::view) use views::Viewed;
 use views::*;
 pub use views::{record_soon, tick};
 

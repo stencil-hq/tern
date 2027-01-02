@@ -222,6 +222,17 @@ impl EmbeddedPreview {
 		ui.patch_component::<PreviewShell>(self.host, None);
 	}
 
+	/// The previewed file, its view and its text, for block `id`.
+	pub fn viewed(&self, id: u64) -> Option<file::Viewed> {
+		Some(file::Viewed {
+			id,
+			load: self.seq,
+			file: self.target.clone()?,
+			handle: self.view?,
+			source: Some(Rc::clone(&self.doc) as EditorSource),
+		})
+	}
+
 	/// Fits the mounted `FileView` to its laid-out box.
 	pub fn fit(&mut self, ui: &mut UiDocument) {
 		if let Some(handle) = self.view {

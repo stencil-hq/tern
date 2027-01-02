@@ -2,8 +2,9 @@
 //! measure and fetch through the window.
 //!
 //! A rules file's census (what each rule matches in the worktree) runs on a
-//! worker while its block shows, again once its text settles after a change
-//! or its repository changes, a newer one cancelling the one under way.
+//! worker while a view shows it (a block's, a peek's or a Files block's
+//! preview's, [`viewed`]), again once its text settles after a change or its
+//! repository changes, a newer one cancelling the one under way.
 //! "Check a path" and an action's tags are answered off the UI thread too;
 //! a workflow's runs are fetched when its form shows and polled while a run
 //! is in progress. Every answer reaches its view as a
@@ -36,11 +37,11 @@ const BUDGET: std::time::Duration = std::time::Duration::from_secs(2);
 /// The window's rules files and workflows under way ([`Files::probes`]).
 #[derive(Default)]
 pub(super) struct GitFiles {
-	/// Per shown rules block, its census.
-	census:    HashMap<u64, Census>,
+	/// Per rules file shown, its census.
+	census:    HashMap<CensusKey, Census>,
 	/// Per shown workflow block, its runs' polling.
 	polls:     HashMap<u64, Poll>,
-	/// One-shot answers on their way to block views (path checks, tags,
+	/// One-shot answers on their way to file views (path checks, tags,
 	/// runs).
 	answers:   Vec<(u64, flume::Receiver<Feed>)>,
 	/// Synthetic runs by workflow file (`data workflow-runs`): they answer
@@ -48,7 +49,19 @@ pub(super) struct GitFiles {
 	synthetic: HashMap<PathBuf, Runs>,
 }
 
-/// A rules block's census.
+/// What a census measures for: a file in a view, as loaded there. A view
+/// that moves to another file, or loads the same one anew, starts over.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct CensusKey {
+	/// The view's id ([`Viewed::id`]).
+	view: u64,
+	/// Which load of it ([`Viewed::load`]).
+	load: u64,
+	/// The rules file.
+	path: PathBuf,
+}
+
+/// A shown rules file's census.
 struct Census {
 	/// The latest census asked for.
 	generation: u64,
@@ -74,12 +87,28 @@ struct Poll {
 	next:     Option<f64>,
 }
 
-/// Keeps the visible rules and workflow blocks fed; whether frames should
-/// keep coming (never: timers wake the window).
+/// Keeps the rules files and workflow blocks shown fed: those of the
+/// `visible` panes and the open peek's. Whether frames should keep coming
+/// (never: timers wake the window).
 pub(super) fn tick(app: &mut Tern, visible: &[u64]) -> bool {
 	answers(app);
 	let now = app.ui.now;
-	let mut census = Vec::new();
+	let census: Vec<(CensusKey, Viewed)> = visible
+		.iter()
+		.copied()
+		.chain([crate::view::quicklook::BLOCK])
+		.filter(|&id| {
+			viewer(app, id)
+				.and_then(|handle| handle.view(&app.ui))
+				.is_some_and(|view| view.mode() == Mode::Rules)
+		})
+		.filter_map(|id| viewed(app, id))
+		.filter(|shown| crate::session::hosts::on_this_machine(shown.file.host))
+		.map(|shown| {
+			let path = shown.file.path.clone();
+			(CensusKey { view: shown.id, load: shown.load, path }, shown)
+		})
+		.collect();
 	let mut workflows = Vec::new();
 	for &id in visible {
 		let Some(block) = app.session.pane(id).and_then(Pane::file) else {
@@ -88,17 +117,13 @@ pub(super) fn tick(app: &mut Tern, visible: &[u64]) -> bool {
 		if !crate::session::hosts::on_this_machine(block.file.host) {
 			continue;
 		}
-		match (block.kind, block.mode) {
-			(Kind::Rules, Mode::Rules) => census.push((id, block.file.path.clone())),
-			(Kind::Manifest, Mode::Form) if is_workflow(&block.file.path) => {
-				workflows.push((id, block.file.path.clone()));
-			},
-			_ => {},
+		if (block.kind, block.mode) == (Kind::Manifest, Mode::Form) && is_workflow(&block.file.path) {
+			workflows.push((id, block.file.path.clone()));
 		}
 	}
 	let files = &mut app.files.probes;
-	files.census.retain(|id, c| {
-		let keep = census.iter().any(|(shown, _)| shown == id);
+	files.census.retain(|key, c| {
+		let keep = census.iter().any(|(shown, _)| shown == key);
 		if !keep {
 			c.cancel.store(true, AtomicOrdering::Relaxed);
 		}
@@ -107,8 +132,8 @@ pub(super) fn tick(app: &mut Tern, visible: &[u64]) -> bool {
 	files
 		.polls
 		.retain(|id, _| workflows.iter().any(|(shown, _)| shown == id));
-	for (id, path) in census {
-		run_census(app, id, &path, now);
+	for (key, shown) in census {
+		run_census(app, key, &shown, now);
 	}
 	for (id, path) in workflows {
 		poll_runs(app, id, &path, now);
@@ -130,11 +155,11 @@ fn is_workflow(path: &Path) -> bool {
 		&& name(2) == Some(".github")
 }
 
-/// Hands every answer that arrived to its block's view.
+/// Hands every answer that arrived to its view.
 fn answers(app: &mut Tern) {
 	let now = app.ui.now;
-	let Tern { ui, stage, files, .. } = app;
-	let git = &mut files.probes;
+	let git = &mut app.files.probes;
+	let mut arrived = Vec::new();
 	let mut wake = None;
 	git.answers.retain(|(id, rx)| match rx.try_recv() {
 		Ok(feed) => {
@@ -145,9 +170,7 @@ fn answers(app: &mut Tern) {
 				poll.next = in_progress(runs).then_some(now + POLL_MS);
 				wake = poll.next;
 			}
-			if let Some(handle) = stage.registered::<stencil_editor::FileHandle>(*id).copied() {
-				handle.with_view(ui, |ui, view| view.feed(ui, feed));
-			}
+			arrived.push((*id, feed));
 			false
 		},
 		Err(flume::TryRecvError::Empty) => true,
@@ -158,8 +181,13 @@ fn answers(app: &mut Tern) {
 			false
 		},
 	});
+	for (id, feed) in arrived {
+		if let Some(handle) = viewer(app, id) {
+			handle.with_view(&mut app.ui, |ui, view| view.feed(ui, feed));
+		}
+	}
 	if let Some(at) = wake {
-		ui.wake_at(at);
+		app.ui.wake_at(at);
 	}
 }
 
@@ -171,24 +199,23 @@ fn in_progress(runs: &Runs) -> bool {
 		.is_some_and(|r| matches!(r.status, Status::Queued | Status::Running))
 }
 
-/// Feeds rules block `id`'s census once it arrives, and starts another when
-/// its text settled after a change or its repository changed.
-fn run_census(app: &mut Tern, id: u64, path: &Path, now: f64) {
-	let Some(flavor) = Flavor::from_path(path) else {
+/// Feeds the rules view `shown` its census once it arrives, and starts
+/// another when its text settled after a change or its repository changed.
+fn run_census(app: &mut Tern, key: CensusKey, shown: &Viewed, now: f64) {
+	let Some(flavor) = Flavor::from_path(&key.path) else {
 		return;
 	};
-	let Some(text) = app
-		.files
-		.doc_of_block(id)
-		.filter(|d| d.load == Load::Ready)
-		.and_then(|d| d.text.clone())
-	else {
+	let Some(source) = &shown.source else {
 		return;
 	};
-	let version = text.borrow().version;
+	let mut version = None;
+	source.with_doc(&mut |doc| version = doc.map(|doc| doc.version));
+	let Some(version) = version else {
+		return;
+	};
 	// The answer of the census under way.
 	let mut opened = None;
-	if let Some(c) = app.files.probes.census.get_mut(&id)
+	if let Some(c) = app.files.probes.census.get_mut(&key)
 		&& let Some(rx) = &c.rx
 	{
 		match rx.try_recv() {
@@ -198,9 +225,9 @@ fn run_census(app: &mut Tern, id: u64, path: &Path, now: f64) {
 					if c.repo.is_none() {
 						opened = root;
 					}
-					if let Some(handle) = file_handle(app, id) {
-						handle.with_view(&mut app.ui, |ui, view| view.feed(ui, Feed::Rules(facts)));
-					}
+					shown
+						.handle
+						.with_view(&mut app.ui, |ui, view| view.feed(ui, Feed::Rules(facts)));
 				}
 			},
 			Err(flume::TryRecvError::Empty) => {},
@@ -212,7 +239,7 @@ fn run_census(app: &mut Tern, id: u64, path: &Path, now: f64) {
 		let place = stencil_git::repos::Place::local(root);
 		if let stencil_git::repos::Opening::Open(place) = app.session.repos.open(&place) {
 			let version = app.session.repos.get(&place).map_or(0, |r| r.version);
-			if let Some(c) = app.files.probes.census.get_mut(&id) {
+			if let Some(c) = app.files.probes.census.get_mut(&key) {
 				c.repo = Some((place, version));
 			}
 		}
@@ -221,10 +248,10 @@ fn run_census(app: &mut Tern, id: u64, path: &Path, now: f64) {
 		.files
 		.probes
 		.census
-		.get(&id)
+		.get(&key)
 		.and_then(|c| c.repo.as_ref())
 		.and_then(|(place, _)| app.session.repos.get(place).map(|r| r.version));
-	let start = match app.files.probes.census.get_mut(&id) {
+	let start = match app.files.probes.census.get_mut(&key) {
 		None => true,
 		Some(c) => {
 			if c.text != version && c.due.is_none() {
@@ -246,16 +273,23 @@ fn run_census(app: &mut Tern, id: u64, path: &Path, now: f64) {
 	if !start {
 		return;
 	}
-	let text = text.borrow().text.to_string();
+	let mut text = String::new();
+	source.with_doc(&mut |doc| text = doc.map_or_default(|doc| doc.text.to_string()));
 	let waker = app.files.waker.clone();
-	let census = app.files.probes.census.entry(id).or_insert_with(|| Census {
-		generation: 0,
-		text:       version,
-		repo:       None,
-		cancel:     Arc::new(AtomicBool::new(false)),
-		rx:         None,
-		due:        None,
-	});
+	let path = key.path.clone();
+	let census = app
+		.files
+		.probes
+		.census
+		.entry(key)
+		.or_insert_with(|| Census {
+			generation: 0,
+			text:       version,
+			repo:       None,
+			cancel:     Arc::new(AtomicBool::new(false)),
+			rx:         None,
+			due:        None,
+		});
 	census.cancel.store(true, AtomicOrdering::Relaxed);
 	census.cancel = Arc::new(AtomicBool::new(false));
 	census.generation += 1;
@@ -263,15 +297,7 @@ fn run_census(app: &mut Tern, id: u64, path: &Path, now: f64) {
 	census.due = None;
 	let (tx, rx) = flume::bounded(1);
 	census.rx = Some(rx);
-	spawn_census(
-		path.to_path_buf(),
-		text,
-		flavor,
-		census.generation,
-		census.cancel.clone(),
-		tx,
-		waker,
-	);
+	spawn_census(path, text, flavor, census.generation, census.cancel.clone(), tx, waker);
 }
 
 /// Measures rules file `path` (its `text`) on a worker: in its repository,
@@ -434,16 +460,15 @@ fn origin(root: &Path) -> Option<String> {
 	(out.status.success() && !url.is_empty()).then(|| url.to_owned())
 }
 
-/// Checks path `rel` (relative to the folder of block `id`'s rules file)
+/// Checks path `rel` (relative to the folder of view `id`'s rules file)
 /// against the rules in effect there; the verdict goes to its view.
 pub(super) fn check_path(app: &mut Tern, id: u64, rel: &str) {
-	let Some(block) = app.session.pane(id).and_then(Pane::file) else {
+	let Some(FileRef { host, path: file }) = viewed(app, id).map(|shown| shown.file) else {
 		return;
 	};
-	if !crate::session::hosts::on_this_machine(block.file.host) {
+	if !crate::session::hosts::on_this_machine(host) {
 		return;
 	}
-	let file = block.file.path.clone();
 	let Some(flavor) = Flavor::from_path(&file) else {
 		return;
 	};
@@ -525,17 +550,14 @@ fn spawn_tags(repo: String, tx: flume::Sender<Feed>, waker: stencil_thread::Wake
 #[cfg(not(desktop))]
 fn spawn_tags(_repo: String, _tx: flume::Sender<Feed>, _waker: stencil_thread::Wake) {}
 
-/// Carries out `op` for block `id`'s rules file in its repository: untracking
+/// Carries out `op` for view `id`'s rules file in its repository: untracking
 /// asks first, listing the paths. The census measures again once the
 /// repository changed.
 pub(super) fn git_op(app: &mut Tern, id: u64, op: GitOp) {
-	let Some(block) = app.session.pane(id).and_then(Pane::file) else {
+	let Some(FileRef { host, path }) = viewed(app, id).map(|shown| shown.file) else {
 		return;
 	};
-	let host = block.file.host;
-	let Some(root) = block
-		.file
-		.path
+	let Some(root) = path
 		.parent()
 		.filter(|_| crate::session::hosts::on_this_machine(host))
 		.and_then(crate::gitinfo::root_of)

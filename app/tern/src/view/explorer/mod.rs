@@ -367,6 +367,15 @@ pub fn preview_handle(app: &Tern, pane_id: u64) -> Option<FileHandle> {
 		.view
 }
 
+/// Returns the file Explorer block `pane_id` previews, with its view and text
+/// (what its rules view measures).
+pub fn viewed(app: &Tern, pane_id: u64) -> Option<super::file::Viewed> {
+	app.stage
+		.registered::<ExplorerView>(pane_id)?
+		.preview
+		.viewed(pane_id)
+}
+
 /// Returns the embedded preview `FileView` for Explorer block `pane_id`.
 pub fn editor(app: &Tern, pane_id: u64) -> Option<&FileView> {
 	preview_handle(app, pane_id)?.view(&app.ui)

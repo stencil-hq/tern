@@ -13,6 +13,10 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Fixed
+
+- Previews of `.gitignore` and similar files in Files stayed on "Counting matches…"
+
 ## 1.1.0
 
 ### Added

@@ -368,6 +368,22 @@ pub fn editor(app: &Tern) -> Option<FileHandle> {
 	Some(app.quicklook.pop.as_ref()?.preview.as_ref()?.handle)
 }
 
+/// The open peek's file, view and text (what its rules view measures).
+pub fn viewed(app: &Tern) -> Option<file::Viewed> {
+	let pop = app.quicklook.pop.as_ref()?;
+	let preview = pop.preview.as_ref()?;
+	let Target::File(file, ..) = &pop.target else {
+		return None;
+	};
+	Some(file::Viewed {
+		id:     BLOCK,
+		load:   pop.n,
+		file:   file.clone(),
+		handle: preview.handle,
+		source: Some(Rc::clone(&preview.doc) as EditorSource),
+	})
+}
+
 /// The file the open peek shows (its assets, a model's materials, resolve
 /// against its folder).
 pub fn file(app: &Tern) -> Option<FileRef> {

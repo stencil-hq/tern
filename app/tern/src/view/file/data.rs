@@ -109,19 +109,20 @@ fn line(command: &str, cwd: Option<&Path>) -> String {
 	}
 }
 
-/// Opens `path` beside block `block`, on its host, revealing key path `key`
-/// once its text is in (`key` empty: the top).
-pub(super) fn open_beside(app: &mut Tern, block: u64, path: &Path, key: &[String]) {
-	let Some(host) = app
-		.session
-		.pane(block)
-		.and_then(Pane::file)
-		.map(|b| b.file.host)
-	else {
+/// Opens `path` beside file view `id`, on its host, revealing key path `key`
+/// once its text is in (`key` empty: the top). A peek closes for it.
+pub(super) fn open_beside(app: &mut Tern, id: u64, path: &Path, key: &[String]) {
+	let Some(host) = viewed(app, id).map(|shown| shown.file.host) else {
 		return;
 	};
 	let file = FileRef { host, path: path.to_path_buf() };
-	let Some(opened) = super::open(app, Open::new(file, Where::Split(block, Dir::Right))) else {
+	let how = if id == crate::view::quicklook::BLOCK {
+		crate::view::quicklook::close(app);
+		Where::Beside
+	} else {
+		Where::Split(id, Dir::Right)
+	};
+	let Some(opened) = super::open(app, Open::new(file, how)) else {
 		return;
 	};
 	if !key.is_empty() {
