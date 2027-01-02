@@ -335,10 +335,33 @@
 		}
 	}
 
-	/* ---------- the session daemon's card (view/daemon.rs, renew): it stays at
-   the foot of the stack until Restart or Later. Not a notification: no
-   press tint, a warning glyph in the icon slot, its text whole and its
-   buttons under it. */
+	/* Only the development update offer yields to the other cards.
+	   Keep its choices in reach when the explanation needs to scroll. */
+	.tn-daemon-update {
+		align-self: flex-end;
+		width: 344px;
+		max-width: calc(100vw - 24px);
+		flex: none;
+		&.waiting,
+		&[hidden] {
+			display: none;
+		}
+		.tn-bn-tx {
+			display: flex;
+			flex-direction: column;
+			max-height: var(--bn-text-height, 100vh);
+		}
+		.tn-renew-b {
+			min-height: 0;
+			overflow-y: auto;
+		}
+		.tn-renew-do {
+			flex: none;
+		}
+	}
+	/* The session daemon's card stays at the foot of the stack until
+	   Restart or Later. Not a notification: no press tint, a warning
+	   glyph in the icon slot, its buttons under the text. */
 	.tn-renew .tn-bn-card {
 		align-items: flex-start;
 		&:active {
@@ -355,7 +378,12 @@
 		}
 	}
 	.tn-renew-b {
-		margin-top: 2px;
+		display: flex;
+		flex-direction: column;
+		gap: 2px;
+		> div {
+			flex: none;
+		}
 		font-size: 13px;
 		line-height: 17px;
 		letter-spacing: -0.003em;

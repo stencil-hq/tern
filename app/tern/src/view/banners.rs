@@ -331,8 +331,7 @@ pub(super) fn icon(ui: &mut Document, host: NodeId, face: Option<Card>, alert: A
 }
 
 /// The stack (`#banners`), for a card no inbox entry makes (the session
-/// daemon's, [`super::daemon`]), which stays at its foot: the cards arrive
-/// above it.
+/// daemon's, [`super::daemon`]), which stays below the incoming cards.
 pub const fn root(app: &Tern) -> NodeId {
 	app.banners.root
 }
@@ -782,5 +781,33 @@ pub fn place(app: &mut Tern) {
 		None => {
 			app.ui.style(stack).clear(P::Top);
 		},
+	}
+	#[cfg(native)]
+	if let Some(notice) = super::daemon::notice_slot(app) {
+		use stencil_ui::css::Length;
+
+		// The update offer gets only the space left by incoming banners
+		// and the Needs You stage. No banner loses a press to it.
+		let occupied: f32 = banners::stack::<Note>(&app.ui, stack)
+			.map_or(&[][..], Stack::cards)
+			.iter()
+			.map(|banner| app.ui.box_size(banner.slot()).h)
+			.sum();
+		let zoom = app.ui.node(stack).style().computed.zoom();
+		let top = app.ui.rect_now(stack).raw().y;
+		let free = app.ui.viewport.h - top - occupied - super::needs::stage_height(app);
+		// In banners.css: card padding on both sides of the text;
+		// at least one line, the action gap and a .btn.sm row.
+		const CARD_PADDING: f32 = 2.0 * 13.0;
+		const MIN_TEXT_AND_ACTIONS: f32 = 17.0 + 10.0 + 24.0;
+		let height = free / zoom - GAP - CARD_PADDING;
+		app.ui
+			.style(notice)
+			.var("--bn-text-height", Length::Px(height.max(0.0)));
+		let waits = height < MIN_TEXT_AND_ACTIONS;
+		app.ui.toggle_class(notice, "waiting", waits);
+		if waits || app.ui.attr(notice, "hidden").is_some() {
+			super::daemon::release_focus(app, notice);
+		}
 	}
 }

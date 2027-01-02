@@ -803,18 +803,22 @@ pub struct ViewWakes {
 pub struct DaemonPrompts {
 	/// The question whether to replace a stale daemon is open
 	/// ([`daemon::ask`]).
-	pub asking:  bool,
+	pub asking:      bool,
 	/// The outdated daemon was upgraded or its restart offered
 	/// ([`daemon::offer`]).
-	pub offered: bool,
+	pub offered:     bool,
+	/// The outdated daemon's restart card, until Later or the update.
+	pub notice:      Option<daemon::UpdateNotice>,
 	/// Checking whether a restart would end a running program.
-	pub probe:   Option<daemon::Probe>,
+	pub probe:       Option<daemon::Probe>,
+	/// Whether a failed handover's fallback still needs an outdated daemon.
+	fallback_update: bool,
 	/// Files requested at launch, before the saved tabs replace the fresh tab.
-	pub files:   Vec<file::Held>,
+	pub files:       Vec<file::Held>,
 	/// The card offering to restart a daemon whose code identity macOS
 	/// privacy holds against its programs ([`daemon::renew`]).
 	#[cfg(target_os = "macos")]
-	pub renew:   daemon::Renew,
+	pub renew:       daemon::Renew,
 }
 
 impl Tern {

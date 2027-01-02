@@ -1779,13 +1779,7 @@ impl Session {
 		// The launch's temporary tab waits with the window for the remote
 		// session it showed last (`Session::wait_for_remote`).
 		#[cfg(native)]
-		if here
-			&& self
-				.attached
-				.remote_first
-				.as_ref()
-				.is_some_and(|wait| wait.launch.contains(&id))
-		{
+		if here && self.waiting_for_remote(id) {
 			return;
 		}
 		// A local pane must see its spawn filters and lens routes from its

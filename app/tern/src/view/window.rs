@@ -1878,6 +1878,8 @@ impl Doc for Tern {
 		stencil_markdown_view::refresh_locale(&mut self.ui, body);
 		super::palette::locale_changed(self);
 		super::picker::locale_changed(self);
+		#[cfg(native)]
+		super::daemon::locale_changed(self);
 		super::prefs::refresh(self);
 		self.render();
 	}

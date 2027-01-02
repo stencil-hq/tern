@@ -982,6 +982,17 @@ fn tick(app: &mut Tern) {
 	}
 }
 
+/// Space the stage's stacks need below the banners, in window px.
+#[cfg(native)]
+pub(super) fn stage_height(app: &Tern) -> f32 {
+	let stage = &app.needs.stage;
+	if stage.shown.is_empty() {
+		0.0
+	} else {
+		app.ui.box_size(stage.root).h
+	}
+}
+
 /// Places the stage's stacks below the banners' stack (while it holds
 /// cards), else below Carly, else under the bar (the sheet's top). Runs in
 /// the post-layout fit, after the banners placed themselves.

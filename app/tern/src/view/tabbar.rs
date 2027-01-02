@@ -1070,8 +1070,7 @@ pub fn focus_tabs(app: &mut Tern) {
 	}
 }
 
-/// Esc with keyboard focus on a window chrome control (the tab bar, widget
-/// bar, tab column, a pane header, the window controls): back to the
+/// Esc with keyboard focus on a window chrome control: back to the
 /// focused pane. False when focus is elsewhere.
 pub fn escape_chrome(app: &mut Tern) -> bool {
 	let on_chrome = app
@@ -1085,9 +1084,9 @@ pub fn escape_chrome(app: &mut Tern) -> bool {
 	on_chrome
 }
 
-/// The window chrome controls: the tab bar, widget bar, tab column, the pane
-/// headers and the window controls.
-const CHROME: &str = "#tabbar,#widgetbar,#sidebar,.tn-head,.csd-ctl";
+/// The window chrome controls: the tab bar, widget bar, tab column, pane
+/// headers, window controls and persistent daemon update notice.
+const CHROME: &str = "#tabbar,#widgetbar,#sidebar,.tn-head,.csd-ctl,.tn-daemon-update";
 
 /// Whether the keyboard moved focus to a shown window chrome control
 /// (Focus tab list, Tab): a press focuses one without `:focus-visible`.

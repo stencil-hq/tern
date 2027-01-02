@@ -1314,30 +1314,55 @@ impl Session {
 		self.daemon.stale_identity && self.daemon_restartable()
 	}
 
+	/// Whether a restart could use an idle inspection. Don't wait for
+	/// screens when handoff is guaranteed or unseen windows rule it out.
+	/// On older macOS daemons only the worker can check launchd.
+	#[cfg(native)]
+	pub(crate) const fn restart_checks_idle(&self, force_end: bool) -> bool {
+		#[cfg(target_os = "macos")]
+		let keeps = self.daemon.hands_on();
+		#[cfg(not(target_os = "macos"))]
+		let keeps = self.daemon.upgrades_in_place();
+		(force_end || !keeps) && !self.attached.reopen.has_others() && self.daemon.lists_procs()
+	}
+
 	/// A worker checks launchd and, only if needed, asks about every
 	/// program. The answer belongs to this incarnation of the link only.
 	#[cfg(native)]
 	pub(crate) fn restart_probe(
 		&self,
-	) -> impl FnOnce(bool, bool) -> (bool, bool) + Send + 'static + use<> {
+		check_idle: bool,
+		force_end: bool,
+	) -> impl FnOnce() -> (bool, bool) + Send + 'static + use<> {
 		let client = self.host(LOCAL).and_then(|h| h.link.client().cloned());
-		let inspect = !self.attached.reopen.has_others() && self.daemon.lists_procs();
+		let inspect = check_idle && self.restart_checks_idle(force_end);
+		// Only the window knows a shell is executing a built-in. A
+		// prompt hook can have reported a status even while the shell
+		// looks idle, so keep this independent of the activity indicator.
+		let running = inspect.then(|| {
+			self
+				.panes
+				.iter()
+				.filter(|p| host_of(p.id) == LOCAL && !p.hibernated && p.commands.running.is_some())
+				.map(|p| native(p.id))
+				.collect()
+		});
 		let in_place = self.daemon.upgrades_in_place();
 		#[cfg(target_os = "macos")]
 		let hands_on = self.daemon.hands_on();
-		move |check_idle, force_end| {
+		move || {
 			let Some(client) = client else {
 				return (false, false);
 			};
 			#[cfg(target_os = "macos")]
 			let in_place = hands_on || (in_place && !client.moves_to_agent());
 			let keeps = !force_end && in_place;
-			(keeps, !keeps && check_idle && inspect && Self::loses_nothing(&client))
+			(keeps, !keeps && running.is_some_and(|commands| Self::loses_nothing(&client, &commands)))
 		}
 	}
 
 	#[cfg(native)]
-	fn loses_nothing(client: &Client) -> bool {
+	fn loses_nothing(client: &Client, running: &HashSet<u64>) -> bool {
 		let Ok(inspect) = client.inspect() else {
 			return false;
 		};
@@ -1348,7 +1373,8 @@ impl Session {
 			.all(|c| c.conn == conn || c.kind == wire::ClientKind::Cli);
 		alone
 			&& inspect.panes.iter().all(|pane| {
-				pane.exited.is_some() || rests(pane, client.process(pane.pane).ok().as_ref())
+				pane.exited.is_some()
+					|| rests(pane, client.process(pane.pane).ok().as_ref(), running.contains(&pane.pane))
 			})
 	}
 
@@ -1837,6 +1863,17 @@ impl Session {
 		tracing::info!(host = %address, "this machine's sessions wait for the remote one shown last");
 		self.attached.remote_first = Some(RemoteFirst { address, launch });
 		true
+	}
+
+	/// The launch pane is a placeholder until its remote session returns.
+	/// No local program has been requested for it.
+	#[cfg(native)]
+	pub(crate) fn waiting_for_remote(&self, id: u64) -> bool {
+		self
+			.attached
+			.remote_first
+			.as_ref()
+			.is_some_and(|wait| wait.launch.contains(&id))
 	}
 
 	/// Ends the wait for the remote session the window showed last
@@ -3033,10 +3070,15 @@ impl Session {
 			.is_some_and(|client| client.screen_due(native(id)))
 	}
 
+	/// Whether the window is waiting to reconnect to this machine's daemon.
+	pub(crate) const fn redialling_daemon(&self) -> bool {
+		self.attached.redial.is_some()
+	}
+
 	/// Whether pane `id`'s daemon is this machine's, which went away and is
 	/// being redialled: whether it runs the pane is known once it is back.
 	pub(super) fn redialling(&self, id: u64) -> bool {
-		host_of(id) == LOCAL && self.attached.redial.is_some()
+		host_of(id) == LOCAL && self.redialling_daemon()
 	}
 
 	/// Starts the panes of host `host` that [`Session::start_waiting`] left
@@ -4249,7 +4291,7 @@ pub struct Place {
 /// whose session the next daemon resumes. An agent's turn counts only from
 /// daemons that say whether it works (they report how long it was quiet).
 #[cfg(native)]
-fn rests(pane: &wire::PaneInfo, process: Option<&wire::ProcessInfo>) -> bool {
+fn rests(pane: &wire::PaneInfo, process: Option<&wire::ProcessInfo>, running: bool) -> bool {
 	use crate::program::Program;
 	if pane.exited.is_some() {
 		return true;
@@ -4267,7 +4309,7 @@ fn rests(pane: &wire::PaneInfo, process: Option<&wire::ProcessInfo>) -> bool {
 		let name = profile::shell_name(&child.name);
 		let shell = Program::named(&name) == Program::Shell;
 		let command = profile::command_flag(&pane.program);
-		return shell && !pane.args.iter().any(|arg| arg == command);
+		return shell && !running && !pane.args.iter().any(|arg| arg == command);
 	}
 	let agent = Program::of_process(&profile::shell_name(&front.name), &front.argv) == Program::Omp;
 	agent && pane.omp_session_file.is_some() && pane.quiet_ms > 0 && !pane.working
@@ -4899,26 +4941,32 @@ fn seed(pane: &mut Pane) {
 		screen.title().clone_into(&mut pane.title);
 		// A TUI can replace its title with the conversation topic. Restore
 		// the command without replaying start hooks or restarting its clock.
-		if let Some(line) = screen.command_line() {
+		if screen.command_running() {
+			// A bare OSC 133;C or an older snapshot can omit the line.
+			// Keep a known command, otherwise match a live CommandStarted
+			// with an empty line: the shell is not idle.
+			let line = screen.command_line();
 			if pane
 				.commands
 				.running
 				.as_ref()
-				.is_none_or(|run| run.line != line)
+				.is_none_or(|run| line.is_some_and(|line| run.line != line))
 			{
 				pane.commands.running = Some(super::Running {
-					line:    line.to_owned(),
+					line:    line.unwrap_or_default().to_owned(),
 					started: stencil_time::clock::instant(),
 				});
 			}
-		} else if !screen.command_running() {
+		} else {
 			pane.commands.running = None;
 		}
 		if let Some(cwd) = screen.cwd() {
 			pane.dir.path = cwd.to_path_buf();
 		}
 		pane.signals.progress = screen.progress();
-		pane.commands.reports |= pane.signals.progress.is_some() || !screen.status().is_empty();
+		// A completed command's outcome survives the prompt. Only a
+		// report since that prompt describes the current command.
+		pane.commands.reports = pane.signals.progress.is_some() || screen.status().reported();
 	}
 }
 

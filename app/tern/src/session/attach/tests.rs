@@ -1,6 +1,19 @@
 use super::*;
 use crate::session::hosts::HostState;
 
+#[cfg(native)]
+impl Session {
+	/// Hold a local reconnect between losing the link and receiving its
+	/// welcome, without racing a worker or using the user's daemon socket.
+	pub(crate) fn stage_redial(&mut self) -> flume::Sender<(Client, Welcome)> {
+		self.host_mut(LOCAL).unwrap().link.lose(false);
+		self.drop_terminals(LOCAL, "Disconnected");
+		let (welcome, rx) = flume::bounded(1);
+		self.attached.redial = Some(Redial { rx, closed: Default::default(), awaited: false });
+		welcome
+	}
+}
+
 #[test]
 fn reattach_keeps_the_program_behind_a_conversation_title() {
 	use stencil_term::{Inbox, Screen, Terminal};
@@ -1118,32 +1131,34 @@ fn stopping_the_daemon_spares_only_resting_panes() {
 	};
 	let zsh = pane("/bin/zsh", &["-l"]);
 	let at_prompt = running("zsh", Some((10, "zsh")));
-	assert!(rests(&zsh, Some(&at_prompt)), "a shell at its prompt");
-	assert!(!rests(&zsh, Some(&running("zsh", Some((11, "cargo"))))), "a command in front");
-	assert!(!rests(&zsh, None), "the daemon could not say");
-	assert!(!rests(&zsh, Some(&running("zsh", None))), "no foreground known");
+	assert!(rests(&zsh, Some(&at_prompt), false), "a shell at its prompt");
+	assert!(!rests(&zsh, Some(&running("zsh", Some((11, "cargo")))), false), "a command in front");
+	assert!(!rests(&zsh, None, false), "the daemon could not say");
+	assert!(!rests(&zsh, Some(&running("zsh", None)), false), "no foreground known");
 	let ended = ProcessInfo { pane: 1, child: None, group: None, foreground: None };
-	assert!(rests(&zsh, Some(&ended)), "its program ended");
+	assert!(rests(&zsh, Some(&ended), false), "its program ended");
 	let pwsh = pane(r"C:\Program Files\PowerShell\7\pwsh.exe", &["-NoLogo"]);
-	assert!(rests(&pwsh, Some(&running("pwsh.exe", Some((10, "pwsh.exe"))))));
+	assert!(rests(&pwsh, Some(&running("pwsh.exe", Some((10, "pwsh.exe")))), false));
 	let powershell = pane("powershell.exe", &["-NoLogo"]);
 	let prompt = running("powershell.exe", Some((10, "powershell.exe")));
-	assert!(rests(&powershell, Some(&prompt)));
+	assert!(rests(&powershell, Some(&prompt), false));
+	assert!(!rests(&powershell, Some(&prompt), true), "a running built-in has no child");
 	// `tern -e htop`: the shell became htop, or runs a command of its own.
 	let command = pane("/bin/zsh", &["-l", "-c", "htop"]);
-	assert!(!rests(&command, Some(&running("htop", Some((10, "htop"))))));
-	assert!(!rests(&command, Some(&at_prompt)));
+	assert!(!rests(&command, Some(&running("htop", Some((10, "htop")))), false));
+	assert!(!rests(&command, Some(&at_prompt), false));
 	// omp between turns resumes; mid-turn, or from a daemon that can't
 	// tell, it would be cut off.
 	let omp_front = running("zsh", Some((11, "omp")));
 	let omp =
 		PaneInfo { omp_session_file: Some(String::from("/s.jsonl")), quiet_ms: 4000, ..zsh.clone() };
-	assert!(rests(&omp, Some(&omp_front)));
-	assert!(!rests(&PaneInfo { working: true, ..omp.clone() }, Some(&omp_front)));
-	assert!(!rests(&PaneInfo { quiet_ms: 0, ..omp.clone() }, Some(&omp_front)));
-	assert!(!rests(&PaneInfo { omp_session_file: None, ..omp }, Some(&omp_front)));
+	assert!(rests(&omp, Some(&omp_front), false));
+	assert!(rests(&omp, Some(&omp_front), true), "a shell-launched quiet omp resumes too");
+	assert!(!rests(&PaneInfo { working: true, ..omp.clone() }, Some(&omp_front), true));
+	assert!(!rests(&PaneInfo { quiet_ms: 0, ..omp.clone() }, Some(&omp_front), true));
+	assert!(!rests(&PaneInfo { omp_session_file: None, ..omp }, Some(&omp_front), true));
 	let exited = PaneInfo { exited: Some(0), ..zsh };
-	assert!(rests(&exited, None), "an ended pane loses nothing");
+	assert!(rests(&exited, None, false), "an ended pane loses nothing");
 }
 
 /// A move the feed held when the link dropped is older than the
@@ -2188,13 +2203,9 @@ fn a_launch_does_not_restart_panes_while_redialling_its_daemon() {
 	s.publish();
 	client.inspect().expect("the daemon kept the layout");
 
-	// Stage the ordinary redial before the first frame, controlling when
-	// its welcome arrives without racing a worker or using the user's socket.
+	// Stage the ordinary redial before the first frame.
 	client.detach();
-	s.host_mut(LOCAL).unwrap().link.lose(false);
-	s.drop_terminals(LOCAL, "Disconnected");
-	let (welcome, rx) = flume::bounded(1);
-	s.attached.redial = Some(Redial { rx, closed: Default::default(), awaited: false });
+	let welcome = s.stage_redial();
 	s.set_wake(Wake::Noop);
 	for id in [pane, fresh] {
 		let p = s.pane(id).expect("pane stays in the window");

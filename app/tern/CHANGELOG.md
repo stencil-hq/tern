@@ -13,6 +13,10 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Changed
+
+- The session daemon restart notice keeps Later and Restart in reach even in short windows with large text
+
 ## 1.1.0
 
 ### Added
